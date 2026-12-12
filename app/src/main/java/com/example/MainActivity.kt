@@ -85,8 +85,10 @@ import com.example.ui.screens.SecurityAndTokensScreen
 import com.example.ui.theme.RemoteMcpTheme
 import com.example.update.UpdateCheckState
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.flow.flowOf
 
 class MainActivity : ComponentActivity() {
 
@@ -113,12 +115,15 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun AppNavigationRoot() {
-    val auth = remember { Firebase.auth }
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
-    var continueWithoutSignIn by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val firebaseAvailable = remember(context) { FirebaseApp.getApps(context).isNotEmpty() }
+    val auth = remember(firebaseAvailable) { if (firebaseAvailable) Firebase.auth else null }
+    val authFlow = remember(auth) { auth?.authStateFlow() ?: flowOf(null) }
+    val currentUser by authFlow.collectAsStateWithLifecycle(initialValue = auth?.currentUser)
+    var continueWithoutSignIn by rememberSaveable { mutableStateOf(!firebaseAvailable) }
     val user = currentUser
 
-    if (user == null && !continueWithoutSignIn) {
+    if (firebaseAvailable && user == null && !continueWithoutSignIn) {
         AuthScreen(
             onAuthSuccess = { /* AuthStateListener updates currentUser reactively */ },
             onContinueWithoutSignIn = { continueWithoutSignIn = true }

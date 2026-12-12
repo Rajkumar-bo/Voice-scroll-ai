@@ -33,8 +33,17 @@ jobs:
       - name: Accept Android SDK Licenses & Prepare SDK 36.1
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          echo "ANDROID_HOME=${ANDROID_HOME:-} ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
+          if [ -z "$SDK_ROOT" ] && [ -d "/usr/local/lib/android/sdk" ]; then
+            SDK_ROOT="/usr/local/lib/android/sdk"
+          fi
+          echo "Using SDK_ROOT=${SDK_ROOT:-none}"
           if [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT" ]; then
+            echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+            mkdir -p "$SDK_ROOT/licenses"
+            printf "\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n" > "$SDK_ROOT/licenses/android-sdk-license"
+            printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n504667f4c0de7af1a06de9f4b1727b84351f2910\n" > "$SDK_ROOT/licenses/android-sdk-preview-license"
+
             if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
               SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
             else
@@ -45,8 +54,6 @@ jobs:
               yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
               yes | "$SDKMANAGER" --install "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" || true
               yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-            else
-              echo "sdkmanager not found under $SDK_ROOT/cmdline-tools; Gradle will auto-download SDK components."
             fi
           fi
 
@@ -66,10 +73,11 @@ jobs:
           path: debug.keystore
           key: android-debug-keystore-v1
 
-      - name: Prepare signing keystore & environment
+      - name: Prepare signing keystore, Firebase config & environment
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
@@ -79,6 +87,11 @@ jobs:
             else
               touch .env
             fi
+          fi
+
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ] && [ ! -f "app/google-services.json" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 --decode > app/google-services.json
+            echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
           fi
 
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
@@ -177,6 +190,7 @@ jobs:
       - name: Publish GitHub Release with APK
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.version.outputs.tag }}
           APK_NAME: ${{ steps.build.outputs.apk_name }}
           APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
@@ -213,3 +227,11 @@ jobs:
               --notes-file release_notes.md \
               --latest
           fi
+
+          {
+            echo "### Remote MCP ${TAG} Built & Released"
+            echo "- **APK:** \`${APK_NAME}\`"
+            echo "- **Version:** \`${APP_VERSION_NAME}\` (Build \`${APP_VERSION_CODE}\`)"
+            echo "- **SHA-256:** \`${APK_SHA256}\`"
+            echo "- **Release:** https://github.com/${GH_REPO}/releases/tag/${TAG}"
+          } >> "$GITHUB_STEP_SUMMARY"
