@@ -1,11 +1,15 @@
 package com.example.mcp
 
+import android.content.Context
 import android.util.Base64
 import android.util.Log
+import com.example.ai.AutonomousWorkflowEngine
 import com.example.data.AppStateRegistry
 import com.example.data.AuthMode
+import com.example.data.AutonomousWorkflowRun
 import com.example.data.OAuthScope
 import com.example.data.TunnelMode
+import com.example.data.WorkflowRunStatus
 import com.example.security.OAuthManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,7 +50,10 @@ data class BoundServerInfo(
  * - Health & status dashboard (GET /health, GET /)
  */
 class McpHttpServer(
-    private val rpcHandler: McpJsonRpcHandler
+    private val rpcHandler: McpJsonRpcHandler,
+    private val appContext: Context,
+    private val workflowScope: CoroutineScope? = null,
+    private val onWorkflowProgress: ((AutonomousWorkflowRun) -> Unit)? = null
 ) {
     companion object {
         private const val TAG = "McpHttpServer"
@@ -171,7 +178,8 @@ class McpHttpServer(
             if (parts.size < 2) return
             val method = parts[0].uppercase()
             val rawTarget = parts[1]
-            val path = rawTarget.substringBefore("?")
+            val rawPath = rawTarget.substringBefore("?")
+            val path = if (rawPath.length > 1) rawPath.trimEnd('/') else rawPath
             val queryParams = parseQueryString(rawTarget.substringAfter("?", ""))
 
             val headers = mutableMapOf<String, String>()
@@ -225,6 +233,7 @@ class McpHttpServer(
                         <p>Status: <strong style="color:#34d399">ONLINE</strong></p>
                         <p>Streamable HTTP: <code>$baseUrl/mcp</code></p>
                         <p>Legacy SSE: <code>$baseUrl/sse</code></p>
+                        <p>Gemini Agent API: <code>POST $baseUrl/agent/run</code> | <code>GET $baseUrl/agent/workflows</code></p>
                         <p>Auth Mode: <code>${config.authMode.label}</code></p>
                         <p>Privacy Shield: <code>${if (config.privacy.enabled) "ACTIVE" else "OFF"}</code></p>
                         <p>Tools Ready: <code>${McpToolRegistry.allTools.size - config.disabledTools.size}</code> | Total Calls: <code>${stats.totalRequests}</code></p>
@@ -235,6 +244,9 @@ class McpHttpServer(
 
                 path == "/health" && method == "GET" -> {
                     val config = AppStateRegistry.config.value
+                    val activeWf = AutonomousWorkflowEngine.listWorkflows().count {
+                        it.status == WorkflowRunStatus.QUEUED || it.status == WorkflowRunStatus.RUNNING
+                    }
                     val payload = JSONObject().apply {
                         put("status", "ok")
                         put("server", McpJsonRpcHandler.SERVER_NAME)
@@ -242,25 +254,32 @@ class McpHttpServer(
                         put("accessibility_connected", AppStateRegistry.accessibilityConnected.value)
                         put("privacy_mode", config.privacy.enabled)
                         put("auth_mode", config.authMode.name)
+                        put("autonomous_ai_enabled", true)
+                        put("active_workflows", activeWf)
                     }
                     writeResponse(output, 200, "OK", "application/json", payload.toString())
                 }
 
-                path == "/.well-known/oauth-protected-resource" && method == "GET" -> {
+                (path == "/.well-known/oauth-protected-resource" ||
+                    path.startsWith("/.well-known/oauth-protected-resource/")) && method == "GET" -> {
                     val policy = AppStateRegistry.config.value.oauthSecurity
                     val scopesArr = JSONArray().apply {
                         policy.defaultScopes.forEach { put(it.id) }
                     }
+                    val resourceSuffix = path.removePrefix("/.well-known/oauth-protected-resource")
+                    val resourceUrl = if (resourceSuffix.isNotBlank()) "$baseUrl$resourceSuffix" else "$baseUrl/mcp"
                     val payload = JSONObject().apply {
-                        put("resource", "$baseUrl/mcp")
+                        put("resource", resourceUrl)
                         put("authorization_servers", JSONArray().put(baseUrl))
-                        put("bearer_methods_supported", JSONArray().put("header"))
+                        put("bearer_methods_supported", JSONArray().put("header").put("query"))
                         put("scopes_supported", scopesArr)
                     }
                     writeResponse(output, 200, "OK", "application/json", payload.toString())
                 }
 
-                path == "/.well-known/oauth-authorization-server" && method == "GET" -> {
+                (path == "/.well-known/oauth-authorization-server" ||
+                    path == "/.well-known/openid-configuration" ||
+                    path == "/.well-known/oauth-authorization-server/mcp") && method == "GET" -> {
                     val policy = AppStateRegistry.config.value.oauthSecurity
                     val grantTypes = JSONArray().apply {
                         put("authorization_code")
@@ -484,6 +503,68 @@ class McpHttpServer(
                     }
                 }
 
+                path == "/mcp" && method == "GET" -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    val sessionId = headers["mcp-session-id"] ?: UUID.randomUUID().toString()
+                    val accept = headers["accept"].orEmpty()
+                    if (accept.contains("text/event-stream", ignoreCase = true)) {
+                        socket.soTimeout = 0
+                        val headerStr = buildString {
+                            append("HTTP/1.1 200 OK\r\n")
+                            append("Content-Type: text/event-stream\r\n")
+                            append("Cache-Control: no-cache\r\n")
+                            append("Connection: keep-alive\r\n")
+                            append("Mcp-Session-Id: $sessionId\r\n")
+                            append("Access-Control-Allow-Origin: *\r\n\r\n")
+                        }
+                        output.write(headerStr.toByteArray(Charsets.UTF_8))
+                        output.write(": connected\n\n".toByteArray(Charsets.UTF_8))
+                        output.flush()
+                        sseStreams[sessionId] = output
+                        AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
+                        try {
+                            while (!socket.isClosed) {
+                                delay(20_000L)
+                                output.write(": keepalive\n\n".toByteArray(Charsets.UTF_8))
+                                output.flush()
+                            }
+                        } catch (_: Exception) {
+                            // Client disconnected
+                        } finally {
+                            sseStreams.remove(sessionId)
+                            AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
+                        }
+                    } else {
+                        val info = JSONObject().apply {
+                            put("status", "ok")
+                            put("transport", "streamable-http")
+                            put("endpoint", "$baseUrl/mcp")
+                            put("session_id", sessionId)
+                        }
+                        writeResponse(
+                            output = output,
+                            status = 200,
+                            reason = "OK",
+                            contentType = "application/json",
+                            body = info.toString(),
+                            extraHeaders = mapOf("Mcp-Session-Id" to sessionId)
+                        )
+                    }
+                }
+
+                path == "/mcp" && method == "DELETE" -> {
+                    val sessionId = headers["mcp-session-id"].orEmpty()
+                    if (sessionId.isNotEmpty()) {
+                        sseStreams.remove(sessionId)?.let { runCatching { it.close() } }
+                        AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
+                    }
+                    writeResponse(output, 204, "No Content", "text/plain", "")
+                }
+
                 path == "/sse" && method == "GET" -> {
                     val auth = authorizeRequest(headers, queryParams)
                     if (auth == null) {
@@ -540,6 +621,147 @@ class McpHttpServer(
                     writeResponse(output, 202, "Accepted", "application/json", rpcResponse ?: "{}")
                 }
 
+                path == "/agent/run" && method == "POST" -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    val req = runCatching { JSONObject(body) }.getOrNull()
+                    if (req == null) {
+                        writeResponse(output, 400, "Bad Request", "application/json", """{"error":"invalid_json","message":"Request body must be a JSON object with a 'goal' string."}""")
+                        return
+                    }
+                    val goal = req.optString("goal", "").trim()
+                    if (goal.isEmpty()) {
+                        writeResponse(output, 400, "Bad Request", "application/json", """{"error":"missing_goal","message":"Provide a non-empty 'goal' string."}""")
+                        return
+                    }
+                    val async = req.optBoolean("async", true)
+                    val maxSteps = req.optInt("max_steps", 8).coerceIn(1, 12)
+                    val dryRun = req.optBoolean("dry_run", false)
+
+                    val requiredScope = if (dryRun) OAuthScope.TOOLS_READ else OAuthScope.TOOLS_WRITE
+                    if (auth.grantedScopes != null && requiredScope !in auth.grantedScopes) {
+                        writeResponse(
+                            output,
+                            403,
+                            "Forbidden",
+                            "application/json",
+                            """{"error":"insufficient_scope","message":"Requires OAuth scope ${requiredScope.id}"}"""
+                        )
+                        return
+                    }
+                    if (!dryRun && AppStateRegistry.config.value.readOnlyMode) {
+                        writeResponse(
+                            output,
+                            403,
+                            "Forbidden",
+                            "application/json",
+                            """{"error":"read_only_mode","message":"Read-Only Safety Lock is active. Disable Read-Only Mode or pass dry_run=true."}"""
+                        )
+                        return
+                    }
+
+                    if (async) {
+                        val run = AutonomousWorkflowEngine.startBackgroundWorkflow(
+                            context = appContext.applicationContext,
+                            goal = goal,
+                            source = "${auth.clientLabel} (/agent/run)",
+                            maxSteps = maxSteps,
+                            dryRun = dryRun,
+                            scope = workflowScope ?: (scope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)),
+                            onProgress = onWorkflowProgress
+                        )
+                        writeResponse(
+                            output,
+                            202,
+                            "Accepted",
+                            "application/json",
+                            AutonomousWorkflowEngine.formatRunAsJson(run).toString(2)
+                        )
+                    } else {
+                        socket.soTimeout = 180_000
+                        val run = AutonomousWorkflowEngine.executeWorkflowSync(
+                            context = appContext.applicationContext,
+                            goal = goal,
+                            source = "${auth.clientLabel} (/agent/run)",
+                            maxSteps = maxSteps,
+                            dryRun = dryRun,
+                            onProgress = onWorkflowProgress
+                        )
+                        writeResponse(
+                            output,
+                            200,
+                            "OK",
+                            "application/json",
+                            AutonomousWorkflowEngine.formatRunAsJson(run).toString(2)
+                        )
+                    }
+                }
+
+                path == "/agent/workflows" && method == "GET" -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    if (auth.grantedScopes != null && OAuthScope.TOOLS_READ !in auth.grantedScopes) {
+                        writeResponse(
+                            output,
+                            403,
+                            "Forbidden",
+                            "application/json",
+                            """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_READ.id}"}"""
+                        )
+                        return
+                    }
+                    val runId = queryParams["run_id"].orEmpty().trim()
+                    if (runId.isNotEmpty()) {
+                        val run = AutonomousWorkflowEngine.getWorkflow(runId)
+                        if (run == null) {
+                            writeResponse(output, 404, "Not Found", "application/json", """{"error":"not_found","run_id":${JSONObject.quote(runId)}}""")
+                        } else {
+                            writeResponse(output, 200, "OK", "application/json", AutonomousWorkflowEngine.formatRunAsJson(run).toString(2))
+                        }
+                    } else {
+                        val runs = AutonomousWorkflowEngine.listWorkflows()
+                        val payload = JSONObject().apply {
+                            put("count", runs.size)
+                            put("workflows", JSONArray().apply {
+                                runs.forEach { put(AutonomousWorkflowEngine.formatRunAsJson(it)) }
+                            })
+                        }
+                        writeResponse(output, 200, "OK", "application/json", payload.toString(2))
+                    }
+                }
+
+                path == "/agent/cancel" && method == "POST" -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    if (auth.grantedScopes != null && OAuthScope.TOOLS_WRITE !in auth.grantedScopes) {
+                        writeResponse(
+                            output,
+                            403,
+                            "Forbidden",
+                            "application/json",
+                            """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_WRITE.id}"}"""
+                        )
+                        return
+                    }
+                    val req = runCatching { JSONObject(body) }.getOrNull()
+                    val runId = (req?.optString("run_id", "")?.ifBlank { null }) ?: queryParams["run_id"]?.ifBlank { null }
+                    val cancelled = AutonomousWorkflowEngine.cancelWorkflow(runId)
+                    val payload = JSONObject().apply {
+                        put("cancelled", cancelled)
+                        if (runId != null) put("run_id", runId)
+                    }
+                    writeResponse(output, 200, "OK", "application/json", payload.toString(2))
+                }
+
                 else -> {
                     writeResponse(output, 404, "Not Found", "application/json", """{"error":"Not found","path":"$path"}""")
                 }
@@ -559,16 +781,18 @@ class McpHttpServer(
 
     private fun authorizeRequest(headers: Map<String, String>, query: Map<String, String>): RequestAuthContext? {
         val config = AppStateRegistry.config.value
-        val authHeader = headers["authorization"].orEmpty()
-        val bearer = when {
-            authHeader.startsWith("Bearer ", ignoreCase = true) -> authHeader.substring(7).trim()
-            !query["token"].isNullOrBlank() -> query["token"].orEmpty().trim()
-            else -> ""
-        }
+        val bearer = extractBearerToken(headers, query)
 
-        // Loopback self-test or configured static bearer token (constant-time check)
+        // Configured static bearer token (constant-time check; works in all auth modes)
         if (bearer.isNotEmpty() && OAuthManager.constantTimeEquals(bearer, config.bearerToken)) {
             return RequestAuthContext("Bearer Client", null)
+        }
+
+        // Valid OAuth 2.1 access token (constant-time / session lookup)
+        if (bearer.isNotEmpty()) {
+            OAuthManager.validateAccessToken(bearer)?.let { session ->
+                return RequestAuthContext(session.clientName, session.grantedScopes)
+            }
         }
 
         return when (config.authMode) {
@@ -576,14 +800,26 @@ class McpHttpServer(
                 val ua = headers["user-agent"]?.take(22)?.ifBlank { "LAN Client" } ?: "LAN Client"
                 RequestAuthContext(ua, null)
             }
-            AuthMode.BEARER_TOKEN -> null
-            AuthMode.OAUTH_2_1 -> {
-                if (bearer.isEmpty()) null
-                else OAuthManager.validateAccessToken(bearer)?.let { session ->
-                    RequestAuthContext(session.clientName, session.grantedScopes)
-                }
-            }
+            AuthMode.BEARER_TOKEN, AuthMode.OAUTH_2_1 -> null
         }
+    }
+
+    private fun extractBearerToken(headers: Map<String, String>, query: Map<String, String>): String {
+        val authHeader = headers["authorization"].orEmpty().trim()
+        val raw = when {
+            authHeader.startsWith("Bearer ", ignoreCase = true) -> authHeader.substring(7)
+            authHeader.startsWith("Token ", ignoreCase = true) -> authHeader.substring(6)
+            authHeader.isNotEmpty() && !authHeader.startsWith("Basic ", ignoreCase = true) -> authHeader
+            !headers["x-api-key"].isNullOrBlank() -> headers["x-api-key"].orEmpty()
+            !headers["x-mcp-token"].isNullOrBlank() -> headers["x-mcp-token"].orEmpty()
+            !headers["x-auth-token"].isNullOrBlank() -> headers["x-auth-token"].orEmpty()
+            !query["token"].isNullOrBlank() -> query["token"].orEmpty()
+            !query["access_token"].isNullOrBlank() -> query["access_token"].orEmpty()
+            !query["api_key"].isNullOrBlank() -> query["api_key"].orEmpty()
+            !query["key"].isNullOrBlank() -> query["key"].orEmpty()
+            else -> ""
+        }
+        return raw.trim().trim('"', '\'')
     }
 
     private fun parseRequestParams(headers: Map<String, String>, body: String): Map<String, String> {
@@ -622,14 +858,24 @@ class McpHttpServer(
     }
 
     private fun writeUnauthorized(output: OutputStream, baseUrl: String) {
+        val authMode = AppStateRegistry.config.value.authMode.name
+        val payload = JSONObject().apply {
+            put("error", "unauthorized")
+            put("message", "Provide a valid OAuth 2.1 or Bearer token.")
+            put("auth_mode", authMode)
+            put(
+                "hint",
+                "Send 'Authorization: Bearer <token>' or 'X-API-Key: <token>', append '?token=<token>' to the /mcp URL, complete OAuth 2.1 discovery, or switch Auth Mode to Open in Remote MCP."
+            )
+        }.toString()
         writeResponse(
             output = output,
             status = 401,
             reason = "Unauthorized",
             contentType = "application/json",
-            body = """{"error":"unauthorized","message":"Provide a valid OAuth 2.1 or Bearer token."}""",
+            body = payload,
             extraHeaders = mapOf(
-                "WWW-Authenticate" to """Bearer resource_metadata="$baseUrl/.well-known/oauth-protected-resource""""
+                "WWW-Authenticate" to """Bearer resource_metadata="$baseUrl/.well-known/oauth-protected-resource/mcp""""
             )
         )
     }
@@ -648,8 +894,9 @@ class McpHttpServer(
             append("Content-Type: $contentType\r\n")
             append("Content-Length: ${bytes.size}\r\n")
             append("Access-Control-Allow-Origin: *\r\n")
-            append("Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id\r\n")
-            append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+            append("Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-MCP-Token, X-Auth-Token, Mcp-Session-Id, MCP-Protocol-Version, Accept, bypass-tunnel-reminder\r\n")
+            append("Access-Control-Expose-Headers: Mcp-Session-Id, WWW-Authenticate\r\n")
+            append("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n")
             extraHeaders.forEach { (k, v) -> append("$k: $v\r\n") }
             append("Connection: close\r\n\r\n")
         }

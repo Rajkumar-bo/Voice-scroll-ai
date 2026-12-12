@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsNone
@@ -79,6 +80,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.AuthMode
+import com.example.data.AutonomousWorkflowRun
 import com.example.data.DeviceReadiness
 import com.example.data.OAuthPendingApproval
 import com.example.data.ServerConfig
@@ -86,6 +89,7 @@ import com.example.data.ServerRuntimeStats
 import com.example.data.TokenOptimizationLevel
 import com.example.data.TunnelMode
 import com.example.data.TunnelStatus
+import com.example.ui.components.AutonomousWorkflowCard
 import com.example.ui.theme.MonoFontFamily
 import com.example.update.UpdateCheckState
 
@@ -117,10 +121,16 @@ fun ControlDashboardScreen(
     onTogglePrivacy: (Boolean) -> Unit,
     onSelectTokenOptimization: (TokenOptimizationLevel) -> Unit,
     onOpenConnectTab: () -> Unit,
+    accessibilityTelemetry: com.example.service.AccessibilityTelemetry,
+    onOpenAccessibilityInspector: () -> Unit,
     updateState: UpdateCheckState,
     onCheckForUpdates: () -> Unit,
     onOpenUpdatesSection: () -> Unit,
     onOpenUpdatePrompt: () -> Unit,
+    workflowRuns: List<AutonomousWorkflowRun>,
+    onLaunchAutonomousWorkflow: (goal: String, dryRun: Boolean) -> Unit,
+    onCancelAutonomousWorkflow: (runId: String?) -> Unit,
+    onClearFinishedWorkflows: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -157,6 +167,11 @@ fun ControlDashboardScreen(
                     onToggleServer = onToggleServer,
                     onStartTunnel = onStartTunnel,
                     onCopyEndpoint = { copyText(context, "MCP Tunnel URL", endpoint) },
+                    onCopyBearerToken = { copyText(context, "Bearer Token", config.bearerToken) },
+                    onCopyAuthenticatedUrl = {
+                        val authUrl = if (config.authMode == AuthMode.OPEN_LAN) endpoint else "$endpoint?token=${config.bearerToken}"
+                        copyText(context, "Authenticated MCP URL", authUrl)
+                    },
                     onOpenConnectTab = onOpenConnectTab
                 )
             }
@@ -184,9 +199,21 @@ fun ControlDashboardScreen(
             }
 
             item {
+                AutonomousWorkflowCard(
+                    workflowRuns = workflowRuns,
+                    readOnlyMode = config.readOnlyMode,
+                    onLaunchWorkflow = onLaunchAutonomousWorkflow,
+                    onCancelWorkflow = onCancelAutonomousWorkflow,
+                    onClearFinished = onClearFinishedWorkflows
+                )
+            }
+
+            item {
                 ReadinessChecklistCard(
                     readiness = readiness,
+                    accessibilityTelemetry = accessibilityTelemetry,
                     onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                    onOpenAccessibilityInspector = onOpenAccessibilityInspector,
                     onOpenNotificationSettings = onOpenNotificationSettings,
                     onOpenBatterySettings = onOpenBatterySettings,
                     onRequestPostNotifications = onRequestPostNotifications
@@ -225,6 +252,8 @@ private fun ServerPowerHeroCard(
     onToggleServer: () -> Unit,
     onStartTunnel: () -> Unit,
     onCopyEndpoint: () -> Unit,
+    onCopyBearerToken: () -> Unit,
+    onCopyAuthenticatedUrl: () -> Unit,
     onOpenConnectTab: () -> Unit
 ) {
     val pulseTransition = rememberInfiniteTransition(label = "server_pulse")
@@ -418,6 +447,84 @@ private fun ServerPowerHeroCard(
                             contentDescription = "Copy MCP tunnel URL",
                             tint = if (isHttpsLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
                         )
+                    }
+                }
+            }
+
+            if (config.authMode != AuthMode.OPEN_LAN) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Key,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "AUTH TOKEN (${config.authMode.label.uppercase()})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = config.bearerToken,
+                            fontFamily = MonoFontFamily,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onCopyBearerToken,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("copy_bearer_token_button"),
+                                contentPadding = PaddingValues(horizontal = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Copy Token", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = onCopyAuthenticatedUrl,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("copy_auth_url_button"),
+                                contentPadding = PaddingValues(horizontal = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Key,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Copy ?token URL", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                     }
                 }
             }
@@ -672,7 +779,9 @@ private fun MetricTile(
 @Composable
 private fun ReadinessChecklistCard(
     readiness: DeviceReadiness,
+    accessibilityTelemetry: com.example.service.AccessibilityTelemetry,
     onOpenAccessibilitySettings: () -> Unit,
+    onOpenAccessibilityInspector: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onRequestPostNotifications: () -> Unit
@@ -687,19 +796,43 @@ private fun ReadinessChecklistCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = stringResource(R.string.readiness_title),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.readiness_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                OutlinedButton(
+                    onClick = onOpenAccessibilityInspector,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("open_a11y_inspector_button"),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.a11y_inspect_button),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+
+            val a11ySubtitle = if (readiness.accessibilityEnabled && accessibilityTelemetry.screenWidth > 0) {
+                "${accessibilityTelemetry.screenWidth}x${accessibilityTelemetry.screenHeight} • ${accessibilityTelemetry.cachedNodeCount} nodes • ${accessibilityTelemetry.gesturesDispatched} gestures"
+            } else {
+                stringResource(R.string.accessibility_subtitle)
+            }
 
             ReadinessRow(
                 icon = Icons.Rounded.AccessibilityNew,
                 title = stringResource(R.string.accessibility_title),
-                subtitle = stringResource(R.string.accessibility_subtitle),
+                subtitle = a11ySubtitle,
                 isReady = readiness.accessibilityEnabled,
                 required = true,
-                onClick = onOpenAccessibilitySettings,
+                onClick = if (readiness.accessibilityEnabled) onOpenAccessibilityInspector else onOpenAccessibilitySettings,
                 tag = "readiness_accessibility_row"
             )
             ReadinessRow(

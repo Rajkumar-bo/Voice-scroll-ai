@@ -1,5 +1,6 @@
 package com.example.mcp
 
+import com.example.ai.AutonomousWorkflowEngine
 import com.example.data.AppStateRegistry
 import com.example.data.AuditLogEntry
 import com.example.data.OAuthScope
@@ -55,7 +56,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                     })
                     put(
                         "instructions",
-                        "On-device Android Remote Control MCP server. Call read_screen before tap/type_text to obtain compact @nodeIds. Privacy Mode redacts PII into placeholders like [EMAIL_1] and locally restores them when passed to type_text."
+                        "On-device Android Remote Control MCP server with embedded Firebase AI (Gemini). Call read_screen before tap/type_text to obtain compact @nodeIds, or delegate multi-step device automation directly to run_autonomous_workflow, start_background_workflow, and gemini_analyze_screen. Privacy Mode redacts PII into placeholders like [EMAIL_1] and locally restores them when passed to type_text."
                     )
                 }
                 logProtocolCall(clientSource, method, "Client initialized", start)
@@ -136,8 +137,9 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                         put(resourceDesc("android://screen/tree", "Active Screen Tree", "Compact token-optimized UI hierarchy", "text/plain"))
                         put(resourceDesc("android://device/info", "Device Telemetry", "Battery, model, network, and status JSON", "application/json"))
                         put(resourceDesc("android://notifications/active", "Active Notifications", "Current status bar notifications (PII redacted)", "application/json"))
+                        put(resourceDesc("android://agent/workflows", "Autonomous Gemini Workflows", "Live status and step traces of on-device Firebase AI automation runs", "application/json"))
                     }
-                    logProtocolCall(clientSource, method, "Returned 3 resources", start)
+                    logProtocolCall(clientSource, method, "Returned 4 resources", start)
                     successResponse(id, JSONObject().put("resources", arr))
                 }
             }
@@ -148,24 +150,43 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                     errorResponse(id, -32003, "Insufficient OAuth scope: requires ${OAuthScope.RESOURCES.id}")
                 } else {
                     val uri = params.optString("uri", "")
-                    val tool = when (uri) {
-                        "android://screen/tree" -> "read_screen"
-                        "android://device/info" -> "get_device_info"
-                        "android://notifications/active" -> "get_notifications"
-                        else -> null
-                    }
-                    if (tool == null) {
-                        errorResponse(id, -32602, "Unknown resource URI: $uri")
-                    } else {
-                        val exec = toolExecutor.execute(tool, JSONObject(), clientSource)
+                    if (uri == "android://agent/workflows") {
+                        val runs = AutonomousWorkflowEngine.listWorkflows()
+                        val payload = JSONObject().apply {
+                            put("count", runs.size)
+                            put("workflows", JSONArray().apply {
+                                runs.forEach { put(AutonomousWorkflowEngine.formatRunAsJson(it)) }
+                            })
+                        }.toString(2)
                         val contents = JSONArray().put(
                             JSONObject().apply {
                                 put("uri", uri)
-                                put("mimeType", if (uri.endsWith("tree")) "text/plain" else "application/json")
-                                put("text", exec.text)
+                                put("mimeType", "application/json")
+                                put("text", payload)
                             }
                         )
+                        logProtocolCall(clientSource, method, "Returned ${runs.size} autonomous workflows", start)
                         successResponse(id, JSONObject().put("contents", contents))
+                    } else {
+                        val tool = when (uri) {
+                            "android://screen/tree" -> "read_screen"
+                            "android://device/info" -> "get_device_info"
+                            "android://notifications/active" -> "get_notifications"
+                            else -> null
+                        }
+                        if (tool == null) {
+                            errorResponse(id, -32602, "Unknown resource URI: $uri")
+                        } else {
+                            val exec = toolExecutor.execute(tool, JSONObject(), clientSource)
+                            val contents = JSONArray().put(
+                                JSONObject().apply {
+                                    put("uri", uri)
+                                    put("mimeType", if (uri.endsWith("tree")) "text/plain" else "application/json")
+                                    put("text", exec.text)
+                                }
+                            )
+                            successResponse(id, JSONObject().put("contents", contents))
+                        }
                     }
                 }
             }

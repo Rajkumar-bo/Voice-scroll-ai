@@ -5,10 +5,15 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import com.example.ai.AutonomousWorkflowEngine
 import com.example.data.AppStateRegistry
 import com.example.data.AuditLogEntry
 import com.example.data.TokenOptimizationLevel
+import com.example.data.WorkflowRunStatus
 import com.example.security.PiiPrivacyEngine
+import com.example.service.AccessibilityNodeInspector
+import com.example.service.GesturePoint
+import com.example.service.GestureStrokeSpec
 import com.example.service.RemoteControlAccessibilityService
 import kotlinx.coroutines.delay
 import org.json.JSONArray
@@ -25,8 +30,8 @@ data class ToolExecutionResult(
 )
 
 /**
- * Executes all 46 MCP tools natively on Android with Privacy Mode redaction/restoration,
- * Read-Only safety enforcement, and live Audit Log instrumentation.
+ * Executes all 55 MCP tools natively on Android with Privacy Mode redaction/restoration,
+ * Read-Only safety enforcement, embedded Firebase AI (Gemini) workflows, and live Audit Log instrumentation.
  */
 class McpToolExecutor(private val context: Context) {
 
@@ -61,7 +66,9 @@ class McpToolExecutor(private val context: Context) {
             )
         }
 
-        val isWrite = descriptor.isWriteAction ||
+        val isDryRunWorkflow = (toolName == "run_autonomous_workflow" || toolName == "start_background_workflow") &&
+            args.optBoolean("dry_run", false)
+        val isWrite = (!isDryRunWorkflow && descriptor.isWriteAction) ||
             (toolName == "clipboard_control" && args.optString("action") == "set") ||
             (toolName == "volume_control" && (args.optString("action") in listOf("set", "mute", "unmute") || args.has("ringer_mode")))
 
@@ -79,6 +86,8 @@ class McpToolExecutor(private val context: Context) {
             when (toolName) {
                 // Screen & Gestures
                 "read_screen" -> handleReadScreen(args)
+                "inspect_node" -> handleInspectNode(args)
+                "list_windows" -> handleListWindows()
                 "find_nodes" -> handleFindNodes(args)
                 "wait_for_element" -> handleWaitForElement(args)
                 "tap" -> handleTap(args, longPress = false, doubleTap = false)
@@ -87,6 +96,8 @@ class McpToolExecutor(private val context: Context) {
                 "swipe" -> handleSwipe(args)
                 "drag_and_drop" -> handleDragAndDrop(args)
                 "pinch_zoom" -> handlePinchZoom(args)
+                "simulate_gesture" -> handleSimulateGesture(args)
+                "perform_node_action" -> handlePerformNodeAction(args)
                 "scroll" -> handleScroll(args)
                 "scroll_to_text" -> handleScrollToText(args)
                 "type_text" -> handleTypeText(args)
@@ -159,6 +170,13 @@ class McpToolExecutor(private val context: Context) {
                     args.optDouble("speech_rate", 1.0).toFloat()
                 )
 
+                // Autonomous Firebase AI (Gemini) Workflows
+                "run_autonomous_workflow" -> handleRunAutonomousWorkflow(args, source)
+                "start_background_workflow" -> handleStartBackgroundWorkflow(args, source)
+                "get_workflow_status" -> handleGetWorkflowStatus(args)
+                "cancel_workflow" -> handleCancelWorkflow(args)
+                "gemini_analyze_screen" -> handleGeminiAnalyzeScreen(args)
+
                 else -> ToolExecutionResult(false, "Unhandled tool: $toolName")
             }
         } catch (e: Exception) {
@@ -185,15 +203,57 @@ class McpToolExecutor(private val context: Context) {
         val svc = requireA11y() ?: return missingA11yResult()
         val config = AppStateRegistry.config.value
         val overrideMode = args.optString("mode", "").uppercase()
+        val allWindows = args.optBoolean("all_windows", false)
         val level = TokenOptimizationLevel.entries.firstOrNull { it.name == overrideMode }
             ?: config.tokenOptimization
-        val snapshot = svc.readScreenTree(level)
-        val header = "[Screen: ${snapshot.packageName} | ${snapshot.nodeCount} nodes | ~${snapshot.estimatedTokensSaved} tokens saved]\n"
+        val snapshot = svc.readScreenTree(level, includeAllWindows = allWindows)
+        val header = "[Screen: ${snapshot.packageName} | ${snapshot.windowCount} window(s) | ${snapshot.nodeCount} nodes | ~${snapshot.estimatedTokensSaved} tokens saved]\n"
         return ToolExecutionResult(
             success = true,
             text = header + snapshot.compactText,
             estimatedTokensSaved = snapshot.estimatedTokensSaved
         )
+    }
+
+    private fun handleInspectNode(args: JSONObject): ToolExecutionResult {
+        val svc = requireA11y() ?: return missingA11yResult()
+        val target = args.optString("target", "").trim()
+        val textQ = args.optString("text", "").trim()
+        val idQ = args.optString("view_id", "").trim()
+        val x = if (args.has("x")) args.optInt("x") else null
+        val y = if (args.has("y")) args.optInt("y") else null
+        if (target.isEmpty() && textQ.isEmpty() && idQ.isEmpty() && (x == null || y == null)) {
+            return ToolExecutionResult(false, "Provide 'target', 'text', 'view_id', or both 'x' and 'y' coordinates.")
+        }
+        val inspection = svc.inspectNode(target, textQ, idQ, x, y)
+            ?: return ToolExecutionResult(false, "No matching live UI node found on screen.")
+        return ToolExecutionResult(
+            success = true,
+            text = AccessibilityNodeInspector.formatInspectionJson(inspection)
+        )
+    }
+
+    private fun handleListWindows(): ToolExecutionResult {
+        val svc = requireA11y() ?: return missingA11yResult()
+        val windows = svc.listInteractiveWindows()
+        if (windows.isEmpty()) {
+            return ToolExecutionResult(true, "No interactive windows reported.")
+        }
+        val arr = JSONArray()
+        windows.forEach { w ->
+            arr.put(
+                JSONObject().apply {
+                    put("window_id", w.windowId)
+                    put("type", w.typeLabel)
+                    if (w.packageName.isNotEmpty()) put("package", w.packageName)
+                    if (w.title.isNotEmpty()) put("title", w.title)
+                    put("active", w.isActive)
+                    put("focused", w.isFocused)
+                    put("bounds", "${w.bounds.left},${w.bounds.top},${w.bounds.right},${w.bounds.bottom}")
+                }
+            )
+        }
+        return ToolExecutionResult(true, "Interactive windows (${windows.size}):\n${arr.toString(2)}")
     }
 
     private fun handleFindNodes(args: JSONObject): ToolExecutionResult {
@@ -285,9 +345,9 @@ class McpToolExecutor(private val context: Context) {
 
     private suspend fun handleSwipe(args: JSONObject): ToolExecutionResult {
         val svc = requireA11y() ?: return missingA11yResult()
-        val metrics = context.resources.displayMetrics
-        val w = metrics.widthPixels.toFloat()
-        val h = metrics.heightPixels.toFloat()
+        val (dw, dh) = svc.getDisplayDimensions()
+        val w = dw.toFloat()
+        val h = dh.toFloat()
         val duration = args.optLong("duration_ms", 320L)
 
         val (sx, sy, ex, ey) = if (args.has("start_x") && args.has("start_y") && args.has("end_x") && args.has("end_y")) {
@@ -347,9 +407,9 @@ class McpToolExecutor(private val context: Context) {
 
     private suspend fun handlePinchZoom(args: JSONObject): ToolExecutionResult {
         val svc = requireA11y() ?: return missingA11yResult()
-        val m = context.resources.displayMetrics
-        val cx = if (args.has("x")) args.optDouble("x").toFloat() else m.widthPixels * 0.5f
-        val cy = if (args.has("y")) args.optDouble("y").toFloat() else m.heightPixels * 0.5f
+        val (dw, dh) = svc.getDisplayDimensions()
+        val cx = if (args.has("x")) args.optDouble("x").toFloat() else dw * 0.5f
+        val cy = if (args.has("y")) args.optDouble("y").toFloat() else dh * 0.5f
         val zoomIn = !args.optString("mode", "in").equals("out", ignoreCase = true)
         val span = args.optDouble("span_px", 260.0).toFloat().coerceIn(80f, 600f)
         val ok = svc.performPinchZoom(cx, cy, zoomIn, span)
@@ -357,6 +417,63 @@ class McpToolExecutor(private val context: Context) {
             ok,
             if (ok) "Pinch-zoomed ${if (zoomIn) "in" else "out"} at (${cx.toInt()},${cy.toInt()})."
             else "Pinch gesture failed."
+        )
+    }
+
+    private suspend fun handleSimulateGesture(args: JSONObject): ToolExecutionResult {
+        val svc = requireA11y() ?: return missingA11yResult()
+        val strokesJson = args.optJSONArray("strokes")
+            ?: return ToolExecutionResult(false, "Parameter 'strokes' (non-empty array of touch paths) is required.")
+        val specs = mutableListOf<GestureStrokeSpec>()
+        for (i in 0 until strokesJson.length()) {
+            val sObj = strokesJson.optJSONObject(i) ?: continue
+            val ptsArr = sObj.optJSONArray("points") ?: continue
+            val points = mutableListOf<GesturePoint>()
+            for (j in 0 until ptsArr.length()) {
+                val pObj = ptsArr.optJSONObject(j) ?: continue
+                if (pObj.has("x") && pObj.has("y")) {
+                    points.add(GesturePoint(pObj.optDouble("x").toFloat(), pObj.optDouble("y").toFloat()))
+                }
+            }
+            if (points.isNotEmpty()) {
+                specs.add(
+                    GestureStrokeSpec(
+                        points = points,
+                        startTimeMs = sObj.optLong("start_time_ms", 0L),
+                        durationMs = sObj.optLong("duration_ms", 300L)
+                    )
+                )
+            }
+        }
+        if (specs.isEmpty()) {
+            return ToolExecutionResult(false, "Each stroke in 'strokes' must include at least one {x, y} point.")
+        }
+        val ok = svc.performCustomGesture(specs)
+        return ToolExecutionResult(
+            success = ok,
+            text = if (ok) "Dispatched custom gesture with ${specs.size} stroke(s)."
+            else "Custom gesture simulation was cancelled or failed."
+        )
+    }
+
+    private fun handlePerformNodeAction(args: JSONObject): ToolExecutionResult {
+        val svc = requireA11y() ?: return missingA11yResult()
+        val action = args.optString("action", "").trim()
+        if (action.isEmpty()) {
+            return ToolExecutionResult(false, "Parameter 'action' is required (e.g. click, long_click, focus, scroll_forward).")
+        }
+        val target = args.optString("target", "").ifBlank { null }
+        val x = if (args.has("x")) args.optInt("x") else null
+        val y = if (args.has("y")) args.optInt("y") else null
+        val progress = if (args.has("progress")) args.optDouble("progress").toFloat() else null
+        val ok = svc.performNodeAction(action, target, x, y, progress)
+        return ToolExecutionResult(
+            success = ok,
+            text = if (ok) {
+                "Executed accessibility action '$action'" + (if (target != null) " on $target" else "") + "."
+            } else {
+                "Accessibility action '$action' failed or target node does not support it."
+            }
         )
     }
 
@@ -503,6 +620,90 @@ class McpToolExecutor(private val context: Context) {
         val intent = Intent(Intent.ACTION_VIEW, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
         return ToolExecutionResult(true, "Opened URL: $url")
+    }
+
+    private suspend fun handleRunAutonomousWorkflow(args: JSONObject, source: String): ToolExecutionResult {
+        val goal = args.optString("goal", "").trim()
+        if (goal.isEmpty()) {
+            return ToolExecutionResult(false, "Parameter 'goal' is required.")
+        }
+        val maxSteps = args.optInt("max_steps", 8).coerceIn(1, 12)
+        val dryRun = args.optBoolean("dry_run", false)
+        val run = AutonomousWorkflowEngine.executeWorkflowSync(
+            context = context.applicationContext,
+            goal = goal,
+            source = source,
+            maxSteps = maxSteps,
+            dryRun = dryRun
+        )
+        return ToolExecutionResult(
+            success = run.status == WorkflowRunStatus.COMPLETED,
+            text = AutonomousWorkflowEngine.formatRunAsJson(run).toString(2)
+        )
+    }
+
+    private fun handleStartBackgroundWorkflow(args: JSONObject, source: String): ToolExecutionResult {
+        val goal = args.optString("goal", "").trim()
+        if (goal.isEmpty()) {
+            return ToolExecutionResult(false, "Parameter 'goal' is required.")
+        }
+        val maxSteps = args.optInt("max_steps", 8).coerceIn(1, 12)
+        val dryRun = args.optBoolean("dry_run", false)
+        val run = AutonomousWorkflowEngine.startBackgroundWorkflow(
+            context = context.applicationContext,
+            goal = goal,
+            source = source,
+            maxSteps = maxSteps,
+            dryRun = dryRun
+        )
+        return ToolExecutionResult(
+            success = true,
+            text = AutonomousWorkflowEngine.formatRunAsJson(run).toString(2)
+        )
+    }
+
+    private fun handleGetWorkflowStatus(args: JSONObject): ToolExecutionResult {
+        val runId = args.optString("run_id", "").trim()
+        return if (runId.isNotEmpty()) {
+            val run = AutonomousWorkflowEngine.getWorkflow(runId)
+                ?: return ToolExecutionResult(false, "Workflow run '$runId' not found.")
+            ToolExecutionResult(true, AutonomousWorkflowEngine.formatRunAsJson(run).toString(2))
+        } else {
+            val runs = AutonomousWorkflowEngine.listWorkflows()
+            val payload = JSONObject().apply {
+                put("count", runs.size)
+                put("workflows", JSONArray().apply {
+                    runs.forEach { put(AutonomousWorkflowEngine.formatRunAsJson(it)) }
+                })
+            }
+            ToolExecutionResult(true, payload.toString(2))
+        }
+    }
+
+    private fun handleCancelWorkflow(args: JSONObject): ToolExecutionResult {
+        val runId = args.optString("run_id", "").trim().ifBlank { null }
+        val cancelled = AutonomousWorkflowEngine.cancelWorkflow(runId)
+        val payload = JSONObject().apply {
+            put("cancelled", cancelled)
+            if (runId != null) put("run_id", runId)
+        }
+        return ToolExecutionResult(
+            success = true,
+            text = payload.toString(2)
+        )
+    }
+
+    private suspend fun handleGeminiAnalyzeScreen(args: JSONObject): ToolExecutionResult {
+        val question = args.optString("question", "").trim()
+        val includeScreenshot = args.optBoolean("include_screenshot", false)
+        return AutonomousWorkflowEngine.analyzeScreenWithGemini(
+            context = context.applicationContext,
+            question = question,
+            includeScreenshot = includeScreenshot
+        ).fold(
+            onSuccess = { json -> ToolExecutionResult(true, json) },
+            onFailure = { err -> ToolExecutionResult(false, err.localizedMessage ?: "Gemini screen analysis failed.") }
+        )
     }
 
     private fun recordAndReturn(

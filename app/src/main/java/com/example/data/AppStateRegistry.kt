@@ -34,11 +34,17 @@ object AppStateRegistry {
     private val _accessibilityConnected = MutableStateFlow(false)
     val accessibilityConnected: StateFlow<Boolean> = _accessibilityConnected.asStateFlow()
 
+    private val _accessibilityTelemetry = MutableStateFlow(com.example.service.AccessibilityTelemetry())
+    val accessibilityTelemetry: StateFlow<com.example.service.AccessibilityTelemetry> = _accessibilityTelemetry.asStateFlow()
+
     private val _notificationListenerConnected = MutableStateFlow(false)
     val notificationListenerConnected: StateFlow<Boolean> = _notificationListenerConnected.asStateFlow()
 
     private val _activeNotifications = MutableStateFlow<List<CapturedNotification>>(emptyList())
     val activeNotifications: StateFlow<List<CapturedNotification>> = _activeNotifications.asStateFlow()
+
+    private val _workflowRuns = MutableStateFlow<List<AutonomousWorkflowRun>>(emptyList())
+    val workflowRuns: StateFlow<List<AutonomousWorkflowRun>> = _workflowRuns.asStateFlow()
 
     fun updateConfig(newConfig: ServerConfig) {
         _config.value = newConfig
@@ -80,6 +86,13 @@ object AppStateRegistry {
 
     fun setAccessibilityConnected(connected: Boolean) {
         _accessibilityConnected.value = connected
+        _accessibilityTelemetry.update { it.copy(connected = connected) }
+    }
+
+    fun updateAccessibilityTelemetry(
+        transform: (com.example.service.AccessibilityTelemetry) -> com.example.service.AccessibilityTelemetry
+    ) {
+        _accessibilityTelemetry.update(transform)
     }
 
     fun setNotificationListenerConnected(connected: Boolean) {
@@ -88,5 +101,18 @@ object AppStateRegistry {
 
     fun setActiveNotifications(notifications: List<CapturedNotification>) {
         _activeNotifications.value = notifications
+    }
+
+    fun upsertWorkflowRun(run: AutonomousWorkflowRun) {
+        _workflowRuns.update { current ->
+            val filtered = current.filterNot { it.runId == run.runId }
+            (listOf(run) + filtered).take(25)
+        }
+    }
+
+    fun clearFinishedWorkflowRuns() {
+        _workflowRuns.update { current ->
+            current.filter { it.status == WorkflowRunStatus.RUNNING || it.status == WorkflowRunStatus.QUEUED }
+        }
     }
 }

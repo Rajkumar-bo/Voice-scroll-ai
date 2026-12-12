@@ -43,9 +43,11 @@ import com.example.mcp.TunnelLatencyTester
 import com.example.mcp.TunnelProbeState
 import com.example.security.OAuthManager
 import com.example.security.PiiPrivacyEngine
+import com.example.service.AccessibilityNodeInspector
 import com.example.service.McpServerService
 import com.example.service.RemoteControlAccessibilityService
 import com.example.service.RemoteNotificationListenerService
+import com.example.service.ScreenSnapshot
 import com.example.update.AppUpdateChecker
 import com.example.update.UpdateCheckState
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -130,6 +132,8 @@ class MainViewModel(
     val pendingApprovals = AppStateRegistry.pendingApprovals
     val authorizedClients = AppStateRegistry.authorizedClients
     val registeredOAuthClients = AppStateRegistry.registeredOAuthClients
+    val accessibilityTelemetry = AppStateRegistry.accessibilityTelemetry
+    val workflowRuns = AppStateRegistry.workflowRuns
 
     // Two-tier Flow error handling unwrapping FirebaseFirestoreException from CancellationException.
     // Strictly gated behind non-blank authenticated UID — zero Firestore listeners in Local Mode.
@@ -207,6 +211,18 @@ class MainViewModel(
 
     private val _readiness = MutableStateFlow(DeviceReadiness())
     val readiness: StateFlow<DeviceReadiness> = _readiness.asStateFlow()
+
+    private val _showAccessibilityInspector = MutableStateFlow(false)
+    val showAccessibilityInspector: StateFlow<Boolean> = _showAccessibilityInspector.asStateFlow()
+
+    private val _accessibilitySnapshot = MutableStateFlow<ScreenSnapshot?>(null)
+    val accessibilitySnapshot: StateFlow<ScreenSnapshot?> = _accessibilitySnapshot.asStateFlow()
+
+    private val _selectedNodeInspectionJson = MutableStateFlow<String?>(null)
+    val selectedNodeInspectionJson: StateFlow<String?> = _selectedNodeInspectionJson.asStateFlow()
+
+    private val _accessibilityTestStatus = MutableStateFlow<String?>(null)
+    val accessibilityTestStatus: StateFlow<String?> = _accessibilityTestStatus.asStateFlow()
 
     private val _loopbackTest = MutableStateFlow<LoopbackTestResult?>(null)
     val loopbackTest: StateFlow<LoopbackTestResult?> = _loopbackTest.asStateFlow()
@@ -651,12 +667,86 @@ class MainViewModel(
         )
     }
 
+    fun openAccessibilityInspector() {
+        refreshReadiness()
+        _showAccessibilityInspector.value = true
+        if (RemoteControlAccessibilityService.instance != null) {
+            scanLiveAccessibilityNodes()
+        }
+    }
+
+    fun closeAccessibilityInspector() {
+        _showAccessibilityInspector.value = false
+        _selectedNodeInspectionJson.value = null
+    }
+
+    fun scanLiveAccessibilityNodes() {
+        val svc = RemoteControlAccessibilityService.instance
+        if (svc == null) {
+            _accessibilityTestStatus.value = "Accessibility Service is not connected. Enable Remote MCP Control in Android Settings."
+            return
+        }
+        val snap = svc.readScreenTree(config.value.tokenOptimization, includeAllWindows = true)
+        _accessibilitySnapshot.value = snap
+        _accessibilityTestStatus.value = "Scanned ${snap.nodeCount} UI nodes across ${snap.windowCount} window(s) in ${snap.packageName}."
+    }
+
+    fun inspectAccessibilityNode(refId: String) {
+        val svc = RemoteControlAccessibilityService.instance ?: return
+        val details = svc.inspectNode(target = refId)
+        _selectedNodeInspectionJson.value = details?.let {
+            AccessibilityNodeInspector.formatInspectionJson(it)
+        } ?: "Node $refId is no longer visible. Tap Scan Nodes to refresh."
+    }
+
+    fun clearSelectedNodeInspection() {
+        _selectedNodeInspectionJson.value = null
+    }
+
+    fun runAccessibilityGestureSelfTest() {
+        val svc = RemoteControlAccessibilityService.instance
+        if (svc == null) {
+            _accessibilityTestStatus.value = "Enable Remote MCP Control in Android Accessibility Settings first."
+            return
+        }
+        viewModelScope.launch {
+            _accessibilityTestStatus.value = "Dispatching Accessibility touch gesture self-test..."
+            val (w, h) = svc.getDisplayDimensions()
+            // Dispatch a harmless non-interactive micro-tap near the top status margin
+            val ok = svc.performTap(x = w * 0.5f, y = (h * 0.02f).coerceAtLeast(8f), durationMs = 50L)
+            _accessibilityTestStatus.value = if (ok) {
+                "Gesture simulation verified! Touch injection & Accessibility dispatcher are working properly."
+            } else {
+                "Gesture dispatch was cancelled by the system. Ensure no system overlay is blocking touch injection."
+            }
+        }
+    }
+
     fun toggleServer() {
         if (runtimeStats.value.isRunning) {
             McpServerService.stop(appContext)
         } else {
             McpServerService.start(appContext)
         }
+    }
+
+    fun launchAutonomousWorkflow(goal: String, dryRun: Boolean = false, maxSteps: Int = 8) {
+        val trimmed = goal.trim()
+        if (trimmed.isEmpty()) return
+        McpServerService.runAutonomousWorkflow(
+            context = appContext,
+            goal = trimmed,
+            maxSteps = maxSteps.coerceIn(1, 12),
+            dryRun = dryRun || config.value.readOnlyMode
+        )
+    }
+
+    fun cancelAutonomousWorkflow(runId: String? = null) {
+        McpServerService.cancelAutonomousWorkflow(appContext, runId)
+    }
+
+    fun clearFinishedWorkflowRuns() {
+        AppStateRegistry.clearFinishedWorkflowRuns()
     }
 
     fun runLoopbackSelfTest() {

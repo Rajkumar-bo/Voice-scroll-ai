@@ -44,4 +44,30 @@
     <string name="copied">Copied to clipboard</string>
     <string name="run_self_test">Run MCP Loopback Test</string>
     <string name="clear_logs">Clear</string>
+
+    <!-- Accessibility Inspector -->
+    <string name="a11y_inspector_title">Accessibility Automation</string>
+    <string name="a11y_inspector_connected_subtitle">Touch injection, node inspection &amp; gesture simulation ready</string>
+    <string name="a11y_inspector_disconnected_subtitle">Enable Remote MCP Control in Android Accessibility settings</string>
+    <string name="a11y_inspector_close">Close inspector</string>
+    <string name="a11y_scan_nodes">Scan Nodes</string>
+    <string name="a11y_test_gesture">Test Gesture</string>
+    <string name="a11y_open_settings">Open Android Accessibility Settings</string>
+    <string name="a11y_inspect_button">Inspect</string>
+    <string name="a11y_setup_guide_title">How to enable Remote MCP Control</string>
+    <string name="a11y_setup_guide_body">1. Open Android Accessibility Settings and tap Installed apps -> Remote MCP Control -> Enable.\n2. On Android 13+ sideloaded APKs, if the toggle is greyed out, open App Info -> ⋮ menu -> Allow restricted settings first.</string>
+
+    <!-- Autonomous Gemini Workflows -->
+    <string name="workflow_card_title">Autonomous Gemini Workflows</string>
+    <string name="workflow_card_subtitle">Firebase AI reasoning loop embedded inside MCP service (/agent/run)</string>
+    <string name="workflow_goal_label">Automation goal</string>
+    <string name="workflow_goal_placeholder">e.g. Check battery, open Wi-Fi settings, or inspect screen</string>
+    <string name="workflow_dry_run">Dry Run</string>
+    <string name="workflow_dry_run_readonly">Plan Only</string>
+    <string name="workflow_run_action">Run via MCP Service</string>
+    <string name="workflow_plan_action">Plan with Gemini</string>
+    <string name="workflow_stop_all">Stop active workflows</string>
+    <string name="workflow_cancel">Cancel</string>
+    <string name="workflow_recent_runs">Workflow Runs (%1$d)</string>
+    <string name="workflow_clear_finished">Clear</string>
 </resources>

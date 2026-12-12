@@ -139,7 +139,8 @@ enum class ToolCategory(val label: String) {
     SCREEN("Screen & Gestures"),
     SYSTEM("System & Navigation"),
     APPS("Apps & Intents"),
-    DEVICE("Device & Utilities")
+    DEVICE("Device & Utilities"),
+    AI_AGENT("Autonomous AI")
 }
 
 enum class AiProvider(val id: String, val label: String, val badge: String) {
@@ -300,6 +301,42 @@ data class ChatMessage(
     val isStreaming: Boolean = false,
     val isError: Boolean = false,
     val timestampMs: Long = System.currentTimeMillis()
+)
+
+enum class WorkflowRunStatus(val label: String) {
+    QUEUED("QUEUED"),
+    RUNNING("RUNNING"),
+    COMPLETED("COMPLETED"),
+    FAILED("FAILED"),
+    CANCELLED("CANCELLED")
+}
+
+data class WorkflowStepTrace(
+    val stepNumber: Int,
+    val thought: String,
+    val toolName: String?,
+    val argsJson: String,
+    val outputPreview: String,
+    val success: Boolean,
+    val durationMs: Long,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+data class AutonomousWorkflowRun(
+    val runId: String,
+    val goal: String,
+    val source: String,
+    val status: WorkflowRunStatus,
+    val dryRun: Boolean = false,
+    val maxSteps: Int = 8,
+    val currentStep: Int = 0,
+    val activeStepSummary: String = "",
+    val steps: List<WorkflowStepTrace> = emptyList(),
+    val finalSummary: String = "",
+    val errorMessage: String? = null,
+    val modelUsed: String = "gemini-4-hydrogen",
+    val startedAtMs: Long = System.currentTimeMillis(),
+    val completedAtMs: Long? = null
 )
 
 data class CapturedNotification(

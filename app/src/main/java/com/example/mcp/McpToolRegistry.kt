@@ -4,20 +4,37 @@ import com.example.data.McpToolDescriptor
 import com.example.data.ToolCategory
 
 /**
- * Complete 46-tool Android Remote Control MCP catalog.
+ * Complete 55-tool Android Remote Control MCP catalog.
  * Exposes standard JSON Schema input definitions for Claude, ChatGPT, Gemini, and Cursor.
  */
 object McpToolRegistry {
 
     val allTools: List<McpToolDescriptor> = listOf(
-        // ==================== SCREEN & GESTURES (15 tools) ====================
+        // ==================== SCREEN & GESTURES (19 tools) ====================
         McpToolDescriptor(
             name = "read_screen",
             title = "Read Compact Screen Tree",
-            description = "Captures a token-optimized UI hierarchy of the active Android screen with @nodeIds, labels, bounds centers [x,y], and interactive flags. Applies Privacy Mode PII redaction.",
+            description = "Captures a token-optimized UI hierarchy of the active Android screen (or all interactive windows) with @nodeIds, labels, bounds centers [x,y], and interactive flags. Applies Privacy Mode PII redaction.",
             category = ToolCategory.SCREEN,
             isWriteAction = false,
-            inputSchemaJson = """{"type":"object","properties":{"mode":{"type":"string","enum":["aggressive","balanced","detailed"],"description":"Optional override for token compression level"}},"additionalProperties":false}"""
+            inputSchemaJson = """{"type":"object","properties":{"mode":{"type":"string","enum":["aggressive","balanced","detailed"],"description":"Optional override for token compression level"},"all_windows":{"type":"boolean","default":false,"description":"Include dialogs, IME keyboard, overlays, and split-screen windows"}},"additionalProperties":false}"""
+        ),
+        McpToolDescriptor(
+            name = "inspect_node",
+            title = "Inspect UI Node Details",
+            description = "Returns deep AccessibilityNodeInfo metadata for a node matched by @nodeId, visible text, view_id, or (x, y) coordinates — including exact bounds, resource ID, flags, supported actions, parent, and children.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"target":{"type":"string","description":"@nodeId or label"},"text":{"type":"string","description":"Visible text or content description"},"view_id":{"type":"string","description":"Resource view ID substring"},"x":{"type":"integer","description":"Hit-test X coordinate"},"y":{"type":"integer","description":"Hit-test Y coordinate"}},"additionalProperties":false}""",
+            sampleArgsJson = """{"target":"@1"}"""
+        ),
+        McpToolDescriptor(
+            name = "list_windows",
+            title = "List Interactive Windows",
+            description = "Lists all currently visible Android interactive windows (application, dialogs, IME keyboard, system overlays, split-screen) with bounds and focus state.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}"""
         ),
         McpToolDescriptor(
             name = "find_nodes",
@@ -90,6 +107,24 @@ object McpToolRegistry {
             isWriteAction = true,
             inputSchemaJson = """{"type":"object","properties":{"mode":{"type":"string","enum":["in","out"],"default":"in"},"x":{"type":"number"},"y":{"type":"number"},"span_px":{"type":"number","default":260}},"additionalProperties":false}""",
             sampleArgsJson = """{"mode":"in"}"""
+        ),
+        McpToolDescriptor(
+            name = "simulate_gesture",
+            title = "Simulate Custom Gesture Path",
+            description = "Dispatches arbitrary single-finger polyline paths or synchronized multi-touch strokes (curved swipes, pattern paths, multi-finger swipes) through the AccessibilityService.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"strokes":{"type":"array","description":"List of touch strokes (up to 10 fingers)","items":{"type":"object","properties":{"points":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]}},"start_time_ms":{"type":"integer","default":0},"duration_ms":{"type":"integer","default":300}},"required":["points"]}}},"required":["strokes"],"additionalProperties":false}""",
+            sampleArgsJson = """{"strokes":[{"points":[{"x":300,"y":900},{"x":540,"y":600},{"x":780,"y":900}],"start_time_ms":0,"duration_ms":450}]}"""
+        ),
+        McpToolDescriptor(
+            name = "perform_node_action",
+            title = "Perform Semantic Node Action",
+            description = "Executes a direct AccessibilityNodeInfo action (click, long_click, focus, clear_focus, scroll_forward, scroll_backward, expand, collapse, dismiss, set_progress) on a target node without synthetic touch injection.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"action":{"type":"string","enum":["click","long_click","focus","clear_focus","scroll_forward","scroll_backward","expand","collapse","dismiss","set_progress"]},"target":{"type":"string","description":"@nodeId, visible text, or resource ID"},"x":{"type":"integer"},"y":{"type":"integer"},"progress":{"type":"number","description":"Progress value when action=set_progress"}},"required":["action"],"additionalProperties":false}""",
+            sampleArgsJson = """{"action":"click","target":"@1"}"""
         ),
         McpToolDescriptor(
             name = "scroll",
@@ -416,6 +451,53 @@ object McpToolRegistry {
             isWriteAction = true,
             inputSchemaJson = """{"type":"object","properties":{"text":{"type":"string","description":"Message to speak aloud"},"speech_rate":{"type":"number","minimum":0.5,"maximum":2.0,"default":1.0}},"required":["text"],"additionalProperties":false}""",
             sampleArgsJson = """{"text":"Remote MCP is ready."}"""
+        ),
+
+        // ==================== AUTONOMOUS GEMINI AI WORKFLOWS (5 tools) ====================
+        McpToolDescriptor(
+            name = "run_autonomous_workflow",
+            title = "Run Autonomous Gemini Workflow",
+            description = "Runs an on-device Firebase AI (Gemini) autonomous agent loop inside the MCP service to plan and execute a multi-step Android automation goal end-to-end, returning the full step trace and summary.",
+            category = ToolCategory.AI_AGENT,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"goal":{"type":"string","description":"High-level Android automation goal for Gemini to plan and execute autonomously"},"max_steps":{"type":"integer","minimum":1,"maximum":12,"default":8,"description":"Maximum autonomous reasoning and tool steps"},"dry_run":{"type":"boolean","default":false,"description":"When true, generates a step-by-step execution plan without invoking device actions"}},"required":["goal"],"additionalProperties":false}""",
+            sampleArgsJson = """{"goal":"Check battery level, network status, and active foreground app","max_steps":4,"dry_run":false}"""
+        ),
+        McpToolDescriptor(
+            name = "start_background_workflow",
+            title = "Start Background Gemini Workflow",
+            description = "Launches an asynchronous autonomous Firebase AI (Gemini) workflow inside the MCP foreground service and immediately returns a run_id for polling with get_workflow_status.",
+            category = ToolCategory.AI_AGENT,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"goal":{"type":"string","description":"High-level automation goal to run in the background"},"max_steps":{"type":"integer","minimum":1,"maximum":12,"default":8},"dry_run":{"type":"boolean","default":false}},"required":["goal"],"additionalProperties":false}""",
+            sampleArgsJson = """{"goal":"Open Wi-Fi settings and verify current screen state","max_steps":6,"dry_run":false}"""
+        ),
+        McpToolDescriptor(
+            name = "get_workflow_status",
+            title = "Get Gemini Workflow Status",
+            description = "Returns the live status, executed MCP steps, thoughts, and final summary for a specific autonomous Gemini workflow run_id (or lists recent runs when run_id is omitted).",
+            category = ToolCategory.AI_AGENT,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"run_id":{"type":"string","description":"Optional workflow run_id returned by start_background_workflow or /agent/run"}},"additionalProperties":false}""",
+            sampleArgsJson = """{}"""
+        ),
+        McpToolDescriptor(
+            name = "cancel_workflow",
+            title = "Cancel Autonomous Workflow",
+            description = "Cancels a running background Gemini autonomous workflow by run_id, or cancels all active workflows when run_id is omitted.",
+            category = ToolCategory.AI_AGENT,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"run_id":{"type":"string","description":"Optional workflow run_id to cancel; omit to stop all active workflows"}},"additionalProperties":false}""",
+            sampleArgsJson = """{}"""
+        ),
+        McpToolDescriptor(
+            name = "gemini_analyze_screen",
+            title = "Gemini Multimodal Screen Analysis",
+            description = "Uses on-device Firebase AI (Gemini) to analyze the active Android screen hierarchy (and optional screenshot) to answer a question and recommend exact next MCP actions.",
+            category = ToolCategory.AI_AGENT,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"question":{"type":"string","description":"Question or objective to evaluate on the active screen"},"include_screenshot":{"type":"boolean","default":false,"description":"Also capture and attach a compressed JPEG screenshot for multimodal vision reasoning"}},"additionalProperties":false}""",
+            sampleArgsJson = """{"question":"What is currently on screen and what interactive actions are available?","include_screenshot":false}"""
         )
     )
 

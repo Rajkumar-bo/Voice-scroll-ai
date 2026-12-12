@@ -67,7 +67,25 @@ object ClientConfigGenerator {
             "Start the MCP Server (with Built-in HTTPS Tunnel enabled) or paste a Cloudflare/ngrok HTTPS URL above so cloud clients can reach your phone."
         }
 
+        val authEndpoint = if (config.authMode == AuthMode.OPEN_LAN) {
+            endpoint
+        } else {
+            "$endpoint?token=${config.bearerToken}"
+        }
+
         return listOf(
+            ClientGuideSnippet(
+                id = "direct_auth_url",
+                clientName = "Direct Authenticated URL (No Headers Needed)",
+                subtitle = "Fixes HTTP 401 in clients that only accept a single MCP URL field",
+                steps = listOf(
+                    httpsHint,
+                    "Copy the Authenticated MCP URL below (includes ?token=...) and paste it into any MCP client that does not let you configure an Authorization header or OAuth 2.1.",
+                    "If your client supports custom headers instead, send Authorization: Bearer ${config.bearerToken} (or X-API-Key: ${config.bearerToken})."
+                ),
+                snippetLabel = "Authenticated MCP URL (?token=...)",
+                snippetContent = authEndpoint
+            ),
             ClientGuideSnippet(
                 id = "claude_ai",
                 clientName = "Claude.ai & Claude Mobile (Custom Connector)",
@@ -75,7 +93,7 @@ object ClientConfigGenerator {
                 steps = listOf(
                     httpsHint,
                     "In Claude.ai (Web or Mobile), open Settings -> Connectors -> Add custom connector and paste the MCP URL below.",
-                    "Approve the 2-digit OAuth verification banner shown on your phone (or use Bearer token for Claude Desktop)."
+                    "Approve the 2-digit OAuth verification banner shown on your phone (or use the Authenticated URL above if OAuth is unavailable)."
                 ),
                 snippetLabel = "Claude Connector URL (/mcp)",
                 snippetContent = endpoint

@@ -13,11 +13,14 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.ai.AutonomousWorkflowEngine
 import com.example.data.AppStateRegistry
+import com.example.data.AutonomousWorkflowRun
 import com.example.data.ServerConfig
 import com.example.data.SettingsRepository
 import com.example.data.TunnelMode
 import com.example.data.TunnelStatus
+import com.example.data.WorkflowRunStatus
 import com.example.mcp.BuiltInTunnelClient
 import com.example.mcp.McpHttpServer
 import com.example.mcp.McpJsonRpcHandler
@@ -43,6 +46,14 @@ class McpServerService : Service() {
         const val ACTION_STOP = "com.example.action.STOP_MCP_SERVER"
         const val ACTION_START_TUNNEL = "com.example.action.START_MCP_TUNNEL"
         const val ACTION_STOP_TUNNEL = "com.example.action.STOP_MCP_TUNNEL"
+        const val ACTION_RUN_WORKFLOW = "com.example.action.RUN_AUTONOMOUS_WORKFLOW"
+        const val ACTION_CANCEL_WORKFLOW = "com.example.action.CANCEL_AUTONOMOUS_WORKFLOW"
+
+        const val EXTRA_GOAL = "extra_workflow_goal"
+        const val EXTRA_MAX_STEPS = "extra_workflow_max_steps"
+        const val EXTRA_DRY_RUN = "extra_workflow_dry_run"
+        const val EXTRA_RUN_ID = "extra_workflow_run_id"
+
         private const val CHANNEL_ID = "remote_mcp_server_channel"
         private const val NOTIFICATION_ID = 4201
 
@@ -72,6 +83,34 @@ class McpServerService : Service() {
         fun stopTunnel(context: Context) {
             val intent = Intent(context, McpServerService::class.java).setAction(ACTION_STOP_TUNNEL)
             context.startService(intent)
+        }
+
+        fun runAutonomousWorkflow(
+            context: Context,
+            goal: String,
+            maxSteps: Int = 8,
+            dryRun: Boolean = false
+        ) {
+            val intent = Intent(context, McpServerService::class.java)
+                .setAction(ACTION_RUN_WORKFLOW)
+                .putExtra(EXTRA_GOAL, goal)
+                .putExtra(EXTRA_MAX_STEPS, maxSteps.coerceIn(1, 12))
+                .putExtra(EXTRA_DRY_RUN, dryRun)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun cancelAutonomousWorkflow(context: Context, runId: String? = null) {
+            val intent = Intent(context, McpServerService::class.java)
+                .setAction(ACTION_CANCEL_WORKFLOW)
+                .apply {
+                    if (!runId.isNullOrBlank()) putExtra(EXTRA_RUN_ID, runId)
+                }
+            runCatching { context.startService(intent) }
+                .onFailure { AutonomousWorkflowEngine.cancelWorkflow(runId) }
         }
 
         fun discoverLocalIpv4(): String {
@@ -135,6 +174,33 @@ class McpServerService : Service() {
                     }
                 }
                 return START_STICKY
+            }
+            ACTION_RUN_WORKFLOW -> {
+                val goal = intent.getStringExtra(EXTRA_GOAL).orEmpty().trim()
+                val maxSteps = intent.getIntExtra(EXTRA_MAX_STEPS, 8).coerceIn(1, 12)
+                val dryRun = intent.getBooleanExtra(EXTRA_DRY_RUN, false)
+                ensureForegroundStarted()
+                if (goal.isNotEmpty()) {
+                    serviceScope.launch {
+                        SettingsRepository(applicationContext).ensureInitialized()
+                        AutonomousWorkflowEngine.startBackgroundWorkflow(
+                            context = applicationContext,
+                            goal = goal,
+                            source = "MCP Service",
+                            maxSteps = maxSteps,
+                            dryRun = dryRun,
+                            scope = serviceScope,
+                            onProgress = { run -> updateWorkflowNotification(run) }
+                        )
+                    }
+                }
+                return START_STICKY
+            }
+            ACTION_CANCEL_WORKFLOW -> {
+                val runId = intent.getStringExtra(EXTRA_RUN_ID)
+                AutonomousWorkflowEngine.cancelWorkflow(runId)
+                refreshOrReleaseNotificationAfterWorkflow()
+                return if (AppStateRegistry.runtimeStats.value.isRunning) START_STICKY else START_NOT_STICKY
             }
             else -> {
                 ensureForegroundStarted()
@@ -203,7 +269,12 @@ class McpServerService : Service() {
 
         val executor = McpToolExecutor(applicationContext)
         val handler = McpJsonRpcHandler(executor)
-        val server = McpHttpServer(handler)
+        val server = McpHttpServer(
+            rpcHandler = handler,
+            appContext = applicationContext,
+            workflowScope = serviceScope,
+            onWorkflowProgress = { run -> updateWorkflowNotification(run) }
+        )
         httpServer?.stop()
         httpServer = server
 
@@ -285,6 +356,7 @@ class McpServerService : Service() {
     }
 
     private fun shutdownServerLocked() {
+        AutonomousWorkflowEngine.cancelWorkflow(null)
         tunnelClient.stop()
         httpServer?.stop()
         httpServer = null
@@ -302,9 +374,37 @@ class McpServerService : Service() {
         }
     }
 
-    private fun updateNotification(endpoint: String) {
+    private fun updateWorkflowNotification(run: AutonomousWorkflowRun) {
+        when (run.status) {
+            WorkflowRunStatus.QUEUED, WorkflowRunStatus.RUNNING -> {
+                val label = "Gemini Agent: ${run.activeStepSummary}"
+                updateNotification(label, title = "Autonomous MCP Workflow Running")
+            }
+            WorkflowRunStatus.COMPLETED, WorkflowRunStatus.FAILED, WorkflowRunStatus.CANCELLED -> {
+                refreshOrReleaseNotificationAfterWorkflow()
+            }
+        }
+    }
+
+    private fun refreshOrReleaseNotificationAfterWorkflow() {
+        val activeRuns = AutonomousWorkflowEngine.listWorkflows().any {
+            it.status == WorkflowRunStatus.QUEUED || it.status == WorkflowRunStatus.RUNNING
+        }
+        if (activeRuns) return
+
+        val stats = AppStateRegistry.runtimeStats.value
+        if (stats.isRunning) {
+            val cfg = AppStateRegistry.config.value
+            updateNotification(cfg.mcpEndpoint(stats.localIp, stats.liveTunnelUrl))
+        } else {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun updateNotification(endpoint: String, title: String = "Remote MCP Server Active") {
         val nm = getSystemService(NotificationManager::class.java)
-        nm?.notify(NOTIFICATION_ID, buildNotification(endpoint))
+        nm?.notify(NOTIFICATION_ID, buildNotification(endpoint, title))
     }
 
     private fun ensureChannel() {
@@ -320,7 +420,7 @@ class McpServerService : Service() {
         }
     }
 
-    private fun buildNotification(endpoint: String): Notification {
+    private fun buildNotification(endpoint: String, title: String = "Remote MCP Server Active"): Notification {
         val openAppIntent = PendingIntent.getActivity(
             this,
             0,
@@ -335,7 +435,7 @@ class McpServerService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Remote MCP Server Active")
+            .setContentTitle(title)
             .setContentText(endpoint)
             .setOngoing(true)
             .setContentIntent(openAppIntent)

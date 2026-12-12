@@ -73,6 +73,7 @@ import com.example.data.CloudSyncRepository
 import com.example.data.CloudUiState
 import com.example.ui.AppDestination
 import com.example.ui.MainViewModel
+import com.example.ui.components.AccessibilityInspectorSheet
 import com.example.ui.components.TunnelStatusHeaderBar
 import com.example.ui.components.UpdatePromptDialog
 import com.example.ui.screens.AiAgentScreen
@@ -240,6 +241,12 @@ private fun RemoteMcpAppShell(
     val registeredOAuthClients by vm.registeredOAuthClients.collectAsStateWithLifecycle()
     val oneTimeClientSecret by vm.oneTimeClientSecret.collectAsStateWithLifecycle()
     val securityFeedback by vm.securityFeedback.collectAsStateWithLifecycle()
+    val accessibilityTelemetry by vm.accessibilityTelemetry.collectAsStateWithLifecycle()
+    val showAccessibilityInspector by vm.showAccessibilityInspector.collectAsStateWithLifecycle()
+    val accessibilitySnapshot by vm.accessibilitySnapshot.collectAsStateWithLifecycle()
+    val selectedNodeInspectionJson by vm.selectedNodeInspectionJson.collectAsStateWithLifecycle()
+    val accessibilityTestStatus by vm.accessibilityTestStatus.collectAsStateWithLifecycle()
+    val workflowRuns by vm.workflowRuns.collectAsStateWithLifecycle()
 
     val mergedAuditLogs = remember(localAuditLogs, cloudAuditLogsState) {
         val cloudEntries = (cloudAuditLogsState as? CloudUiState.Success)?.data.orEmpty().map { doc ->
@@ -299,6 +306,21 @@ private fun RemoteMcpAppShell(
             onDismissLater = vm::dismissUpdatePrompt,
             onSkipVersion = vm::skipUpdateVersion,
             onViewAllUpdates = vm::openUpdatesSection
+        )
+    }
+
+    if (showAccessibilityInspector) {
+        AccessibilityInspectorSheet(
+            telemetry = accessibilityTelemetry,
+            snapshot = accessibilitySnapshot,
+            selectedNodeJson = selectedNodeInspectionJson,
+            testStatus = accessibilityTestStatus,
+            onInspectNodes = vm::scanLiveAccessibilityNodes,
+            onSelectNode = vm::inspectAccessibilityNode,
+            onClearSelectedNode = vm::clearSelectedNodeInspection,
+            onRunGestureTest = vm::runAccessibilityGestureSelfTest,
+            onOpenAccessibilitySettings = { launchSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
+            onDismiss = vm::closeAccessibilityInspector
         )
     }
 
@@ -421,10 +443,16 @@ private fun RemoteMcpAppShell(
                             onTogglePrivacy = vm::togglePrivacyEnabled,
                             onSelectTokenOptimization = vm::updateTokenOptimization,
                             onOpenConnectTab = { vm.selectDestination(AppDestination.CONNECT) },
+                            accessibilityTelemetry = accessibilityTelemetry,
+                            onOpenAccessibilityInspector = vm::openAccessibilityInspector,
                             updateState = updateState,
                             onCheckForUpdates = { vm.checkForAppUpdates() },
                             onOpenUpdatesSection = vm::openUpdatesSection,
-                            onOpenUpdatePrompt = vm::openUpdatePromptNow
+                            onOpenUpdatePrompt = vm::openUpdatePromptNow,
+                            workflowRuns = workflowRuns,
+                            onLaunchAutonomousWorkflow = { goal, dryRun -> vm.launchAutonomousWorkflow(goal, dryRun) },
+                            onCancelAutonomousWorkflow = vm::cancelAutonomousWorkflow,
+                            onClearFinishedWorkflows = vm::clearFinishedWorkflowRuns
                         )
 
                         AppDestination.AGENT -> AiAgentScreen(
