@@ -1,0 +1,176 @@
+package com.example.data
+
+import java.util.UUID
+
+enum class AuthMode(val label: String, val description: String) {
+    OAUTH_2_1("OAuth 2.1 + PKCE", "2-digit on-device approval for Claude.ai & ChatGPT Connectors"),
+    BEARER_TOKEN("Bearer Token", "Static Authorization header for Gemini CLI, Cursor & scripts"),
+    OPEN_LAN("Open Local (No Auth)", "Fast local testing on trusted Wi-Fi or ADB localhost only")
+}
+
+enum class TunnelMode(val label: String, val hint: String) {
+    LOCAL_LAN("Local Wi-Fi / ADB", "Direct http://<LAN-IP>:<port>/mcp or adb forward"),
+    CLOUDFLARE("Cloudflare Tunnel", "Expose via cloudflared quick or named HTTPS tunnel"),
+    NGROK("ngrok HTTPS", "Expose via ngrok http <port> with HTTPS termination"),
+    CUSTOM_E2E("Custom HTTPS / E2E Relay", "Use your own E2E TLS reverse proxy or Tailscale Funnel URL")
+}
+
+enum class TokenOptimizationLevel(val label: String, val summary: String) {
+    AGGRESSIVE("Ultra Compact", "Interactive & text nodes only (~85% fewer tokens)"),
+    BALANCED("Balanced", "Compact tree with hierarchy hints (~70% fewer tokens)"),
+    DETAILED("Detailed", "Full view IDs, bounds, and class names")
+}
+
+enum class PiiCategory(val id: String, val label: String, val placeholderPrefix: String) {
+    EMAIL("email", "Email Addresses", "EMAIL"),
+    PHONE("phone", "Phone Numbers", "PHONE"),
+    CREDIT_CARD("card", "Credit / Debit Cards", "CARD"),
+    IBAN("iban", "Bank IBANs", "IBAN"),
+    NATIONAL_ID("ssn", "SSN / National IDs", "ID"),
+    OTP_CODE("otp", "2FA & OTP Codes", "OTP"),
+    IP_ADDRESS("ip", "IPv4 Addresses", "IP")
+}
+
+enum class ToolCategory(val label: String) {
+    SCREEN("Screen & Gestures"),
+    SYSTEM("System & Navigation"),
+    APPS("Apps & Intents"),
+    DEVICE("Device & Utilities")
+}
+
+enum class AiProvider(val id: String, val label: String, val badge: String) {
+    GEMINI_BUILT_IN("gemini", "Gemini", "Built-in"),
+    CLAUDE_API("claude", "Claude", "API Key"),
+    CHATGPT_API("chatgpt", "ChatGPT", "API Key")
+}
+
+data class PrivacySettings(
+    val enabled: Boolean = true,
+    val restoreOnType: Boolean = true,
+    val enabledCategories: Set<PiiCategory> = PiiCategory.entries.toSet(),
+    val customKeywords: List<String> = emptyList()
+)
+
+data class ServerConfig(
+    val port: Int = 8080,
+    val bindAllInterfaces: Boolean = true,
+    val authMode: AuthMode = AuthMode.OAUTH_2_1,
+    val bearerToken: String = "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}",
+    val tunnelMode: TunnelMode = TunnelMode.LOCAL_LAN,
+    val customPublicUrl: String = "",
+    val tokenOptimization: TokenOptimizationLevel = TokenOptimizationLevel.BALANCED,
+    val readOnlyMode: Boolean = false,
+    val disabledTools: Set<String> = emptySet(),
+    val privacy: PrivacySettings = PrivacySettings(),
+    val activeAiProvider: AiProvider = AiProvider.GEMINI_BUILT_IN,
+    val claudeApiKey: String = "",
+    val claudeModel: String = "claude-sonnet-4-20250514",
+    val openAiApiKey: String = "",
+    val openAiModel: String = "gpt-4o-mini"
+) {
+    fun effectiveBaseUrl(localIp: String): String {
+        val trimmed = customPublicUrl.trim().trimEnd('/')
+        return if (tunnelMode != TunnelMode.LOCAL_LAN && trimmed.startsWith("http")) {
+            trimmed
+        } else {
+            val host = if (bindAllInterfaces && localIp.isNotBlank()) localIp else "127.0.0.1"
+            "http://$host:$port"
+        }
+    }
+
+    fun mcpEndpoint(localIp: String): String = "${effectiveBaseUrl(localIp)}/mcp"
+    fun sseEndpoint(localIp: String): String = "${effectiveBaseUrl(localIp)}/sse"
+}
+
+data class McpToolDescriptor(
+    val name: String,
+    val title: String,
+    val description: String,
+    val category: ToolCategory,
+    val isWriteAction: Boolean,
+    val inputSchemaJson: String,
+    val sampleArgsJson: String = "{}"
+)
+
+data class AuditLogEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val timestampMs: Long = System.currentTimeMillis(),
+    val source: String,
+    val method: String,
+    val toolName: String? = null,
+    val requestSummary: String,
+    val responseSummary: String,
+    val durationMs: Long,
+    val success: Boolean,
+    val piiRedactions: Int = 0,
+    val estimatedTokensSaved: Int = 0
+)
+
+data class OAuthPendingApproval(
+    val requestId: String,
+    val clientId: String,
+    val clientName: String,
+    val redirectUri: String,
+    val state: String?,
+    val codeChallenge: String?,
+    val codeChallengeMethod: String?,
+    val verificationCode: String,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+data class OAuthAuthorizedClient(
+    val clientId: String,
+    val clientName: String,
+    val accessToken: String,
+    val refreshToken: String,
+    val grantedAtMs: Long = System.currentTimeMillis()
+)
+
+data class ServerRuntimeStats(
+    val isRunning: Boolean = false,
+    val boundAddress: String = "",
+    val localIp: String = "127.0.0.1",
+    val startedAtMs: Long? = null,
+    val totalRequests: Int = 0,
+    val totalToolCalls: Int = 0,
+    val totalPiiRedactions: Int = 0,
+    val totalTokensSaved: Int = 0,
+    val activeSseClients: Int = 0,
+    val lastError: String? = null
+)
+
+data class DeviceReadiness(
+    val accessibilityEnabled: Boolean = false,
+    val notificationListenerEnabled: Boolean = false,
+    val batteryOptimizationIgnored: Boolean = false,
+    val postNotificationsGranted: Boolean = true
+)
+
+data class ToolCallTrace(
+    val toolName: String,
+    val argsJson: String,
+    val resultText: String,
+    val success: Boolean,
+    val piiRedactions: Int = 0,
+    val durationMs: Long = 0L
+)
+
+data class ChatMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val isUser: Boolean,
+    val text: String,
+    val providerLabel: String = "",
+    val toolTraces: List<ToolCallTrace> = emptyList(),
+    val isStreaming: Boolean = false,
+    val isError: Boolean = false,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+data class CapturedNotification(
+    val key: String,
+    val packageName: String,
+    val appName: String,
+    val title: String,
+    val text: String,
+    val postTime: Long
+)

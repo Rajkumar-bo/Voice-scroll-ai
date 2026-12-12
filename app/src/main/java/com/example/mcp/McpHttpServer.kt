@@ -1,0 +1,510 @@
+package com.example.mcp
+
+import android.util.Log
+import com.example.data.AppStateRegistry
+import com.example.data.AuthMode
+import com.example.security.OAuthManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Lightweight, zero-dependency embedded Kotlin HTTP/1.1 server implementing:
+ * - MCP Streamable HTTP (POST /mcp)
+ * - Legacy MCP SSE transport (GET /sse + POST /messages)
+ * - OAuth 2.1 Discovery (RFC 9728 + RFC 8414), Dynamic Client Registration, PKCE S256,
+ *   and interactive 2-digit on-device approval flow
+ * - Health & status dashboard (GET /health, GET /)
+ */
+class McpHttpServer(
+    private val rpcHandler: McpJsonRpcHandler
+) {
+    companion object {
+        private const val TAG = "McpHttpServer"
+        private const val MAX_BODY_BYTES = 2 * 1024 * 1024
+    }
+
+    private var serverSocket: ServerSocket? = null
+    private var scope: CoroutineScope? = null
+    private var acceptJob: Job? = null
+    private val sseStreams = ConcurrentHashMap<String, OutputStream>()
+
+    fun start(port: Int, bindAllInterfaces: Boolean): Result<String> {
+        stop()
+        return try {
+            val bindHost = if (bindAllInterfaces) "0.0.0.0" else "127.0.0.1"
+            val socket = ServerSocket(port, 50, InetAddress.getByName(bindHost))
+            serverSocket = socket
+            val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            scope = serverScope
+
+            acceptJob = serverScope.launch {
+                while (isActive && !socket.isClosed) {
+                    try {
+                        val client = socket.accept()
+                        launch { handleConnection(client) }
+                    } catch (e: Exception) {
+                        if (!socket.isClosed) {
+                            Log.w(TAG, "Accept error: ${e.localizedMessage}")
+                        }
+                    }
+                }
+            }
+            Result.success("$bindHost:$port")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start MCP server on port $port", e)
+            Result.failure(e)
+        }
+    }
+
+    fun stop() {
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        sseStreams.values.forEach { runCatching { it.close() } }
+        sseStreams.clear()
+        AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = 0) }
+        acceptJob?.cancel()
+        acceptJob = null
+        scope?.cancel()
+        scope = null
+    }
+
+    private suspend fun handleConnection(socket: Socket) {
+        socket.soTimeout = 30_000
+        try {
+            val input = BufferedInputStream(socket.getInputStream())
+            val output = socket.getOutputStream()
+
+            val requestLine = readLineCrlf(input) ?: return
+            val parts = requestLine.split(" ")
+            if (parts.size < 2) return
+            val method = parts[0].uppercase()
+            val rawTarget = parts[1]
+            val path = rawTarget.substringBefore("?")
+            val queryParams = parseQueryString(rawTarget.substringAfter("?", ""))
+
+            val headers = mutableMapOf<String, String>()
+            while (true) {
+                val line = readLineCrlf(input) ?: break
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    headers[line.substring(0, colon).trim().lowercase()] =
+                        line.substring(colon + 1).trim()
+                }
+            }
+
+            val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
+            val bodyBytes = if (contentLength > 0) {
+                val buf = ByteArray(contentLength)
+                var offset = 0
+                while (offset < contentLength) {
+                    val read = input.read(buf, offset, contentLength - offset)
+                    if (read <= 0) break
+                    offset += read
+                }
+                buf
+            } else {
+                ByteArray(0)
+            }
+            val body = bodyBytes.toString(Charsets.UTF_8)
+
+            if (method == "OPTIONS") {
+                writeResponse(output, 204, "No Content", "text/plain", "")
+                return
+            }
+
+            val baseUrl = resolveBaseUrl(headers)
+
+            when {
+                path == "/" && method == "GET" -> {
+                    val stats = AppStateRegistry.runtimeStats.value
+                    val config = AppStateRegistry.config.value
+                    val html = """
+                        <!doctype html><html><head><meta charset="utf-8"><title>Remote MCP Server</title>
+                        <style>body{font-family:system-ui,sans-serif;background:#0b1220;color:#e2e8f0;padding:32px;max-width:680px;margin:auto}
+                        code{background:#172238;padding:3px 7px;border-radius:6px;color:#22d3ee}.card{background:#121b2e;border:1px solid #24324d;border-radius:14px;padding:20px;margin-top:16px}</style></head>
+                        <body><h2>Android Remote Control MCP</h2>
+                        <div class="card">
+                        <p>Status: <strong style="color:#34d399">ONLINE</strong></p>
+                        <p>Streamable HTTP: <code>$baseUrl/mcp</code></p>
+                        <p>Legacy SSE: <code>$baseUrl/sse</code></p>
+                        <p>Auth Mode: <code>${config.authMode.label}</code></p>
+                        <p>Privacy Shield: <code>${if (config.privacy.enabled) "ACTIVE" else "OFF"}</code></p>
+                        <p>Tools Ready: <code>${McpToolRegistry.allTools.size - config.disabledTools.size}</code> | Total Calls: <code>${stats.totalRequests}</code></p>
+                        </div></body></html>
+                    """.trimIndent()
+                    writeResponse(output, 200, "OK", "text/html; charset=utf-8", html)
+                }
+
+                path == "/health" && method == "GET" -> {
+                    val config = AppStateRegistry.config.value
+                    val payload = JSONObject().apply {
+                        put("status", "ok")
+                        put("server", McpJsonRpcHandler.SERVER_NAME)
+                        put("version", McpJsonRpcHandler.SERVER_VERSION)
+                        put("accessibility_connected", AppStateRegistry.accessibilityConnected.value)
+                        put("privacy_mode", config.privacy.enabled)
+                        put("auth_mode", config.authMode.name)
+                    }
+                    writeResponse(output, 200, "OK", "application/json", payload.toString())
+                }
+
+                path == "/.well-known/oauth-protected-resource" && method == "GET" -> {
+                    val payload = JSONObject().apply {
+                        put("resource", "$baseUrl/mcp")
+                        put("authorization_servers", JSONArray().put(baseUrl))
+                        put("bearer_methods_supported", JSONArray().put("header"))
+                        put("scopes_supported", JSONArray().put("mcp:tools").put("mcp:resources"))
+                    }
+                    writeResponse(output, 200, "OK", "application/json", payload.toString())
+                }
+
+                path == "/.well-known/oauth-authorization-server" && method == "GET" -> {
+                    val payload = JSONObject().apply {
+                        put("issuer", baseUrl)
+                        put("authorization_endpoint", "$baseUrl/oauth/authorize")
+                        put("token_endpoint", "$baseUrl/oauth/token")
+                        put("registration_endpoint", "$baseUrl/oauth/register")
+                        put("response_types_supported", JSONArray().put("code"))
+                        put("grant_types_supported", JSONArray().put("authorization_code").put("refresh_token"))
+                        put("code_challenge_methods_supported", JSONArray().put("S256"))
+                        put("token_endpoint_auth_methods_supported", JSONArray().put("none"))
+                    }
+                    writeResponse(output, 200, "OK", "application/json", payload.toString())
+                }
+
+                path == "/oauth/register" && method == "POST" -> {
+                    val req = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
+                    val name = req.optString("client_name", "External AI Client")
+                    val urisArr = req.optJSONArray("redirect_uris")
+                    val uris = buildList {
+                        if (urisArr != null) {
+                            for (i in 0 until urisArr.length()) add(urisArr.optString(i))
+                        }
+                    }
+                    val (clientId, resolvedName) = OAuthManager.registerClient(name, uris)
+                    val resp = JSONObject().apply {
+                        put("client_id", clientId)
+                        put("client_name", resolvedName)
+                        put("redirect_uris", urisArr ?: JSONArray())
+                        put("token_endpoint_auth_method", "none")
+                        put("grant_types", JSONArray().put("authorization_code").put("refresh_token"))
+                        put("response_types", JSONArray().put("code"))
+                    }
+                    writeResponse(output, 201, "Created", "application/json", resp.toString())
+                }
+
+                path == "/oauth/authorize" && method == "GET" -> {
+                    val clientId = queryParams["client_id"].orEmpty().ifBlank { "external_client" }
+                    val redirectUri = queryParams["redirect_uri"].orEmpty()
+                    val state = queryParams["state"]
+                    val challenge = queryParams["code_challenge"]
+                    val challengeMethod = queryParams["code_challenge_method"]
+
+                    val pending = OAuthManager.createAuthorizationRequest(
+                        clientId = clientId,
+                        redirectUri = redirectUri,
+                        state = state,
+                        codeChallenge = challenge,
+                        codeChallengeMethod = challengeMethod
+                    )
+                    val safeState = state.orEmpty()
+                    val html = """
+                        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+                        <title>Approve Remote MCP Connection</title>
+                        <style>body{font-family:system-ui,sans-serif;background:#0b1220;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
+                        .box{background:#121b2e;border:1px solid #24324d;border-radius:20px;padding:32px;max-width:400px;text-align:center}
+                        .code{font-size:64px;font-weight:800;letter-spacing:10px;color:#22d3ee;margin:18px 0;font-family:monospace}</style></head>
+                        <body><div class="box">
+                        <h3>Verify on Your Android Phone</h3>
+                        <p>Open <strong>Remote MCP</strong> and confirm this 2-digit code matches for <strong>${escapeHtml(pending.clientName)}</strong>:</p>
+                        <div class="code">${pending.verificationCode}</div>
+                        <p id="status" style="color:#94a3b8">Waiting for on-device approval...</p>
+                        </div>
+                        <script>
+                        const reqId = "${pending.requestId}";
+                        const stateParam = ${JSONObject.quote(safeState)};
+                        setInterval(async () => {
+                          try {
+                            const r = await fetch('/oauth/status?request_id=' + encodeURIComponent(reqId));
+                            const j = await r.json();
+                            if (j.status === 'approved' && j.redirect) {
+                              let url = j.redirect;
+                              if (stateParam) url += '&state=' + encodeURIComponent(stateParam);
+                              window.location.href = url;
+                            } else if (j.status === 'denied') {
+                              document.getElementById('status').innerText = 'Connection denied on device.';
+                            }
+                          } catch (e) {}
+                        }, 1500);
+                        </script></body></html>
+                    """.trimIndent()
+                    writeResponse(output, 200, "OK", "text/html; charset=utf-8", html)
+                }
+
+                path == "/oauth/status" && method == "GET" -> {
+                    val reqId = queryParams["request_id"].orEmpty()
+                    val (status, redirect) = OAuthManager.pollDecisionRedirect(reqId)
+                    val json = JSONObject().apply {
+                        put("status", status)
+                        if (redirect != null) put("redirect", redirect)
+                    }
+                    writeResponse(output, 200, "OK", "application/json", json.toString())
+                }
+
+                path == "/oauth/token" && method == "POST" -> {
+                    val params = if (headers["content-type"]?.contains("application/json", ignoreCase = true) == true) {
+                        val obj = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
+                        obj.keys().asSequence().associateWith { obj.optString(it) }
+                    } else {
+                        parseQueryString(body)
+                    }
+                    val grantType = params["grant_type"].orEmpty()
+                    val tokenResult = when (grantType) {
+                        "authorization_code" -> OAuthManager.exchangeCodeForToken(
+                            code = params["code"].orEmpty(),
+                            clientId = params["client_id"],
+                            codeVerifier = params["code_verifier"]
+                        )
+                        "refresh_token" -> OAuthManager.exchangeRefreshToken(
+                            refreshToken = params["refresh_token"].orEmpty()
+                        )
+                        else -> Result.failure(IllegalArgumentException("Unsupported grant_type: $grantType"))
+                    }
+                    tokenResult.fold(
+                        onSuccess = { auth ->
+                            val resp = JSONObject().apply {
+                                put("access_token", auth.accessToken)
+                                put("token_type", "Bearer")
+                                put("expires_in", 86400)
+                                put("refresh_token", auth.refreshToken)
+                                put("scope", "mcp:tools mcp:resources")
+                            }
+                            writeResponse(output, 200, "OK", "application/json", resp.toString())
+                        },
+                        onFailure = { err ->
+                            val resp = JSONObject().apply {
+                                put("error", "invalid_grant")
+                                put("error_description", err.localizedMessage ?: "Token exchange failed")
+                            }
+                            writeResponse(output, 400, "Bad Request", "application/json", resp.toString())
+                        }
+                    )
+                }
+
+                path == "/mcp" && method == "POST" -> {
+                    val authClient = authorizeRequest(headers, queryParams)
+                    if (authClient == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    val rpcResponse = rpcHandler.handleMessage(body, authClient)
+                    if (rpcResponse == null) {
+                        writeResponse(output, 202, "Accepted", "application/json", "")
+                    } else {
+                        val sessionId = headers["mcp-session-id"] ?: UUID.randomUUID().toString()
+                        writeResponse(
+                            output = output,
+                            status = 200,
+                            reason = "OK",
+                            contentType = "application/json",
+                            body = rpcResponse,
+                            extraHeaders = mapOf("Mcp-Session-Id" to sessionId)
+                        )
+                    }
+                }
+
+                path == "/sse" && method == "GET" -> {
+                    val authClient = authorizeRequest(headers, queryParams)
+                    if (authClient == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    val sessionId = UUID.randomUUID().toString()
+                    socket.soTimeout = 0
+                    val headerStr = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: text/event-stream\r\n")
+                        append("Cache-Control: no-cache\r\n")
+                        append("Connection: keep-alive\r\n")
+                        append("Access-Control-Allow-Origin: *\r\n\r\n")
+                    }
+                    output.write(headerStr.toByteArray(Charsets.UTF_8))
+                    output.write("event: endpoint\ndata: /messages?sessionId=$sessionId\n\n".toByteArray(Charsets.UTF_8))
+                    output.flush()
+                    sseStreams[sessionId] = output
+                    AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
+
+                    try {
+                        while (!socket.isClosed) {
+                            delay(20_000L)
+                            output.write(": keepalive\n\n".toByteArray(Charsets.UTF_8))
+                            output.flush()
+                        }
+                    } catch (_: Exception) {
+                        // Client disconnected
+                    } finally {
+                        sseStreams.remove(sessionId)
+                        AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
+                    }
+                }
+
+                path == "/messages" && method == "POST" -> {
+                    val authClient = authorizeRequest(headers, queryParams)
+                    if (authClient == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    val sessionId = queryParams["sessionId"].orEmpty()
+                    val rpcResponse = rpcHandler.handleMessage(body, "$authClient (SSE)")
+                    if (rpcResponse != null) {
+                        sseStreams[sessionId]?.let { stream ->
+                            runCatching {
+                                synchronized(stream) {
+                                    stream.write("event: message\ndata: $rpcResponse\n\n".toByteArray(Charsets.UTF_8))
+                                    stream.flush()
+                                }
+                            }
+                        }
+                    }
+                    writeResponse(output, 202, "Accepted", "application/json", rpcResponse ?: "{}")
+                }
+
+                else -> {
+                    writeResponse(output, 404, "Not Found", "application/json", """{"error":"Not found","path":"$path"}""")
+                }
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "Connection closed: ${e.localizedMessage}")
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun authorizeRequest(headers: Map<String, String>, query: Map<String, String>): String? {
+        val config = AppStateRegistry.config.value
+        val authHeader = headers["authorization"].orEmpty()
+        val bearer = when {
+            authHeader.startsWith("Bearer ", ignoreCase = true) -> authHeader.substring(7).trim()
+            !query["token"].isNullOrBlank() -> query["token"].orEmpty().trim()
+            else -> ""
+        }
+
+        // Loopback self-test always passes with bearer token
+        if (bearer.isNotEmpty() && bearer == config.bearerToken) {
+            return "Bearer Client"
+        }
+
+        return when (config.authMode) {
+            AuthMode.OPEN_LAN -> headers["user-agent"]?.take(22)?.ifBlank { "LAN Client" } ?: "LAN Client"
+            AuthMode.BEARER_TOKEN -> null
+            AuthMode.OAUTH_2_1 -> {
+                if (bearer.isEmpty()) null
+                else OAuthManager.validateAccessToken(bearer)?.clientName
+            }
+        }
+    }
+
+    private fun resolveBaseUrl(headers: Map<String, String>): String {
+        val config = AppStateRegistry.config.value
+        val stats = AppStateRegistry.runtimeStats.value
+        val configured = config.customPublicUrl.trim().trimEnd('/')
+        if (configured.startsWith("http")) return configured
+        val proto = headers["x-forwarded-proto"] ?: "http"
+        val host = headers["x-forwarded-host"] ?: headers["host"]
+        return if (!host.isNullOrBlank()) "$proto://$host" else config.effectiveBaseUrl(stats.localIp)
+    }
+
+    private fun writeUnauthorized(output: OutputStream, baseUrl: String) {
+        writeResponse(
+            output = output,
+            status = 401,
+            reason = "Unauthorized",
+            contentType = "application/json",
+            body = """{"error":"unauthorized","message":"Provide a valid OAuth 2.1 or Bearer token."}""",
+            extraHeaders = mapOf(
+                "WWW-Authenticate" to """Bearer resource_metadata="$baseUrl/.well-known/oauth-protected-resource""""
+            )
+        )
+    }
+
+    private fun writeResponse(
+        output: OutputStream,
+        status: Int,
+        reason: String,
+        contentType: String,
+        body: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ) {
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        val headersText = buildString {
+            append("HTTP/1.1 $status $reason\r\n")
+            append("Content-Type: $contentType\r\n")
+            append("Content-Length: ${bytes.size}\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id\r\n")
+            append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+            extraHeaders.forEach { (k, v) -> append("$k: $v\r\n") }
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(headersText.toByteArray(Charsets.UTF_8))
+        if (bytes.isNotEmpty()) output.write(bytes)
+        output.flush()
+    }
+
+    private fun readLineCrlf(input: BufferedInputStream): String? {
+        val out = ByteArrayOutputStream()
+        var prev = -1
+        while (true) {
+            val b = input.read()
+            if (b == -1) {
+                return if (out.size() == 0) null else out.toString("UTF-8")
+            }
+            if (b == '\n'.code) {
+                val bytes = out.toByteArray()
+                val len = if (prev == '\r'.code && bytes.isNotEmpty()) bytes.size - 1 else bytes.size
+                return String(bytes, 0, len, Charsets.UTF_8)
+            }
+            out.write(b)
+            prev = b
+        }
+    }
+
+    private fun parseQueryString(query: String): Map<String, String> {
+        if (query.isBlank()) return emptyMap()
+        return query.split("&")
+            .mapNotNull { pair ->
+                val idx = pair.indexOf('=')
+                if (idx <= 0) null
+                else {
+                    val k = runCatching { URLDecoder.decode(pair.substring(0, idx), "UTF-8") }.getOrDefault("")
+                    val v = runCatching { URLDecoder.decode(pair.substring(idx + 1), "UTF-8") }.getOrDefault("")
+                    k to v
+                }
+            }
+            .toMap()
+    }
+
+    private fun escapeHtml(raw: String): String = raw
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+}

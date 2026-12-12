@@ -1,0 +1,574 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.AiProvider
+import com.example.data.AutomationMacroDoc
+import com.example.data.ChatMessage
+import com.example.data.CloudUiState
+import com.example.data.ServerConfig
+import com.example.data.ToolCallTrace
+import com.example.ui.theme.MonoFontFamily
+
+private val QUICK_PROMPTS = listOf(
+    "Check my device info & battery",
+    "List my installed apps",
+    "Read what is on my screen right now",
+    "Check active notifications",
+    "Open Settings app"
+)
+
+@Composable
+fun AiAgentScreen(
+    config: ServerConfig,
+    messages: List<ChatMessage>,
+    savedMacrosState: CloudUiState<List<AutomationMacroDoc>>,
+    isBusy: Boolean,
+    onSelectProvider: (AiProvider) -> Unit,
+    onSendPrompt: (String) -> Unit,
+    onSaveMacro: (String, String) -> Unit,
+    onDeleteMacro: (String) -> Unit,
+    onClearChat: () -> Unit,
+    onOpenApiKeys: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var draft by remember { mutableStateOf("") }
+    var showMacroDialog by remember { mutableStateOf(false) }
+    var macroTitle by remember { mutableStateOf("") }
+    var macroPrompt by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    if (showMacroDialog) {
+        AlertDialog(
+            onDismissRequest = { showMacroDialog = false },
+            title = { Text("Save Cloud Automation Macro") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = macroTitle,
+                        onValueChange = { if (it.length <= 80) macroTitle = it },
+                        label = { Text("Macro Name") },
+                        placeholder = { Text("e.g. Morning Briefing") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("macro_title_input")
+                    )
+                    OutlinedTextField(
+                        value = macroPrompt,
+                        onValueChange = { if (it.length <= 500) macroPrompt = it },
+                        label = { Text("MCP Agent Prompt") },
+                        placeholder = { Text("Check device battery, unread notifications, and active screen") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("macro_prompt_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (macroTitle.isNotBlank() && macroPrompt.isNotBlank()) {
+                            onSaveMacro(macroTitle, macroPrompt)
+                            macroTitle = ""
+                            macroPrompt = ""
+                            showMacroDialog = false
+                        }
+                    },
+                    enabled = macroTitle.isNotBlank() && macroPrompt.isNotBlank(),
+                    modifier = Modifier.testTag("save_macro_confirm_button")
+                ) {
+                    Text("Save to Cloud")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMacroDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 680.dp)
+        ) {
+            // Provider Switcher Header
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "On-Device MCP AI Agent",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                        Row {
+                            IconButton(
+                                onClick = {
+                                    macroPrompt = draft
+                                    showMacroDialog = true
+                                },
+                                modifier = Modifier.testTag("add_macro_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Save cloud automation macro",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            IconButton(
+                                onClick = onClearChat,
+                                modifier = Modifier.testTag("clear_chat_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteSweep,
+                                    contentDescription = "Reset conversation",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AiProvider.entries.forEach { provider ->
+                            val hasKey = when (provider) {
+                                AiProvider.GEMINI_BUILT_IN -> true
+                                AiProvider.CLAUDE_API -> config.claudeApiKey.isNotBlank()
+                                AiProvider.CHATGPT_API -> config.openAiApiKey.isNotBlank()
+                            }
+                            FilterChip(
+                                selected = config.activeAiProvider == provider,
+                                onClick = { onSelectProvider(provider) },
+                                label = {
+                                    Text(
+                                        text = "${provider.label} • ${if (provider == AiProvider.GEMINI_BUILT_IN) "Built-in" else if (hasKey) "Ready" else "Add Key"}",
+                                        maxLines = 1
+                                    )
+                                },
+                                modifier = Modifier.testTag("provider_chip_${provider.id}")
+                            )
+                        }
+                    }
+
+                    // Cloud-Synced Saved Macros Strip
+                    when (savedMacrosState) {
+                        is CloudUiState.Success -> {
+                            if (savedMacrosState.data.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    savedMacrosState.data.forEach { macro ->
+                                        InputChip(
+                                            selected = true,
+                                            onClick = { if (!isBusy) onSendPrompt(macro.prompt) },
+                                            label = { Text(macro.title, maxLines = 1) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Rounded.Bookmark,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            },
+                                            trailingIcon = {
+                                                Icon(
+                                                    Icons.Rounded.Close,
+                                                    contentDescription = "Delete macro ${macro.title}",
+                                                    modifier = Modifier
+                                                        .size(16.dp)
+                                                        .clickable { onDeleteMacro(macro.id) }
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        is CloudUiState.Error -> {
+                            Text(
+                                text = "Macros sync issue: ${savedMacrosState.message}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        CloudUiState.Loading -> Unit
+                    }
+
+                    val missingKey = (config.activeAiProvider == AiProvider.CLAUDE_API && config.claudeApiKey.isBlank()) ||
+                        (config.activeAiProvider == AiProvider.CHATGPT_API && config.openAiApiKey.isBlank())
+                    if (missingKey) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable(onClick = onOpenApiKeys),
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Text(
+                                text = "Tap here to configure your ${config.activeAiProvider.label} API key in Connect, or switch to Built-in Gemini (works immediately with no key).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Chat Stream
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(messages, key = { it.id }) { msg ->
+                    ChatMessageBubble(msg = msg)
+                }
+            }
+
+            // Quick Prompt Chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QUICK_PROMPTS.forEach { prompt ->
+                    AssistChip(
+                        onClick = { if (!isBusy) onSendPrompt(prompt) },
+                        label = { Text(prompt, style = MaterialTheme.typography.labelMedium) }
+                    )
+                }
+            }
+
+            // Input Composer
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 4.dp
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("agent_prompt_input"),
+                        placeholder = {
+                            Text("Command ${config.activeAiProvider.label} via MCP tools...")
+                        },
+                        maxLines = 3,
+                        shape = MaterialTheme.shapes.medium
+                    )
+
+                    FilledIconButton(
+                        onClick = {
+                            if (draft.isNotBlank() && !isBusy) {
+                                val toSend = draft
+                                draft = ""
+                                onSendPrompt(toSend)
+                            }
+                        },
+                        enabled = draft.isNotBlank() && !isBusy,
+                        modifier = Modifier
+                            .size(50.dp)
+                            .testTag("agent_send_button")
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = "Send command"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatMessageBubble(msg: ChatMessage) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (msg.isUser) Alignment.End else Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (!msg.isUser && msg.toolTraces.isNotEmpty()) {
+            msg.toolTraces.forEach { trace ->
+                ToolTraceCard(trace = trace)
+            }
+        }
+
+        Surface(
+            modifier = Modifier.widthIn(max = 520.dp),
+            shape = RoundedCornerShape(
+                topStart = 18.dp,
+                topEnd = 18.dp,
+                bottomStart = if (msg.isUser) 18.dp else 6.dp,
+                bottomEnd = if (msg.isUser) 6.dp else 18.dp
+            ),
+            color = when {
+                msg.isUser -> MaterialTheme.colorScheme.primaryContainer
+                msg.isError -> MaterialTheme.colorScheme.errorContainer
+                else -> MaterialTheme.colorScheme.surface
+            },
+            border = if (!msg.isUser) {
+                BorderStroke(
+                    1.dp,
+                    if (msg.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant
+                )
+            } else {
+                null
+            }
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (!msg.isUser && msg.providerLabel.isNotBlank()) {
+                    Text(
+                        text = msg.providerLabel.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (msg.isError) {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
+                    )
+                }
+
+                if (msg.isStreaming && msg.text.isBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Text(
+                            text = "Planning MCP actions...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    Text(
+                        text = msg.text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = when {
+                            msg.isUser -> MaterialTheme.colorScheme.onPrimaryContainer
+                            msg.isError -> MaterialTheme.colorScheme.onErrorContainer
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolTraceCard(trace: ToolCallTrace) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth(0.94f)
+            .clip(MaterialTheme.shapes.medium)
+            .clickable { expanded = !expanded },
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(
+            1.dp,
+            if (trace.success) {
+                MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+            }
+        )
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Build,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = trace.toolName,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 12.5.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (trace.piiRedactions > 0) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = "PII redacted",
+                        tint = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Text(
+                    text = "${trace.durationMs}ms",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Icon(
+                    imageVector = if (trace.success) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                    contentDescription = if (trace.success) "Success" else "Failed",
+                    tint = if (trace.success) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(16.dp)
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = "Toggle tool output",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "args: ${trace.argsJson}",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = trace.resultText.take(800),
+                        fontFamily = MonoFontFamily,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}

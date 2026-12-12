@@ -1,0 +1,382 @@
+package com.example
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Router
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Router
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.configureAppCheck
+import com.example.auth.authStateFlow
+import com.example.auth.signOutUser
+import com.example.data.AuditLogEntry
+import com.example.data.CloudSyncRepository
+import com.example.data.CloudUiState
+import com.example.ui.AppDestination
+import com.example.ui.MainViewModel
+import com.example.ui.screens.AiAgentScreen
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.ConnectAndToolsScreen
+import com.example.ui.screens.ControlDashboardScreen
+import com.example.ui.screens.PrivacyAndLogsScreen
+import com.example.ui.theme.RemoteMcpTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+
+class MainActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // STEP 1: Configure Firebase App Check with launch intent before any UI, ViewModels, or Firebase calls
+        configureAppCheck(this, intent)
+
+        enableEdgeToEdge()
+
+        setContent {
+            RemoteMcpTheme(darkTheme = true) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    AppNavigationRoot()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppNavigationRoot() {
+    val auth = remember { Firebase.auth }
+    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val user = currentUser
+
+    if (user == null) {
+        AuthScreen(onAuthSuccess = { /* AuthStateListener updates currentUser reactively */ })
+    } else {
+        // Key composition & ViewModel by uid so sign-out or account switching tears down listeners cleanly
+        key(user.uid) {
+            val vm: MainViewModel = viewModel(
+                key = user.uid,
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY]) {
+                            "APPLICATION_KEY missing from CreationExtras"
+                        }
+                        val databaseId = app.getString(R.string.firestore_database_id)
+                        val db = FirebaseFirestore.getInstance(databaseId)
+                        MainViewModel(
+                            appContext = app.applicationContext,
+                            cloudRepository = CloudSyncRepository(db),
+                            currentUserId = user.uid,
+                            currentUserDisplayName = user.displayName.orEmpty(),
+                            currentUserEmail = user.email.orEmpty()
+                        )
+                    }
+                }
+            )
+            RemoteMcpAppShell(vm = vm)
+        }
+    }
+}
+
+private data class NavItemSpec(
+    val destination: AppDestination,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+)
+
+private val NAV_ITEMS = listOf(
+    NavItemSpec(AppDestination.CONTROL, R.string.nav_control, Icons.Rounded.Router, Icons.Outlined.Router),
+    NavItemSpec(AppDestination.AGENT, R.string.nav_agent, Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome),
+    NavItemSpec(AppDestination.CONNECT, R.string.nav_connect, Icons.Rounded.Hub, Icons.Outlined.Hub),
+    NavItemSpec(AppDestination.PRIVACY, R.string.nav_privacy, Icons.Rounded.Shield, Icons.Outlined.Shield)
+)
+
+@Composable
+private fun RemoteMcpAppShell(vm: MainViewModel) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val selectedDest by vm.selectedDestination.collectAsStateWithLifecycle()
+    val config by vm.config.collectAsStateWithLifecycle()
+    val stats by vm.runtimeStats.collectAsStateWithLifecycle()
+    val readiness by vm.readiness.collectAsStateWithLifecycle()
+    val pendingApprovals by vm.pendingApprovals.collectAsStateWithLifecycle()
+    val authorizedClients by vm.authorizedClients.collectAsStateWithLifecycle()
+    val localAuditLogs by vm.auditLogs.collectAsStateWithLifecycle()
+    val cloudAuditLogsState by vm.cloudAuditLogsState.collectAsStateWithLifecycle()
+    val savedMacrosState by vm.savedMacrosState.collectAsStateWithLifecycle()
+    val cloudSyncError by vm.cloudSyncError.collectAsStateWithLifecycle()
+    val loopbackTest by vm.loopbackTest.collectAsStateWithLifecycle()
+    val isRunningSelfTest by vm.isRunningSelfTest.collectAsStateWithLifecycle()
+    val toolTestOutput by vm.toolTestOutput.collectAsStateWithLifecycle()
+    val privacySandbox by vm.privacySandbox.collectAsStateWithLifecycle()
+    val chatMessages by vm.chatMessages.collectAsStateWithLifecycle()
+    val isAgentBusy by vm.isAgentBusy.collectAsStateWithLifecycle()
+
+    val mergedAuditLogs = remember(localAuditLogs, cloudAuditLogsState) {
+        val cloudEntries = (cloudAuditLogsState as? CloudUiState.Success)?.data.orEmpty().map { doc ->
+            AuditLogEntry(
+                id = "cloud_${doc.id}",
+                timestampMs = doc.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+                source = doc.source,
+                method = doc.method,
+                toolName = doc.toolName,
+                requestSummary = doc.requestSummary,
+                responseSummary = doc.responseSummary,
+                durationMs = doc.durationMs,
+                success = doc.succeeded,
+                piiRedactions = doc.piiRedactions.toInt(),
+                estimatedTokensSaved = doc.tokensSaved.toInt()
+            )
+        }
+        if (localAuditLogs.isNotEmpty()) localAuditLogs else cloudEntries
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        vm.refreshReadiness()
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                vm.refreshReadiness()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (selectedDest != AppDestination.CONTROL) {
+        BackHandler {
+            vm.selectDestination(AppDestination.CONTROL)
+        }
+    }
+
+    fun launchSystemSettings(action: String) {
+        runCatching {
+            context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            bottomBar = {
+                if (!useRail) {
+                    NavigationBar {
+                        NAV_ITEMS.forEach { item ->
+                            val selected = selectedDest == item.destination
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { vm.selectDestination(item.destination) },
+                                modifier = Modifier.testTag("nav_${item.destination.route}"),
+                                icon = {
+                                    NavIconWithBadge(
+                                        item = item,
+                                        selected = selected,
+                                        pendingCount = if (item.destination == AppDestination.CONTROL) pendingApprovals.size else 0
+                                    )
+                                },
+                                label = { Text(stringResource(item.labelRes)) }
+                            )
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useRail) {
+                    NavigationRail {
+                        NAV_ITEMS.forEach { item ->
+                            val selected = selectedDest == item.destination
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { vm.selectDestination(item.destination) },
+                                modifier = Modifier.testTag("nav_rail_${item.destination.route}"),
+                                icon = {
+                                    NavIconWithBadge(
+                                        item = item,
+                                        selected = selected,
+                                        pendingCount = if (item.destination == AppDestination.CONTROL) pendingApprovals.size else 0
+                                    )
+                                },
+                                label = { Text(stringResource(item.labelRes)) }
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    when (selectedDest) {
+                        AppDestination.CONTROL -> ControlDashboardScreen(
+                            config = config,
+                            stats = stats,
+                            readiness = readiness,
+                            pendingApprovals = pendingApprovals,
+                            userDisplayName = vm.currentUserDisplayName,
+                            userEmail = vm.currentUserEmail,
+                            cloudSyncError = cloudSyncError,
+                            onDismissCloudError = vm::dismissCloudSyncError,
+                            onSignOut = { signOutUser(credentialManager, scope) },
+                            onToggleServer = vm::toggleServer,
+                            onOpenAccessibilitySettings = { launchSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
+                            onOpenNotificationSettings = { launchSystemSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) },
+                            onOpenBatterySettings = { launchSystemSettings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) },
+                            onRequestPostNotifications = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            },
+                            onApproveOAuth = vm::approveOAuthRequest,
+                            onDenyOAuth = vm::denyOAuthRequest,
+                            onToggleReadOnly = vm::toggleReadOnlyMode,
+                            onTogglePrivacy = vm::togglePrivacyEnabled,
+                            onSelectTokenOptimization = vm::updateTokenOptimization,
+                            onOpenConnectTab = { vm.selectDestination(AppDestination.CONNECT) }
+                        )
+
+                        AppDestination.AGENT -> AiAgentScreen(
+                            config = config,
+                            messages = chatMessages,
+                            savedMacrosState = savedMacrosState,
+                            isBusy = isAgentBusy,
+                            onSelectProvider = vm::selectAiProvider,
+                            onSendPrompt = vm::sendAgentMessage,
+                            onSaveMacro = { title, prompt -> vm.saveAutomationMacro(title, prompt) },
+                            onDeleteMacro = vm::deleteAutomationMacro,
+                            onClearChat = vm::clearChat,
+                            onOpenApiKeys = { vm.selectDestination(AppDestination.CONNECT) }
+                        )
+
+                        AppDestination.CONNECT -> ConnectAndToolsScreen(
+                            config = config,
+                            stats = stats,
+                            authorizedClients = authorizedClients,
+                            loopbackTest = loopbackTest,
+                            isRunningSelfTest = isRunningSelfTest,
+                            toolTestOutput = toolTestOutput,
+                            onRunSelfTest = vm::runLoopbackSelfTest,
+                            onUpdatePort = vm::updatePort,
+                            onUpdateBindAll = vm::updateBindAllInterfaces,
+                            onUpdateAuthMode = vm::updateAuthMode,
+                            onRegenerateToken = vm::regenerateBearerToken,
+                            onUpdateTunnel = vm::updateTunnelConfig,
+                            onRevokeClient = vm::revokeAuthorizedClient,
+                            onTriggerOAuthDemo = {
+                                vm.triggerOAuthApprovalPreview()
+                                vm.selectDestination(AppDestination.CONTROL)
+                            },
+                            onUpdateApiKeys = vm::updateExternalApiKeys,
+                            onToggleTool = vm::toggleToolEnabled,
+                            onRunToolNow = vm::runToolNow,
+                            onDismissToolOutput = vm::dismissToolTestOutput
+                        )
+
+                        AppDestination.PRIVACY -> PrivacyAndLogsScreen(
+                            config = config,
+                            stats = stats,
+                            sandbox = privacySandbox,
+                            auditLogs = mergedAuditLogs,
+                            onTogglePrivacy = vm::togglePrivacyEnabled,
+                            onToggleRestoreOnType = vm::togglePrivacyRestoreOnType,
+                            onToggleCategory = vm::togglePiiCategory,
+                            onAddKeyword = vm::addCustomKeyword,
+                            onRemoveKeyword = vm::removeCustomKeyword,
+                            onSandboxInputChange = vm::updatePrivacySandboxInput,
+                            onClearVault = vm::clearPrivacyVault,
+                            onClearLogs = vm::clearAuditLogs
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavIconWithBadge(
+    item: NavItemSpec,
+    selected: Boolean,
+    pendingCount: Int
+) {
+    BadgedBox(
+        badge = {
+            if (pendingCount > 0) {
+                Badge { Text(pendingCount.toString()) }
+            }
+        }
+    ) {
+        Icon(
+            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+            contentDescription = stringResource(item.labelRes)
+        )
+    }
+}

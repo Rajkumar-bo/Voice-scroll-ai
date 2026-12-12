@@ -1,0 +1,45 @@
+<resources>
+    <string name="app_name">Remote MCP</string>
+    <string name="accessibility_service_label">Remote MCP Control</string>
+    <string name="accessibility_service_description">Allows connected MCP AI clients (Claude, ChatGPT, Gemini) to read compact screen trees and execute taps, swipes, text input, and navigation actions on your device with optional PII privacy redaction.</string>
+    <string name="notification_service_label">Remote MCP Notifications</string>
+
+    <!-- Navigation -->
+    <string name="nav_control">Control</string>
+    <string name="nav_agent">AI Agent</string>
+    <string name="nav_connect">Connect</string>
+    <string name="nav_privacy">Privacy</string>
+
+    <!-- Dashboard -->
+    <string name="server_status_online">MCP SERVER LIVE</string>
+    <string name="server_status_offline">SERVER STANDBY</string>
+    <string name="server_start">Start MCP Server</string>
+    <string name="server_stop">Stop MCP Server</string>
+    <string name="server_notification_channel_name">MCP Server Status</string>
+    <string name="server_notification_channel_desc">Keeps the on-device Model Context Protocol server active for connected AI clients.</string>
+    <string name="readiness_title">Device Readiness</string>
+    <string name="accessibility_title">Accessibility Control</string>
+    <string name="accessibility_subtitle">Required for reading screen trees, tapping, swiping, and typing</string>
+    <string name="notifications_title">Notification Access</string>
+    <string name="notifications_subtitle">Optional: lets AI clients read live status bar notifications</string>
+    <string name="battery_title">Background Persistence</string>
+    <string name="battery_subtitle">Recommended: exempt from battery optimization so MCP stays reachable</string>
+    <string name="post_notifications_title">Server Status Banner</string>
+    <string name="post_notifications_subtitle">Shows live server status notification while running</string>
+
+    <!-- Approval -->
+    <string name="oauth_approval_title">AI Client Connection Request</string>
+    <string name="oauth_approval_subtitle">Verify the 2-digit code shown in Claude, ChatGPT, or your MCP client before approving.</string>
+    <string name="approve">Approve</string>
+    <string name="deny">Deny</string>
+
+    <!-- Tabs & Actions -->
+    <string name="tab_clients">Clients &amp; Tunnel</string>
+    <string name="tab_tools">MCP Tools</string>
+    <string name="tab_privacy_shield">Privacy Shield</string>
+    <string name="tab_audit_log">Audit Log</string>
+    <string name="copy">Copy</string>
+    <string name="copied">Copied to clipboard</string>
+    <string name="run_self_test">Run MCP Loopback Test</string>
+    <string name="clear_logs">Clear</string>
+</resources>

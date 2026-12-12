@@ -1,0 +1,187 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Cloud-synced Remote MCP user profile and non-secret privacy/token preferences.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this profile."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name (1 to 80 characters)."
+        },
+        "privacyEnabled": {
+          "type": "boolean",
+          "description": "Whether local PII redaction Privacy Mode is enabled."
+        },
+        "restoreOnType": {
+          "type": "boolean",
+          "description": "Whether Privacy Mode restores placeholders locally on type_text."
+        },
+        "readOnlyMode": {
+          "type": "boolean",
+          "description": "Whether interactive write/gesture MCP tools are locked."
+        },
+        "tokenOptimization": {
+          "type": "string",
+          "enum": ["AGGRESSIVE", "BALANCED", "DETAILED"],
+          "description": "Compact screen tree token optimization level."
+        },
+        "customKeywords": {
+          "type": "array",
+          "description": "Bounded list (max 30) of custom sensitive keywords to mask."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "privacyEnabled",
+        "restoreOnType",
+        "readOnlyMode",
+        "tokenOptimization",
+        "customKeywords",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AutomationMacro": {
+      "title": "AutomationMacro",
+      "description": "User-authored reusable AI/MCP automation prompt synced across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID matching parent path."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short macro title (1 to 80 characters)."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Natural language command sent to the MCP AI Agent (1 to 500 characters)."
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["gemini", "claude", "chatgpt"],
+          "description": "Preferred AI provider ID."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["automation", "inspection", "system", "custom"],
+          "description": "Macro grouping category."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "prompt",
+        "provider",
+        "category",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudAuditLog": {
+      "title": "CloudAuditLog",
+      "description": "Cloud-synced record of an MCP tool invocation or JSON-RPC call.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID matching parent path."
+        },
+        "source": {
+          "type": "string",
+          "description": "Originating MCP client or agent label (1 to 60 characters)."
+        },
+        "method": {
+          "type": "string",
+          "description": "JSON-RPC method name (1 to 60 characters)."
+        },
+        "toolName": {
+          "type": "string",
+          "description": "Optional MCP tool name (up to 60 characters)."
+        },
+        "requestSummary": {
+          "type": "string",
+          "description": "Truncated request summary (up to 300 characters)."
+        },
+        "responseSummary": {
+          "type": "string",
+          "description": "Truncated PII-redacted response summary (up to 500 characters)."
+        },
+        "durationMs": {
+          "type": "integer",
+          "description": "Execution duration in milliseconds (>= 0)."
+        },
+        "succeeded": {
+          "type": "boolean",
+          "description": "Whether the tool call completed successfully."
+        },
+        "piiRedactions": {
+          "type": "integer",
+          "description": "Number of PII values masked during this call (>= 0)."
+        },
+        "tokensSaved": {
+          "type": "integer",
+          "description": "Estimated LLM tokens saved by compact tree compression (>= 0)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "source",
+        "method",
+        "requestSummary",
+        "responseSummary",
+        "durationMs",
+        "succeeded",
+        "piiRedactions",
+        "tokensSaved",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user cloud profile and synced Remote MCP privacy/token preferences."
+    },
+    "/users/{userId}/macros/{macroId}": {
+      "schema": { "$ref": "#/entities/AutomationMacro" },
+      "description": "Per-user saved AI/MCP automation macros synced across devices."
+    },
+    "/users/{userId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/CloudAuditLog" },
+      "description": "Per-user cloud-backed MCP tool and JSON-RPC execution audit log."
+    }
+  }
+}

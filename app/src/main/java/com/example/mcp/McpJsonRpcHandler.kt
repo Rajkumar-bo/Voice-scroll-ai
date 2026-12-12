@@ -1,0 +1,227 @@
+package com.example.mcp
+
+import com.example.data.AppStateRegistry
+import com.example.data.AuditLogEntry
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Model Context Protocol (MCP) JSON-RPC 2.0 dispatcher supporting Streamable HTTP and SSE clients
+ * (Claude.ai, Claude Desktop, ChatGPT Connectors, Gemini CLI, Cursor).
+ */
+class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
+
+    companion object {
+        const val PROTOCOL_VERSION = "2025-03-26"
+        const val SERVER_NAME = "android-remote-control-mcp"
+        const val SERVER_VERSION = "1.0.0"
+    }
+
+    suspend fun handleMessage(rawJson: String, clientSource: String): String? {
+        val start = System.currentTimeMillis()
+        val request = try {
+            JSONObject(rawJson)
+        } catch (e: Exception) {
+            return errorResponse(JSONObject.NULL, -32700, "Parse error: ${e.localizedMessage}").toString()
+        }
+
+        val id = if (request.has("id")) request.get("id") else null
+        val method = request.optString("method", "")
+        val params = request.optJSONObject("params") ?: JSONObject()
+
+        // JSON-RPC notifications have no id and expect no response payload (HTTP 202)
+        if (id == null && method.startsWith("notifications/")) {
+            return null
+        }
+
+        val response = when (method) {
+            "initialize" -> {
+                val clientProto = params.optString("protocolVersion", PROTOCOL_VERSION)
+                val result = JSONObject().apply {
+                    put("protocolVersion", clientProto.ifBlank { PROTOCOL_VERSION })
+                    put("capabilities", JSONObject().apply {
+                        put("tools", JSONObject().put("listChanged", true))
+                        put("resources", JSONObject().put("subscribe", false).put("listChanged", false))
+                        put("prompts", JSONObject().put("listChanged", false))
+                    })
+                    put("serverInfo", JSONObject().apply {
+                        put("name", SERVER_NAME)
+                        put("version", SERVER_VERSION)
+                    })
+                    put(
+                        "instructions",
+                        "On-device Android Remote Control MCP server. Call read_screen before tap/type_text to obtain compact @nodeIds. Privacy Mode redacts PII into placeholders like [EMAIL_1] and locally restores them when passed to type_text."
+                    )
+                }
+                logProtocolCall(clientSource, method, "Client initialized", start)
+                successResponse(id, result)
+            }
+
+            "ping" -> {
+                logProtocolCall(clientSource, method, "pong", start)
+                successResponse(id, JSONObject())
+            }
+
+            "tools/list" -> {
+                val config = AppStateRegistry.config.value
+                val toolsArr = JSONArray()
+                McpToolRegistry.allTools
+                    .filter { it.name !in config.disabledTools }
+                    .filter { !(config.readOnlyMode && it.isWriteAction) }
+                    .forEach { tool ->
+                        toolsArr.put(
+                            JSONObject().apply {
+                                put("name", tool.name)
+                                put("description", tool.description)
+                                put("inputSchema", JSONObject(tool.inputSchemaJson))
+                            }
+                        )
+                    }
+                logProtocolCall(clientSource, method, "Returned ${toolsArr.length()} tools", start)
+                successResponse(id, JSONObject().put("tools", toolsArr))
+            }
+
+            "tools/call" -> {
+                val toolName = params.optString("name", "")
+                val toolArgs = params.optJSONObject("arguments") ?: JSONObject()
+                val execResult = toolExecutor.execute(toolName, toolArgs, clientSource)
+
+                val contentArr = JSONArray().apply {
+                    put(
+                        JSONObject().apply {
+                            put("type", "text")
+                            put("text", execResult.text)
+                        }
+                    )
+                    if (!execResult.imageBase64.isNullOrBlank()) {
+                        put(
+                            JSONObject().apply {
+                                put("type", "image")
+                                put("data", execResult.imageBase64)
+                                put("mimeType", execResult.imageMimeType ?: "image/jpeg")
+                            }
+                        )
+                    }
+                }
+                val resultObj = JSONObject().apply {
+                    put("content", contentArr)
+                    put("isError", !execResult.success)
+                }
+                successResponse(id, resultObj)
+            }
+
+            "resources/list" -> {
+                val arr = JSONArray().apply {
+                    put(resourceDesc("android://screen/tree", "Active Screen Tree", "Compact token-optimized UI hierarchy", "text/plain"))
+                    put(resourceDesc("android://device/info", "Device Telemetry", "Battery, model, network, and status JSON", "application/json"))
+                    put(resourceDesc("android://notifications/active", "Active Notifications", "Current status bar notifications (PII redacted)", "application/json"))
+                }
+                logProtocolCall(clientSource, method, "Returned 3 resources", start)
+                successResponse(id, JSONObject().put("resources", arr))
+            }
+
+            "resources/read" -> {
+                val uri = params.optString("uri", "")
+                val tool = when (uri) {
+                    "android://screen/tree" -> "read_screen"
+                    "android://device/info" -> "get_device_info"
+                    "android://notifications/active" -> "get_notifications"
+                    else -> null
+                }
+                if (tool == null) {
+                    errorResponse(id, -32602, "Unknown resource URI: $uri")
+                } else {
+                    val exec = toolExecutor.execute(tool, JSONObject(), clientSource)
+                    val contents = JSONArray().put(
+                        JSONObject().apply {
+                            put("uri", uri)
+                            put("mimeType", if (uri.endsWith("tree")) "text/plain" else "application/json")
+                            put("text", exec.text)
+                        }
+                    )
+                    successResponse(id, JSONObject().put("contents", contents))
+                }
+            }
+
+            "prompts/list" -> {
+                val prompts = JSONArray().apply {
+                    put(
+                        JSONObject().apply {
+                            put("name", "inspect_and_act")
+                            put("description", "Inspect the current Android screen and perform a requested user goal step-by-step.")
+                            put("arguments", JSONArray().put(
+                                JSONObject().put("name", "goal").put("description", "Task to accomplish on Android").put("required", true)
+                            ))
+                        }
+                    )
+                    put(
+                        JSONObject().apply {
+                            put("name", "summarize_notifications")
+                            put("description", "Read and summarize unread Android notifications while preserving privacy.")
+                            put("arguments", JSONArray())
+                        }
+                    )
+                }
+                successResponse(id, JSONObject().put("prompts", prompts))
+            }
+
+            "prompts/get" -> {
+                val name = params.optString("name", "")
+                val pArgs = params.optJSONObject("arguments") ?: JSONObject()
+                val text = when (name) {
+                    "inspect_and_act" -> "First call read_screen to inspect the active Android UI, then accomplish this goal safely: ${pArgs.optString("goal", "describe the screen")}."
+                    "summarize_notifications" -> "Call get_notifications and summarize urgent messages cleanly without exposing redacted placeholders."
+                    else -> return errorResponse(id, -32602, "Unknown prompt: $name").toString()
+                }
+                val messages = JSONArray().put(
+                    JSONObject().apply {
+                        put("role", "user")
+                        put("content", JSONObject().put("type", "text").put("text", text))
+                    }
+                )
+                successResponse(id, JSONObject().put("messages", messages))
+            }
+
+            else -> errorResponse(id, -32601, "Method not found: $method")
+        }
+
+        return response.toString()
+    }
+
+    private fun resourceDesc(uri: String, name: String, desc: String, mime: String): JSONObject =
+        JSONObject().apply {
+            put("uri", uri)
+            put("name", name)
+            put("description", desc)
+            put("mimeType", mime)
+        }
+
+    private fun successResponse(id: Any?, result: JSONObject): JSONObject = JSONObject().apply {
+        put("jsonrpc", "2.0")
+        put("id", id ?: JSONObject.NULL)
+        put("result", result)
+    }
+
+    private fun errorResponse(id: Any?, code: Int, message: String): JSONObject = JSONObject().apply {
+        put("jsonrpc", "2.0")
+        put("id", id ?: JSONObject.NULL)
+        put("error", JSONObject().apply {
+            put("code", code)
+            put("message", message)
+        })
+    }
+
+    private fun logProtocolCall(source: String, method: String, summary: String, startMs: Long) {
+        AppStateRegistry.recordAuditLog(
+            AuditLogEntry(
+                source = source,
+                method = method,
+                toolName = null,
+                requestSummary = method,
+                responseSummary = summary,
+                durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
+                success = true
+            )
+        )
+    }
+}

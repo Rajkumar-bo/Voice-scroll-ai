@@ -1,0 +1,6 @@
+{
+  "name": "Remote MCP",
+  "description": "On-device Android Remote Control MCP server with Accessibility automation, PII privacy redaction, OAuth 2.1, tunnel configuration, and built-in Gemini AI agent control.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

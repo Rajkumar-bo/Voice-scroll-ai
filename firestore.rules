@@ -1,0 +1,166 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- ENTITY VALIDATION BLUEPRINTS ---
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.privacyEnabled is bool &&
+             data.restoreOnType is bool &&
+             data.readOnlyMode is bool &&
+             data.tokenOptimization is string &&
+             data.tokenOptimization in ['AGGRESSIVE', 'BALANCED', 'DETAILED'] &&
+             data.customKeywords is list &&
+             data.customKeywords.size() <= 30 &&
+             (data.customKeywords.size() == 0 || (data.customKeywords[0] is string && data.customKeywords[0].size() <= 80)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAutomationMacro(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 500 &&
+             data.provider is string && data.provider in ['gemini', 'claude', 'chatgpt'] &&
+             data.category is string && data.category in ['automation', 'inspection', 'system', 'custom'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudAuditLog(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.source is string && data.source.size() >= 1 && data.source.size() <= 60 &&
+             data.method is string && data.method.size() >= 1 && data.method.size() <= 60 &&
+             (!('toolName' in data) || data.toolName == null || (data.toolName is string && data.toolName.size() <= 60)) &&
+             data.requestSummary is string && data.requestSummary.size() <= 300 &&
+             data.responseSummary is string && data.responseSummary.size() <= 500 &&
+             data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 600000 &&
+             data.succeeded is bool &&
+             data.piiRedactions is int && data.piiRedactions >= 0 && data.piiRedactions <= 10000 &&
+             data.tokensSaved is int && data.tokensSaved >= 0 && data.tokensSaved <= 1000000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // --- USER PROFILE & SYNCED PREFERENCES ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'privacyEnabled', 'restoreOnType',
+                         'readOnlyMode', 'tokenOptimization', 'customKeywords',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'privacyEnabled', 'restoreOnType',
+                         'readOnlyMode', 'tokenOptimization', 'customKeywords',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'displayName', 'privacyEnabled', 'restoreOnType',
+                           'readOnlyMode', 'tokenOptimization', 'customKeywords', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // --- SAVED AUTOMATION MACROS ---
+      match /macros/{macroId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(macroId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(macroId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'title', 'prompt', 'provider', 'category', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'prompt', 'provider', 'category', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidAutomationMacro(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(macroId) &&
+                         isValidAutomationMacro(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'title', 'prompt', 'provider', 'category', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(macroId);
+      }
+
+      // --- CLOUD AUDIT LOGS (IMMUTABLE APPEND-ONLY PER USER, DELETABLE BY OWNER) ---
+      match /auditLogs/{logId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(logId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'source', 'method', 'requestSummary', 'responseSummary',
+                           'durationMs', 'succeeded', 'piiRedactions', 'tokensSaved', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'source', 'method', 'toolName', 'requestSummary', 'responseSummary',
+                           'durationMs', 'succeeded', 'piiRedactions', 'tokensSaved', 'createdAt'
+                         ]) &&
+                         isValidCloudAuditLog(incoming(), userId);
+
+        allow update: if false;
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(logId);
+      }
+    }
+  }
+}
