@@ -20,12 +20,22 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
-import java.net.InetAddress
+import java.net.BindException
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+
+data class BoundServerInfo(
+    val host: String,
+    val port: Int,
+    val requestedPort: Int
+) {
+    val address: String get() = "$host:$port"
+    val usedFallbackPort: Boolean get() = port != requestedPort
+}
 
 /**
  * Lightweight, zero-dependency embedded Kotlin HTTP/1.1 server implementing:
@@ -43,44 +53,106 @@ class McpHttpServer(
         private const val MAX_BODY_BYTES = 2 * 1024 * 1024
     }
 
+    private val lifecycleLock = Any()
     private var serverSocket: ServerSocket? = null
     private var scope: CoroutineScope? = null
     private var acceptJob: Job? = null
+    @Volatile private var boundHost: String = ""
+    @Volatile private var boundPort: Int = -1
     private val sseStreams = ConcurrentHashMap<String, OutputStream>()
+    private val activeClientSockets = ConcurrentHashMap.newKeySet<Socket>()
 
-    fun start(port: Int, bindAllInterfaces: Boolean): Result<String> {
-        stop()
-        return try {
-            val bindHost = if (bindAllInterfaces) "0.0.0.0" else "127.0.0.1"
-            val socket = ServerSocket(port, 50, InetAddress.getByName(bindHost))
-            serverSocket = socket
-            val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            scope = serverScope
+    fun isRunningOn(port: Int, bindAllInterfaces: Boolean): Boolean = synchronized(lifecycleLock) {
+        val expectedHost = if (bindAllInterfaces) "0.0.0.0" else "127.0.0.1"
+        val sock = serverSocket
+        sock != null && !sock.isClosed && boundPort == port && boundHost == expectedHost
+    }
 
-            acceptJob = serverScope.launch {
-                while (isActive && !socket.isClosed) {
-                    try {
-                        val client = socket.accept()
-                        launch { handleConnection(client) }
-                    } catch (e: Exception) {
-                        if (!socket.isClosed) {
-                            Log.w(TAG, "Accept error: ${e.localizedMessage}")
-                        }
+    fun start(port: Int, bindAllInterfaces: Boolean): Result<BoundServerInfo> = synchronized(lifecycleLock) {
+        stopLocked()
+        val bindHost = if (bindAllInterfaces) "0.0.0.0" else "127.0.0.1"
+        val safeRequestedPort = port.coerceIn(1024, 65535)
+        val candidates = buildList {
+            add(safeRequestedPort)
+            for (offset in 1..25) {
+                val next = safeRequestedPort + offset
+                if (next <= 65535) add(next)
+            }
+            add(0) // OS-assigned free ephemeral port as guaranteed last-resort fallback
+        }.distinct()
+
+        var boundSocket: ServerSocket? = null
+        var lastError: Exception? = null
+
+        for (candidate in candidates) {
+            val attempts = if (candidate == safeRequestedPort) 2 else 1
+            for (attempt in 1..attempts) {
+                var candidateSocket: ServerSocket? = null
+                try {
+                    candidateSocket = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress(bindHost, candidate), 50)
+                    }
+                    boundSocket = candidateSocket
+                    break
+                } catch (e: BindException) {
+                    runCatching { candidateSocket?.close() }
+                    lastError = e
+                    Log.w(TAG, "Port $candidate unavailable on attempt $attempt: ${e.localizedMessage}")
+                    if (attempt < attempts) {
+                        runCatching { Thread.sleep(100) }
+                    }
+                } catch (e: Exception) {
+                    runCatching { candidateSocket?.close() }
+                    lastError = e
+                    Log.e(TAG, "Failed to bind MCP server on $bindHost:$candidate", e)
+                    break
+                }
+            }
+            if (boundSocket != null) break
+        }
+
+        val socket = boundSocket ?: return@synchronized Result.failure(
+            lastError ?: IllegalStateException("Unable to bind MCP server port starting from $safeRequestedPort")
+        )
+
+        val actualPort = socket.localPort
+        serverSocket = socket
+        boundHost = bindHost
+        boundPort = actualPort
+        val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope = serverScope
+
+        acceptJob = serverScope.launch {
+            while (isActive && !socket.isClosed) {
+                try {
+                    val client = socket.accept()
+                    activeClientSockets.add(client)
+                    launch { handleConnection(client) }
+                } catch (e: Exception) {
+                    if (!socket.isClosed) {
+                        Log.w(TAG, "Accept error: ${e.localizedMessage}")
                     }
                 }
             }
-            Result.success("$bindHost:$port")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to start MCP server on port $port", e)
-            Result.failure(e)
         }
+        Log.i(TAG, "MCP HTTP server bound on $bindHost:$actualPort (requested $safeRequestedPort)")
+        Result.success(BoundServerInfo(host = bindHost, port = actualPort, requestedPort = safeRequestedPort))
     }
 
-    fun stop() {
+    fun stop() = synchronized(lifecycleLock) {
+        stopLocked()
+    }
+
+    private fun stopLocked() {
         runCatching { serverSocket?.close() }
         serverSocket = null
+        boundHost = ""
+        boundPort = -1
         sseStreams.values.forEach { runCatching { it.close() } }
         sseStreams.clear()
+        activeClientSockets.forEach { runCatching { it.close() } }
+        activeClientSockets.clear()
         AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = 0) }
         acceptJob?.cancel()
         acceptJob = null
@@ -475,6 +547,7 @@ class McpHttpServer(
         } catch (e: Exception) {
             Log.d(TAG, "Connection closed: ${e.localizedMessage}")
         } finally {
+            activeClientSockets.remove(socket)
             runCatching { socket.close() }
         }
     }

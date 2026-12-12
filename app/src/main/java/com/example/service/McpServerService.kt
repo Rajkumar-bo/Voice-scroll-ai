@@ -27,6 +27,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -92,6 +94,7 @@ class McpServerService : Service() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serverMutex = Mutex()
     private var httpServer: McpHttpServer? = null
     private val tunnelClient = BuiltInTunnelClient()
 
@@ -100,25 +103,35 @@ class McpServerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                shutdownServer()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                serviceScope.launch {
+                    serverMutex.withLock {
+                        shutdownServerLocked()
+                    }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
                 return START_NOT_STICKY
             }
             ACTION_STOP_TUNNEL -> {
-                stopBuiltInTunnel()
+                serviceScope.launch {
+                    serverMutex.withLock {
+                        stopBuiltInTunnel()
+                    }
+                }
                 return START_STICKY
             }
             ACTION_START_TUNNEL -> {
                 ensureForegroundStarted()
                 serviceScope.launch {
-                    val repo = SettingsRepository(applicationContext)
-                    val config = repo.ensureInitialized()
-                    val currentIp = discoverLocalIpv4()
-                    if (httpServer == null || !AppStateRegistry.runtimeStats.value.isRunning) {
-                        startHttpServerAndOptionalTunnel(config, currentIp, forceStartTunnel = true)
-                    } else {
-                        launchBuiltInTunnel(config, currentIp)
+                    serverMutex.withLock {
+                        val repo = SettingsRepository(applicationContext)
+                        val config = repo.ensureInitialized()
+                        val currentIp = discoverLocalIpv4()
+                        if (httpServer == null || !AppStateRegistry.runtimeStats.value.isRunning) {
+                            startHttpServerAndOptionalTunnelLocked(repo, config, currentIp, forceStartTunnel = true)
+                        } else {
+                            launchBuiltInTunnel(config, currentIp)
+                        }
                     }
                 }
                 return START_STICKY
@@ -126,14 +139,17 @@ class McpServerService : Service() {
             else -> {
                 ensureForegroundStarted()
                 serviceScope.launch {
-                    val repo = SettingsRepository(applicationContext)
-                    val config = repo.ensureInitialized()
-                    val currentIp = discoverLocalIpv4()
-                    startHttpServerAndOptionalTunnel(
-                        config = config,
-                        currentIp = currentIp,
-                        forceStartTunnel = config.tunnelMode == TunnelMode.BUILT_IN_HTTPS
-                    )
+                    serverMutex.withLock {
+                        val repo = SettingsRepository(applicationContext)
+                        val config = repo.ensureInitialized()
+                        val currentIp = discoverLocalIpv4()
+                        startHttpServerAndOptionalTunnelLocked(
+                            repo = repo,
+                            config = config,
+                            currentIp = currentIp,
+                            forceStartTunnel = config.tunnelMode == TunnelMode.BUILT_IN_HTTPS
+                        )
+                    }
                 }
             }
         }
@@ -142,7 +158,7 @@ class McpServerService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        shutdownServer()
+        shutdownServerLocked()
         serviceScope.cancel()
     }
 
@@ -163,11 +179,28 @@ class McpServerService : Service() {
         }
     }
 
-    private fun startHttpServerAndOptionalTunnel(
+    private suspend fun startHttpServerAndOptionalTunnelLocked(
+        repo: SettingsRepository,
         config: ServerConfig,
         currentIp: String,
         forceStartTunnel: Boolean
     ) {
+        // Avoid tearing down & re-binding if the server is already live on the requested endpoint.
+        val existing = httpServer
+        if (existing != null &&
+            existing.isRunningOn(config.port, config.bindAllInterfaces) &&
+            AppStateRegistry.runtimeStats.value.isRunning
+        ) {
+            AppStateRegistry.updateRuntimeStats { it.copy(localIp = currentIp, lastError = null) }
+            updateNotification(config.mcpEndpoint(currentIp, AppStateRegistry.runtimeStats.value.liveTunnelUrl))
+            if (forceStartTunnel && AppStateRegistry.runtimeStats.value.tunnelStatus == TunnelStatus.IDLE) {
+                launchBuiltInTunnel(config, currentIp)
+            } else if (!forceStartTunnel) {
+                stopBuiltInTunnel()
+            }
+            return
+        }
+
         val executor = McpToolExecutor(applicationContext)
         val handler = McpJsonRpcHandler(executor)
         val server = McpHttpServer(handler)
@@ -176,24 +209,32 @@ class McpServerService : Service() {
 
         server.start(config.port, config.bindAllInterfaces).fold(
             onSuccess = { bound ->
+                val effectiveConfig = if (bound.usedFallbackPort) {
+                    runCatching { repo.saveConfig { it.copy(port = bound.port) } }
+                    config.copy(port = bound.port)
+                } else {
+                    config
+                }
                 AppStateRegistry.updateRuntimeStats {
                     it.copy(
                         isRunning = true,
-                        boundAddress = bound,
+                        boundAddress = bound.address,
                         localIp = currentIp,
                         startedAtMs = System.currentTimeMillis(),
                         lastError = null
                     )
                 }
-                updateNotification(config.mcpEndpoint(currentIp, AppStateRegistry.runtimeStats.value.liveTunnelUrl))
+                updateNotification(effectiveConfig.mcpEndpoint(currentIp, AppStateRegistry.runtimeStats.value.liveTunnelUrl))
                 if (forceStartTunnel) {
-                    launchBuiltInTunnel(config, currentIp)
+                    launchBuiltInTunnel(effectiveConfig, currentIp)
                 } else {
                     stopBuiltInTunnel()
                 }
             },
             onFailure = { err ->
                 stopBuiltInTunnel()
+                httpServer?.stop()
+                httpServer = null
                 AppStateRegistry.updateRuntimeStats {
                     it.copy(
                         isRunning = false,
@@ -243,7 +284,7 @@ class McpServerService : Service() {
         }
     }
 
-    private fun shutdownServer() {
+    private fun shutdownServerLocked() {
         tunnelClient.stop()
         httpServer?.stop()
         httpServer = null
