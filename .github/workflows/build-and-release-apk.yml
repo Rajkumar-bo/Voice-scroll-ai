@@ -17,13 +17,15 @@ jobs:
   build-apk:
     name: Build & Publish Update APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up JDK 21 (Required by AGP 9.1+ & Gradle 9.3+)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -31,13 +33,20 @@ jobs:
       - name: Accept Android SDK Licenses & Prepare SDK 36.1
         run: |
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_HOME=${ANDROID_HOME:-} ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
           if [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT" ]; then
-            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+            if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+              SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            else
+              SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)
+            fi
             if [ -n "$SDKMANAGER" ]; then
               echo "Using sdkmanager: $SDKMANAGER"
               yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-              yes | "$SDKMANAGER" --install "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" >/dev/null 2>&1 || true
+              yes | "$SDKMANAGER" --install "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" || true
               yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            else
+              echo "sdkmanager not found under $SDK_ROOT/cmdline-tools; Gradle will auto-download SDK components."
             fi
           fi
 
@@ -49,9 +58,10 @@ jobs:
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Building Remote MCP v${VERSION_NAME} (versionCode=${VERSION_CODE})"
 
       - name: Cache fallback debug keystore across runs
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: debug.keystore
           key: android-debug-keystore-v1
@@ -60,21 +70,35 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ ! -f ".env" ] && [ -f ".env.example" ]; then
-            cp .env.example .env
+          if [ ! -f ".env" ]; then
+            if [ -f ".env.example" ]; then
+              cp .env.example .env
+            else
+              touch .env
+            fi
           fi
 
-          if [ -n "$KEYSTORE_BASE64" ]; then
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
             echo "BUILD_TYPE=release" >> "$GITHUB_ENV"
+            echo "Configured release signing from KEYSTORE_BASE64 secret."
           else
             echo "BUILD_TYPE=debug" >> "$GITHUB_ENV"
             if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > debug.keystore
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > debug.keystore || rm -f debug.keystore
             elif [ -f "debug.keystore.base64" ]; then
-              tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
-            elif [ ! -f "debug.keystore" ]; then
+              tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore || rm -f debug.keystore
+            fi
+
+            if [ -f "debug.keystore" ] && ! keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
+              echo "Decoded debug.keystore was invalid; regenerating a fresh fallback keystore."
+              rm -f debug.keystore
+            fi
+
+            if [ ! -f "debug.keystore" ]; then
               keytool -genkey -v \
                 -keystore debug.keystore \
                 -storepass android \
@@ -85,12 +109,14 @@ jobs:
                 -validity 10000 \
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
+            echo "Verified valid debug.keystore for APK signing."
           fi
 
       - name: Set up Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: 9.3.1
+          gradle-version: "9.3.1"
+          cache-provider: "basic"
 
       - name: Build APK
         id: build
@@ -102,28 +128,34 @@ jobs:
           APP_TAG: ${{ steps.version.outputs.tag }}
           REPO_SLUG: ${{ github.repository }}
         run: |
-          GRADLE_CMD="gradle"
-          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+          if command -v gradle >/dev/null 2>&1; then
+            GRADLE_CMD="gradle"
+          elif [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
             sed -i 's/\r$//' ./gradlew
             chmod +x ./gradlew
             GRADLE_CMD="./gradlew"
+          else
+            echo "Neither gradle nor gradlew is available."
+            exit 1
           fi
+          echo "Using Gradle command: $GRADLE_CMD"
+          $GRADLE_CMD --version
 
           if [ "$BUILD_TYPE" = "release" ]; then
             $GRADLE_CMD :app:assembleRelease --no-daemon --no-configuration-cache --stacktrace \
               -PappVersionCode="$APP_VERSION_CODE" \
               -PappVersionName="$APP_VERSION_NAME" \
               -PgithubRepo="$REPO_SLUG"
-            APK_SOURCE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1 || true)
+            APK_SOURCE=$(find app/build/outputs/apk/release -type f -name "*.apk" | head -n 1 || true)
           else
             $GRADLE_CMD :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace \
               -PappVersionCode="$APP_VERSION_CODE" \
               -PappVersionName="$APP_VERSION_NAME" \
               -PgithubRepo="$REPO_SLUG"
-            APK_SOURCE=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1 || true)
+            APK_SOURCE=$(find app/build/outputs/apk/debug -type f -name "*.apk" | head -n 1 || true)
           fi
 
-          if [ -z "$APK_SOURCE" ]; then
+          if [ -z "$APK_SOURCE" ] || [ ! -f "$APK_SOURCE" ]; then
             echo "No APK artifact found after Gradle build."
             exit 1
           fi
@@ -131,11 +163,12 @@ jobs:
           APK_NAME="RemoteMCP-${APP_TAG}.apk"
           cp "$APK_SOURCE" "$APK_NAME"
           APK_SHA256=$(sha256sum "$APK_NAME" | awk '{print $1}')
+          echo "Built APK: ${APK_NAME} (SHA-256: ${APK_SHA256})"
           echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
           echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK Workflow Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: RemoteMCP-APK-${{ steps.version.outputs.tag }}
           path: ${{ steps.build.outputs.apk_name }}
@@ -168,8 +201,14 @@ jobs:
               --title "Remote MCP ${TAG}" \
               --notes-file release_notes.md \
               --latest
+          elif git ls-remote --tags origin "refs/tags/${TAG}" | grep -q "${TAG}"; then
+            gh release create "$TAG" "$APK_NAME" \
+              --title "Remote MCP ${TAG}" \
+              --notes-file release_notes.md \
+              --latest
           else
             gh release create "$TAG" "$APK_NAME" \
+              --target "$COMMIT_SHA" \
               --title "Remote MCP ${TAG}" \
               --notes-file release_notes.md \
               --latest
