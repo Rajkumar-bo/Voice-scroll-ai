@@ -41,6 +41,7 @@ import com.example.mcp.McpToolExecutor
 import com.example.mcp.McpToolRegistry
 import com.example.mcp.TunnelLatencyTester
 import com.example.mcp.TunnelProbeState
+import com.example.mcp.WorkspaceFileManager
 import com.example.security.OAuthManager
 import com.example.security.PiiPrivacyEngine
 import com.example.service.AccessibilityNodeInspector
@@ -50,10 +51,14 @@ import com.example.service.RemoteNotificationListenerService
 import com.example.service.ScreenSnapshot
 import com.example.update.AppUpdateChecker
 import com.example.update.UpdateCheckState
+import com.example.vfs.SandboxedVfsService
+import com.example.vfs.VfsEntry
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -125,6 +130,8 @@ class MainViewModel(
     private val settingsRepo = SettingsRepository(appContext)
     private val toolExecutor = McpToolExecutor(appContext)
     private val aiOrchestrator = AiAgentOrchestrator(toolExecutor)
+    private val vfsService = SandboxedVfsService.getInstance(appContext)
+    private val workspaceFileManager = WorkspaceFileManager(appContext)
 
     val config = AppStateRegistry.config
     val runtimeStats = AppStateRegistry.runtimeStats
@@ -134,6 +141,19 @@ class MainViewModel(
     val registeredOAuthClients = AppStateRegistry.registeredOAuthClients
     val accessibilityTelemetry = AppStateRegistry.accessibilityTelemetry
     val workflowRuns = AppStateRegistry.workflowRuns
+    val vfsState = AppStateRegistry.vfsState
+
+    private val _vfsCurrentPath = MutableStateFlow(SandboxedVfsService.MOUNT_PROJECTS)
+    val vfsCurrentPath: StateFlow<String> = _vfsCurrentPath.asStateFlow()
+
+    private val _vfsEntries = MutableStateFlow<List<VfsEntry>>(emptyList())
+    val vfsEntries: StateFlow<List<VfsEntry>> = _vfsEntries.asStateFlow()
+
+    private val _vfsPreviewFile = MutableStateFlow<Pair<String, String>?>(null)
+    val vfsPreviewFile: StateFlow<Pair<String, String>?> = _vfsPreviewFile.asStateFlow()
+
+    private val _vfsFeedback = MutableStateFlow<String?>(null)
+    val vfsFeedback: StateFlow<String?> = _vfsFeedback.asStateFlow()
 
     // Two-tier Flow error handling unwrapping FirebaseFirestoreException from CancellationException.
     // Strictly gated behind non-blank authenticated UID — zero Firestore listeners in Local Mode.
@@ -421,6 +441,14 @@ class MainViewModel(
             }
         }
 
+        // Automatically refresh visible directory entries when remote MCP agents mutate the VFS
+        viewModelScope.launch {
+            AppStateRegistry.vfsState.collect {
+                loadVfsDirectoryEntries(_vfsCurrentPath.value)
+            }
+        }
+
+        refreshVfs()
         refreshReadiness()
     }
 
@@ -749,6 +777,167 @@ class MainViewModel(
         AppStateRegistry.clearFinishedWorkflowRuns()
     }
 
+    fun refreshVfs() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                vfsService.refreshTelemetry()
+            }
+            loadVfsDirectoryEntries(_vfsCurrentPath.value)
+        }
+    }
+
+    fun navigateVfs(virtualPath: String) {
+        val clean = virtualPath.trim().ifBlank { SandboxedVfsService.MOUNT_PROJECTS }
+        _vfsCurrentPath.value = clean
+        _vfsPreviewFile.value = null
+        viewModelScope.launch {
+            loadVfsDirectoryEntries(clean)
+        }
+    }
+
+    fun navigateVfsUp() {
+        val current = _vfsCurrentPath.value.trimEnd('/')
+        val mountRoot = when {
+            current.startsWith(SandboxedVfsService.MOUNT_SCRATCH) -> SandboxedVfsService.MOUNT_SCRATCH
+            current.startsWith(SandboxedVfsService.MOUNT_EXPORTS) -> SandboxedVfsService.MOUNT_EXPORTS
+            current.startsWith(SandboxedVfsService.MOUNT_SNAPSHOTS) -> SandboxedVfsService.MOUNT_SNAPSHOTS
+            else -> SandboxedVfsService.MOUNT_PROJECTS
+        }
+        if (current == mountRoot) return
+        val parent = current.substringBeforeLast('/', mountRoot).ifBlank { mountRoot }
+        val safeParent = if (parent.startsWith(mountRoot)) parent else mountRoot
+        navigateVfs(safeParent)
+    }
+
+    fun previewVfsFile(virtualPath: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                vfsService.readFileText(virtualPath, maxBytes = 128 * 1024)
+            }
+            result.fold(
+                onSuccess = { text -> _vfsPreviewFile.value = virtualPath to text },
+                onFailure = { err -> _vfsFeedback.value = err.localizedMessage ?: "Unable to preview file." }
+            )
+        }
+    }
+
+    fun closeVfsPreview() {
+        _vfsPreviewFile.value = null
+    }
+
+    fun createVfsSnapshot(virtualPath: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                vfsService.createSnapshot(
+                    sourceVirtualPath = virtualPath,
+                    label = virtualPath.substringAfterLast('/').ifBlank { "workspace" },
+                    source = "Dashboard"
+                )
+            }
+            result.fold(
+                onSuccess = { snap ->
+                    _vfsFeedback.value = "Created snapshot '${snap.label}' (${snap.fileCount} files)."
+                },
+                onFailure = { err ->
+                    _vfsFeedback.value = err.localizedMessage ?: "Snapshot failed."
+                }
+            )
+        }
+    }
+
+    fun restoreVfsSnapshot(snapshotId: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                vfsService.restoreSnapshot(snapshotId = snapshotId, source = "Dashboard")
+            }
+            result.fold(
+                onSuccess = { json ->
+                    val count = json.optInt("files_restored", 0)
+                    val target = json.optString("target_path", SandboxedVfsService.MOUNT_PROJECTS)
+                    _vfsFeedback.value = "Restored $count file(s) to $target."
+                },
+                onFailure = { err ->
+                    _vfsFeedback.value = err.localizedMessage ?: "Restore failed."
+                }
+            )
+        }
+    }
+
+    fun deleteVfsSnapshot(snapshotId: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                vfsService.deleteSnapshot(snapshotId = snapshotId, source = "Dashboard")
+            }
+            result.fold(
+                onSuccess = { _vfsFeedback.value = "Deleted snapshot $snapshotId." },
+                onFailure = { err -> _vfsFeedback.value = err.localizedMessage ?: "Delete failed." }
+            )
+        }
+    }
+
+    fun exportVfsPathZip(virtualPath: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val args = JSONObject().apply {
+                    put("path", virtualPath)
+                    put("save_to_downloads", true)
+                }
+                workspaceFileManager.exportProjectZip(args)
+            }
+            _vfsFeedback.value = if (result.success) {
+                val parsed = runCatching { JSONObject(result.text) }.getOrNull()
+                val archive = parsed?.optString("archive_name").orEmpty().ifBlank { "workspace.zip" }
+                val files = parsed?.optInt("files_archived", 0) ?: 0
+                "Exported $archive ($files files) to Downloads/RemoteMCP."
+            } else {
+                result.text
+            }
+            refreshVfs()
+        }
+    }
+
+    fun clearVfsScratch() {
+        viewModelScope.launch {
+            val count = withContext(Dispatchers.IO) {
+                vfsService.clearScratch(source = "Dashboard")
+            }
+            _vfsFeedback.value = if (count > 0) "Cleared $count item(s) from /scratch." else "/scratch is already empty."
+            if (_vfsCurrentPath.value.startsWith(SandboxedVfsService.MOUNT_SCRATCH)) {
+                _vfsCurrentPath.value = SandboxedVfsService.MOUNT_SCRATCH
+            }
+        }
+    }
+
+    fun dismissVfsFeedback() {
+        _vfsFeedback.value = null
+    }
+
+    private suspend fun loadVfsDirectoryEntries(virtualPath: String) {
+        val result = withContext(Dispatchers.IO) {
+            vfsService.listDirectory(virtualPath, includeHidden = false)
+        }
+        result.fold(
+            onSuccess = { list -> _vfsEntries.value = list },
+            onFailure = {
+                // Fall back to mount root if a remote agent deleted the currently browsed folder
+                val fallbackRoot = when {
+                    virtualPath.startsWith(SandboxedVfsService.MOUNT_SCRATCH) -> SandboxedVfsService.MOUNT_SCRATCH
+                    virtualPath.startsWith(SandboxedVfsService.MOUNT_EXPORTS) -> SandboxedVfsService.MOUNT_EXPORTS
+                    virtualPath.startsWith(SandboxedVfsService.MOUNT_SNAPSHOTS) -> SandboxedVfsService.MOUNT_SNAPSHOTS
+                    else -> SandboxedVfsService.MOUNT_PROJECTS
+                }
+                if (virtualPath != fallbackRoot) {
+                    _vfsCurrentPath.value = fallbackRoot
+                    _vfsEntries.value = withContext(Dispatchers.IO) {
+                        vfsService.listDirectory(fallbackRoot, includeHidden = false).getOrDefault(emptyList())
+                    }
+                } else {
+                    _vfsEntries.value = emptyList()
+                }
+            }
+        )
+    }
+
     fun runLoopbackSelfTest() {
         viewModelScope.launch {
             _isRunningSelfTest.value = true
@@ -835,11 +1024,12 @@ class MainViewModel(
         if (_isPlaygroundRunning.value) return
         val suite = listOf(
             "get_device_info" to "{}",
+            "get_workspace_info" to "{}",
             "get_current_app" to "{}",
-            "list_apps" to """{"limit":15}""",
+            "list_installed_apps" to """{"query":""}""",
             "read_screen" to """{"mode":"balanced"}""",
             "get_notifications" to """{"limit":10}""",
-            "volume_control" to """{"action":"get","stream":"media"}""",
+            "volume_control" to """{"action":"get","stream":"music"}""",
             "clipboard_control" to """{"action":"get"}"""
         )
         viewModelScope.launch {

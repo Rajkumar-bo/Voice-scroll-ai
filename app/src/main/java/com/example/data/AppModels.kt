@@ -140,6 +140,7 @@ enum class ToolCategory(val label: String) {
     SYSTEM("System & Navigation"),
     APPS("Apps & Intents"),
     DEVICE("Device & Utilities"),
+    FILES_SHELL("Files & Shell"),
     AI_AGENT("Autonomous AI")
 }
 

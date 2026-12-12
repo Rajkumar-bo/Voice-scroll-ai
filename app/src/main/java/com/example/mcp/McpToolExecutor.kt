@@ -9,6 +9,7 @@ import com.example.ai.AutonomousWorkflowEngine
 import com.example.data.AppStateRegistry
 import com.example.data.AuditLogEntry
 import com.example.data.TokenOptimizationLevel
+import com.example.data.ToolCategory
 import com.example.data.WorkflowRunStatus
 import com.example.security.PiiPrivacyEngine
 import com.example.service.AccessibilityNodeInspector
@@ -30,12 +31,15 @@ data class ToolExecutionResult(
 )
 
 /**
- * Executes all 55 MCP tools natively on Android with Privacy Mode redaction/restoration,
- * Read-Only safety enforcement, embedded Firebase AI (Gemini) workflows, and live Audit Log instrumentation.
+ * Executes all 66 MCP tools natively on Android with Privacy Mode redaction/restoration,
+ * Read-Only safety enforcement, sandboxed project file & shell execution, embedded Firebase AI
+ * (Gemini) workflows, and live Audit Log instrumentation.
  */
 class McpToolExecutor(private val context: Context) {
 
     private val deviceHandlers = DeviceActionHandlers(context)
+    private val workspaceFiles = WorkspaceFileManager(context)
+    private val workspaceShell = WorkspaceShellExecutor(workspaceFiles)
 
     suspend fun execute(
         toolName: String,
@@ -66,9 +70,10 @@ class McpToolExecutor(private val context: Context) {
             )
         }
 
-        val isDryRunWorkflow = (toolName == "run_autonomous_workflow" || toolName == "start_background_workflow") &&
-            args.optBoolean("dry_run", false)
-        val isWrite = (!isDryRunWorkflow && descriptor.isWriteAction) ||
+        val isReadOnlySubAction = ((toolName == "run_autonomous_workflow" || toolName == "start_background_workflow") &&
+            args.optBoolean("dry_run", false)) ||
+            (toolName == "vfs_snapshot" && args.optString("action", "list").equals("list", ignoreCase = true))
+        val isWrite = (!isReadOnlySubAction && descriptor.isWriteAction) ||
             (toolName == "clipboard_control" && args.optString("action") == "set") ||
             (toolName == "volume_control" && (args.optString("action") in listOf("set", "mute", "unmute") || args.has("ringer_mode")))
 
@@ -177,18 +182,40 @@ class McpToolExecutor(private val context: Context) {
                 "cancel_workflow" -> handleCancelWorkflow(args)
                 "gemini_analyze_screen" -> handleGeminiAnalyzeScreen(args)
 
+                // Workspace Files, Sandboxed VFS & Shell
+                "get_workspace_info" -> workspaceFiles.getWorkspaceInfo()
+                "list_files" -> workspaceFiles.listFiles(args)
+                "read_file" -> workspaceFiles.readFile(args)
+                "write_file" -> workspaceFiles.writeFile(args, source)
+                "patch_file" -> workspaceFiles.patchFile(args, source)
+                "create_directory" -> workspaceFiles.createDirectory(args, source)
+                "delete_path" -> workspaceFiles.deletePath(args, source)
+                "search_files" -> workspaceFiles.searchFiles(args)
+                "scaffold_project" -> workspaceFiles.scaffoldProject(args)
+                "export_project_zip" -> workspaceFiles.exportProjectZip(args)
+                "run_shell" -> workspaceShell.execute(args)
+                "vfs_status" -> workspaceFiles.vfsStatus()
+                "vfs_batch_write" -> workspaceFiles.vfsBatchWrite(args, source)
+                "vfs_move_or_copy" -> workspaceFiles.vfsMoveOrCopy(args, source)
+                "vfs_snapshot" -> workspaceFiles.vfsSnapshot(args, source)
+
                 else -> ToolExecutionResult(false, "Unhandled tool: $toolName")
             }
         } catch (e: Exception) {
             ToolExecutionResult(false, "Error executing $toolName: ${e.localizedMessage ?: e.javaClass.simpleName}")
         }
 
-        val redacted = PiiPrivacyEngine.redact(rawResult.text, config.privacy)
-        val finalResult = rawResult.copy(
-            text = redacted.text,
-            piiRedactions = rawResult.piiRedactions + redacted.redactionCount,
-            durationMs = System.currentTimeMillis() - start
-        )
+        // Keep workspace source code and shell output verbatim so patches/JSON/IPs in code aren't mangled
+        val finalResult = if (descriptor.category == ToolCategory.FILES_SHELL) {
+            rawResult.copy(durationMs = System.currentTimeMillis() - start)
+        } else {
+            val redacted = PiiPrivacyEngine.redact(rawResult.text, config.privacy)
+            rawResult.copy(
+                text = redacted.text,
+                piiRedactions = rawResult.piiRedactions + redacted.redactionCount,
+                durationMs = System.currentTimeMillis() - start
+            )
+        }
         return recordAndReturn(source, toolName, args, finalResult, start)
     }
 

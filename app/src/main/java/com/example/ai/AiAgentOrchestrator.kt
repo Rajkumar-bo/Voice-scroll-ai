@@ -124,7 +124,8 @@ class AiAgentOrchestrator(
             
             Rules:
             - Call tools only when needed to answer the user's request or perform the requested device action.
-            - For UI automation, prefer high-level intent tools (launch_app, open_settings, web_search, open_maps, dial_number, compose_sms, compose_email, set_alarm_or_timer, media_control, set_volume, toggle_flashlight, speak_text) when they directly accomplish the task.
+            - For creating, editing, searching, or saving app projects on the phone, use scaffold_project, write_file, patch_file, read_file, list_files, create_directory, search_files, run_shell, and export_project_zip (saves a .zip directly into Downloads/RemoteMCP).
+            - For UI automation, prefer high-level intent tools (launch_app, open_system_settings, web_search, open_maps, dial_number, compose_sms, compose_email, set_alarm_or_timer, media_control, volume_control, toggle_flashlight, speak_text) when they directly accomplish the task.
             - For on-screen interaction, call read_screen or find_nodes first to get @nodeIds, use scroll_to_text or wait_for_element across transitions, and press_key_action (enter/search/submit) after type_text when needed.
             - You have up to $MAX_AGENT_STEPS chained tool steps per turn for multi-step workflows.
             - Keep answers clear, concise, and grounded strictly in real tool outputs. Never fabricate device data.

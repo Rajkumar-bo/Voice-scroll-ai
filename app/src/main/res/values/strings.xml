@@ -70,4 +70,20 @@
     <string name="workflow_cancel">Cancel</string>
     <string name="workflow_recent_runs">Workflow Runs (%1$d)</string>
     <string name="workflow_clear_finished">Clear</string>
+
+    <!-- Sandboxed Virtual File System -->
+    <string name="vfs_card_title">Sandboxed Virtual File System</string>
+    <string name="vfs_card_subtitle">4 isolated app mounts • MCP tools &amp; /vfs/* HTTP API</string>
+    <string name="vfs_sandboxed_badge">SANDBOXED</string>
+    <string name="vfs_refresh_desc">Refresh virtual file system</string>
+    <string name="vfs_up_desc">Parent directory</string>
+    <string name="vfs_close_desc">Close</string>
+    <string name="vfs_snapshot_action">Snapshot</string>
+    <string name="vfs_export_zip_action">Export ZIP</string>
+    <string name="vfs_clear_scratch">Clear /scratch</string>
+    <string name="vfs_empty_directory_hint">This mount is currently empty. Remote AI agents can safely create, edit, and structure project files here via write_file, vfs_batch_write, scaffold_project, or /vfs/file.</string>
+    <string name="vfs_snapshots_header">Checkpoints &amp; Snapshots (%1$d)</string>
+    <string name="vfs_restore_desc">Restore snapshot</string>
+    <string name="vfs_delete_desc">Delete snapshot</string>
+    <string name="vfs_activity_header">Recent Agent File Activity (%1$d)</string>
 </resources>

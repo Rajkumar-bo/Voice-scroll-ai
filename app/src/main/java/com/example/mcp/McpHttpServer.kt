@@ -11,6 +11,7 @@ import com.example.data.OAuthScope
 import com.example.data.TunnelMode
 import com.example.data.WorkflowRunStatus
 import com.example.security.OAuthManager
+import com.example.vfs.SandboxedVfsService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -234,6 +235,8 @@ class McpHttpServer(
                         <p>Streamable HTTP: <code>$baseUrl/mcp</code></p>
                         <p>Legacy SSE: <code>$baseUrl/sse</code></p>
                         <p>Gemini Agent API: <code>POST $baseUrl/agent/run</code> | <code>GET $baseUrl/agent/workflows</code></p>
+                        <p>Sandboxed VFS API: <code>GET $baseUrl/vfs/status</code> | <code>GET $baseUrl/vfs/tree</code> | <code>GET/POST/DELETE $baseUrl/vfs/file</code> | <code>POST $baseUrl/vfs/batch</code></p>
+                        <p>Capabilities: <code>Sandboxed VFS</code> • <code>UI Automation</code> • <code>Sandboxed Shell</code> • <code>Gemini AI</code></p>
                         <p>Auth Mode: <code>${config.authMode.label}</code></p>
                         <p>Privacy Shield: <code>${if (config.privacy.enabled) "ACTIVE" else "OFF"}</code></p>
                         <p>Tools Ready: <code>${McpToolRegistry.allTools.size - config.disabledTools.size}</code> | Total Calls: <code>${stats.totalRequests}</code></p>
@@ -247,6 +250,7 @@ class McpHttpServer(
                     val activeWf = AutonomousWorkflowEngine.listWorkflows().count {
                         it.status == WorkflowRunStatus.QUEUED || it.status == WorkflowRunStatus.RUNNING
                     }
+                    val vfsState = AppStateRegistry.vfsState.value
                     val payload = JSONObject().apply {
                         put("status", "ok")
                         put("server", McpJsonRpcHandler.SERVER_NAME)
@@ -255,6 +259,10 @@ class McpHttpServer(
                         put("privacy_mode", config.privacy.enabled)
                         put("auth_mode", config.authMode.name)
                         put("autonomous_ai_enabled", true)
+                        put("workspace_files_and_shell", true)
+                        put("vfs_mounts", vfsState.mounts.size)
+                        put("vfs_used_bytes", vfsState.usedBytes)
+                        put("tools_count", McpToolRegistry.allTools.size - config.disabledTools.size)
                         put("active_workflows", activeWf)
                     }
                     writeResponse(output, 200, "OK", "application/json", payload.toString())
@@ -760,6 +768,162 @@ class McpHttpServer(
                         if (runId != null) put("run_id", runId)
                     }
                     writeResponse(output, 200, "OK", "application/json", payload.toString(2))
+                }
+
+                path == "/vfs/status" && method == "GET" -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    if (auth.grantedScopes != null && OAuthScope.TOOLS_READ !in auth.grantedScopes) {
+                        writeResponse(output, 403, "Forbidden", "application/json", """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_READ.id}"}""")
+                        return
+                    }
+                    val vfs = SandboxedVfsService.getInstance(appContext)
+                    vfs.refreshTelemetry()
+                    writeResponse(output, 200, "OK", "application/json", vfs.formatStatusJson().toString(2))
+                }
+
+                path == "/vfs/tree" && method == "GET" -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    if (auth.grantedScopes != null && OAuthScope.TOOLS_READ !in auth.grantedScopes) {
+                        writeResponse(output, 403, "Forbidden", "application/json", """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_READ.id}"}""")
+                        return
+                    }
+                    val fm = WorkspaceFileManager(appContext)
+                    val args = JSONObject().apply {
+                        put("path", queryParams["path"].orEmpty())
+                        put("recursive", queryParams["recursive"]?.equals("true", ignoreCase = true) ?: false)
+                        queryParams["max_depth"]?.toIntOrNull()?.let { put("max_depth", it) }
+                    }
+                    val res = fm.listFiles(args)
+                    writeResponse(output, if (res.success) 200 else 400, if (res.success) "OK" else "Bad Request", "application/json", if (res.success) res.text else JSONObject().put("error", res.text).toString())
+                }
+
+                path == "/vfs/file" && method == "GET" -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    if (auth.grantedScopes != null && OAuthScope.TOOLS_READ !in auth.grantedScopes) {
+                        writeResponse(output, 403, "Forbidden", "application/json", """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_READ.id}"}""")
+                        return
+                    }
+                    val fm = WorkspaceFileManager(appContext)
+                    val args = JSONObject().apply {
+                        put("path", queryParams["path"].orEmpty())
+                        queryParams["encoding"]?.let { put("encoding", it) }
+                        queryParams["start_line"]?.toIntOrNull()?.let { put("start_line", it) }
+                        queryParams["end_line"]?.toIntOrNull()?.let { put("end_line", it) }
+                    }
+                    val res = fm.readFile(args)
+                    writeResponse(output, if (res.success) 200 else 404, if (res.success) "OK" else "Not Found", "application/json", if (res.success) res.text else JSONObject().put("error", res.text).toString())
+                }
+
+                path == "/vfs/file" && method == "POST" -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    if (auth.grantedScopes != null && OAuthScope.TOOLS_WRITE !in auth.grantedScopes) {
+                        writeResponse(output, 403, "Forbidden", "application/json", """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_WRITE.id}"}""")
+                        return
+                    }
+                    if (AppStateRegistry.config.value.readOnlyMode) {
+                        writeResponse(output, 403, "Forbidden", "application/json", """{"error":"read_only_mode","message":"Read-Only Safety Lock is active."}""")
+                        return
+                    }
+                    val req = runCatching { JSONObject(body) }.getOrNull()
+                    if (req == null) {
+                        writeResponse(output, 400, "Bad Request", "application/json", """{"error":"invalid_json"}""")
+                        return
+                    }
+                    val fm = WorkspaceFileManager(appContext)
+                    val res = fm.writeFile(req, "${auth.clientLabel} (/vfs/file)")
+                    writeResponse(output, if (res.success) 200 else 400, if (res.success) "OK" else "Bad Request", "application/json", if (res.success) res.text else JSONObject().put("error", res.text).toString())
+                }
+
+                path == "/vfs/file" && method == "DELETE" -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    if (auth.grantedScopes != null && OAuthScope.TOOLS_WRITE !in auth.grantedScopes) {
+                        writeResponse(output, 403, "Forbidden", "application/json", """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_WRITE.id}"}""")
+                        return
+                    }
+                    if (AppStateRegistry.config.value.readOnlyMode) {
+                        writeResponse(output, 403, "Forbidden", "application/json", """{"error":"read_only_mode","message":"Read-Only Safety Lock is active."}""")
+                        return
+                    }
+                    val fm = WorkspaceFileManager(appContext)
+                    val args = JSONObject().apply {
+                        put("path", queryParams["path"].orEmpty())
+                        put("recursive", queryParams["recursive"]?.equals("true", ignoreCase = true) ?: false)
+                    }
+                    val res = fm.deletePath(args, "${auth.clientLabel} (/vfs/file)")
+                    writeResponse(output, if (res.success) 200 else 400, if (res.success) "OK" else "Bad Request", "application/json", if (res.success) res.text else JSONObject().put("error", res.text).toString())
+                }
+
+                path == "/vfs/batch" && method == "POST" -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    if (auth.grantedScopes != null && OAuthScope.TOOLS_WRITE !in auth.grantedScopes) {
+                        writeResponse(output, 403, "Forbidden", "application/json", """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_WRITE.id}"}""")
+                        return
+                    }
+                    if (AppStateRegistry.config.value.readOnlyMode) {
+                        writeResponse(output, 403, "Forbidden", "application/json", """{"error":"read_only_mode","message":"Read-Only Safety Lock is active."}""")
+                        return
+                    }
+                    val req = runCatching { JSONObject(body) }.getOrNull()
+                    if (req == null) {
+                        writeResponse(output, 400, "Bad Request", "application/json", """{"error":"invalid_json"}""")
+                        return
+                    }
+                    val fm = WorkspaceFileManager(appContext)
+                    val res = fm.vfsBatchWrite(req, "${auth.clientLabel} (/vfs/batch)")
+                    writeResponse(output, if (res.success) 200 else 400, if (res.success) "OK" else "Bad Request", "application/json", if (res.success) res.text else JSONObject().put("error", res.text).toString())
+                }
+
+                path == "/vfs/snapshots" && (method == "GET" || method == "POST") -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    val fm = WorkspaceFileManager(appContext)
+                    if (method == "GET") {
+                        if (auth.grantedScopes != null && OAuthScope.TOOLS_READ !in auth.grantedScopes) {
+                            writeResponse(output, 403, "Forbidden", "application/json", """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_READ.id}"}""")
+                            return
+                        }
+                        val res = fm.vfsSnapshot(JSONObject().put("action", "list"), "${auth.clientLabel} (/vfs/snapshots)")
+                        writeResponse(output, 200, "OK", "application/json", res.text)
+                    } else {
+                        if (auth.grantedScopes != null && OAuthScope.TOOLS_WRITE !in auth.grantedScopes) {
+                            writeResponse(output, 403, "Forbidden", "application/json", """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_WRITE.id}"}""")
+                            return
+                        }
+                        if (AppStateRegistry.config.value.readOnlyMode) {
+                            writeResponse(output, 403, "Forbidden", "application/json", """{"error":"read_only_mode","message":"Read-Only Safety Lock is active."}""")
+                            return
+                        }
+                        val req = runCatching { JSONObject(body) }.getOrNull() ?: JSONObject()
+                        val res = fm.vfsSnapshot(req, "${auth.clientLabel} (/vfs/snapshots)")
+                        writeResponse(output, if (res.success) 200 else 400, if (res.success) "OK" else "Bad Request", "application/json", if (res.success) res.text else JSONObject().put("error", res.text).toString())
+                    }
                 }
 
                 else -> {

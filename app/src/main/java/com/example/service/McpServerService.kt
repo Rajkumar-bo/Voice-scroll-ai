@@ -25,6 +25,7 @@ import com.example.mcp.BuiltInTunnelClient
 import com.example.mcp.McpHttpServer
 import com.example.mcp.McpJsonRpcHandler
 import com.example.mcp.McpToolExecutor
+import com.example.vfs.SandboxedVfsService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -267,6 +268,7 @@ class McpServerService : Service() {
             return
         }
 
+        SandboxedVfsService.getInstance(applicationContext).refreshTelemetry()
         val executor = McpToolExecutor(applicationContext)
         val handler = McpJsonRpcHandler(executor)
         val server = McpHttpServer(

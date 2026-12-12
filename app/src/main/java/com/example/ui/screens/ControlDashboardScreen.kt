@@ -90,8 +90,11 @@ import com.example.data.TokenOptimizationLevel
 import com.example.data.TunnelMode
 import com.example.data.TunnelStatus
 import com.example.ui.components.AutonomousWorkflowCard
+import com.example.ui.components.VfsExplorerCard
 import com.example.ui.theme.MonoFontFamily
 import com.example.update.UpdateCheckState
+import com.example.vfs.VfsEntry
+import com.example.vfs.VfsTelemetryState
 
 @Composable
 fun ControlDashboardScreen(
@@ -131,6 +134,22 @@ fun ControlDashboardScreen(
     onLaunchAutonomousWorkflow: (goal: String, dryRun: Boolean) -> Unit,
     onCancelAutonomousWorkflow: (runId: String?) -> Unit,
     onClearFinishedWorkflows: () -> Unit,
+    vfsState: VfsTelemetryState,
+    vfsCurrentPath: String,
+    vfsEntries: List<VfsEntry>,
+    vfsPreviewFile: Pair<String, String>?,
+    vfsFeedback: String?,
+    onRefreshVfs: () -> Unit,
+    onSelectVfsPath: (String) -> Unit,
+    onNavigateVfsUp: () -> Unit,
+    onOpenVfsPreview: (String) -> Unit,
+    onCloseVfsPreview: () -> Unit,
+    onCreateVfsSnapshot: (String) -> Unit,
+    onRestoreVfsSnapshot: (String) -> Unit,
+    onDeleteVfsSnapshot: (String) -> Unit,
+    onExportVfsZip: (String) -> Unit,
+    onClearVfsScratch: () -> Unit,
+    onDismissVfsFeedback: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -205,6 +224,27 @@ fun ControlDashboardScreen(
                     onLaunchWorkflow = onLaunchAutonomousWorkflow,
                     onCancelWorkflow = onCancelAutonomousWorkflow,
                     onClearFinished = onClearFinishedWorkflows
+                )
+            }
+
+            item {
+                VfsExplorerCard(
+                    vfsState = vfsState,
+                    currentPath = vfsCurrentPath,
+                    entries = vfsEntries,
+                    previewFile = vfsPreviewFile,
+                    feedbackMessage = vfsFeedback,
+                    onRefresh = onRefreshVfs,
+                    onSelectPath = onSelectVfsPath,
+                    onNavigateUp = onNavigateVfsUp,
+                    onOpenFilePreview = onOpenVfsPreview,
+                    onCloseFilePreview = onCloseVfsPreview,
+                    onCreateSnapshot = onCreateVfsSnapshot,
+                    onRestoreSnapshot = onRestoreVfsSnapshot,
+                    onDeleteSnapshot = onDeleteVfsSnapshot,
+                    onExportZip = onExportVfsZip,
+                    onClearScratch = onClearVfsScratch,
+                    onDismissFeedback = onDismissVfsFeedback
                 )
             }
 

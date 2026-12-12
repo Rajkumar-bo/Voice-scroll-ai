@@ -46,6 +46,9 @@ object AppStateRegistry {
     private val _workflowRuns = MutableStateFlow<List<AutonomousWorkflowRun>>(emptyList())
     val workflowRuns: StateFlow<List<AutonomousWorkflowRun>> = _workflowRuns.asStateFlow()
 
+    private val _vfsState = MutableStateFlow(com.example.vfs.VfsTelemetryState())
+    val vfsState: StateFlow<com.example.vfs.VfsTelemetryState> = _vfsState.asStateFlow()
+
     fun updateConfig(newConfig: ServerConfig) {
         _config.value = newConfig
     }
@@ -114,5 +117,9 @@ object AppStateRegistry {
         _workflowRuns.update { current ->
             current.filter { it.status == WorkflowRunStatus.RUNNING || it.status == WorkflowRunStatus.QUEUED }
         }
+    }
+
+    fun updateVfsState(state: com.example.vfs.VfsTelemetryState) {
+        _vfsState.value = state
     }
 }

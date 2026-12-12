@@ -4,7 +4,7 @@ import com.example.data.McpToolDescriptor
 import com.example.data.ToolCategory
 
 /**
- * Complete 55-tool Android Remote Control MCP catalog.
+ * Complete 70-tool Android Remote Control MCP catalog.
  * Exposes standard JSON Schema input definitions for Claude, ChatGPT, Gemini, and Cursor.
  */
 object McpToolRegistry {
@@ -498,6 +498,141 @@ object McpToolRegistry {
             isWriteAction = false,
             inputSchemaJson = """{"type":"object","properties":{"question":{"type":"string","description":"Question or objective to evaluate on the active screen"},"include_screenshot":{"type":"boolean","default":false,"description":"Also capture and attach a compressed JPEG screenshot for multimodal vision reasoning"}},"additionalProperties":false}""",
             sampleArgsJson = """{"question":"What is currently on screen and what interactive actions are available?","include_screenshot":false}"""
+        ),
+
+        // ==================== WORKSPACE FILES, PROJECTS & SANDBOXED SHELL (11 tools) ====================
+        McpToolDescriptor(
+            name = "get_workspace_info",
+            title = "Get On-Device Workspace Info",
+            description = "Returns the persistent on-device Android project workspace root, free storage, existing project folders, supported scaffold templates, and available sandboxed shell commands.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}"""
+        ),
+        McpToolDescriptor(
+            name = "list_files",
+            title = "List Workspace Files & Folders",
+            description = "Lists files and directories inside the on-device project workspace (optionally recursively up to max_depth).",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"path":{"type":"string","default":"","description":"Relative path inside workspace (empty for root)"},"recursive":{"type":"boolean","default":false},"max_depth":{"type":"integer","minimum":1,"maximum":8,"default":4},"include_hidden":{"type":"boolean","default":false}},"additionalProperties":false}""",
+            sampleArgsJson = """{"path":"","recursive":true,"max_depth":3}"""
+        ),
+        McpToolDescriptor(
+            name = "read_file",
+            title = "Read Workspace File",
+            description = "Reads a text (UTF-8, optional start_line/end_line range and line numbers) or binary (base64) file from the on-device project workspace.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"path":{"type":"string","description":"Relative file path inside workspace"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},"line_numbers":{"type":"boolean","default":false},"encoding":{"type":"string","enum":["utf8","base64"],"default":"utf8"}},"required":["path"],"additionalProperties":false}""",
+            sampleArgsJson = """{"path":"my-app/README.md","line_numbers":true}"""
+        ),
+        McpToolDescriptor(
+            name = "write_file",
+            title = "Create or Write File",
+            description = "Creates or overwrites (or appends to) a file inside the on-device Android project workspace, automatically creating parent directories.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"path":{"type":"string","description":"Relative file path inside workspace (e.g. my-app/index.html)"},"content":{"type":"string","description":"UTF-8 text or base64 content to save"},"append":{"type":"boolean","default":false},"encoding":{"type":"string","enum":["utf8","base64"],"default":"utf8"},"create_parents":{"type":"boolean","default":true}},"required":["path","content"],"additionalProperties":false}""",
+            sampleArgsJson = """{"path":"notes/hello.txt","content":"Created via Remote MCP on Android!"}"""
+        ),
+        McpToolDescriptor(
+            name = "patch_file",
+            title = "Patch / Edit File In Place",
+            description = "Applies a surgical search-and-replace edit to an existing workspace file without rewriting the whole file.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"path":{"type":"string","description":"Relative file path inside workspace"},"old_text":{"type":"string","description":"Exact text block to replace"},"new_text":{"type":"string","description":"Replacement text"},"replace_all":{"type":"boolean","default":false}},"required":["path","old_text","new_text"],"additionalProperties":false}""",
+            sampleArgsJson = """{"path":"notes/hello.txt","old_text":"Created","new_text":"Updated"}"""
+        ),
+        McpToolDescriptor(
+            name = "create_directory",
+            title = "Create Folder (mkdir -p)",
+            description = "Creates a directory and any missing parent folders inside the on-device project workspace.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"path":{"type":"string","description":"Relative directory path to create (e.g. my-app/src/components)"}},"required":["path"],"additionalProperties":false}""",
+            sampleArgsJson = """{"path":"my-app/src"}"""
+        ),
+        McpToolDescriptor(
+            name = "delete_path",
+            title = "Delete File or Folder",
+            description = "Deletes a file or directory inside the on-device workspace (pass recursive=true for non-empty directories).",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"path":{"type":"string","description":"Relative file or folder path to delete"},"recursive":{"type":"boolean","default":false}},"required":["path"],"additionalProperties":false}""",
+            sampleArgsJson = """{"path":"notes/hello.txt","recursive":false}"""
+        ),
+        McpToolDescriptor(
+            name = "search_files",
+            title = "Search Project Files & Code",
+            description = "Searches filenames (wildcards supported) and/or file contents (plain text or regex) across the on-device project workspace.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"path":{"type":"string","default":"","description":"Relative starting folder"},"query":{"type":"string","description":"Text or regex to search inside files"},"name_pattern":{"type":"string","description":"Filename filter such as *.kt or *.js"},"regex":{"type":"boolean","default":false},"case_sensitive":{"type":"boolean","default":false},"max_results":{"type":"integer","minimum":1,"maximum":200,"default":60}},"additionalProperties":false}""",
+            sampleArgsJson = """{"path":"","name_pattern":"*","query":"Hello"}"""
+        ),
+        McpToolDescriptor(
+            name = "scaffold_project",
+            title = "Create & Save App Project",
+            description = "Scaffolds a complete multi-file app project on the phone in one call using a starter template (blank, web_app, android_kotlin, python_cli, node_express) and/or a custom files list.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"project_name":{"type":"string","description":"Folder name for the new project (e.g. my-notes-app)"},"template":{"type":"string","enum":["blank","web_app","android_kotlin","python_cli","node_express"],"default":"blank"},"files":{"type":"array","description":"Optional list of custom files to write inside the project","items":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},"required":["project_name"],"additionalProperties":false}""",
+            sampleArgsJson = """{"project_name":"demo-web-app","template":"web_app"}"""
+        ),
+        McpToolDescriptor(
+            name = "export_project_zip",
+            title = "Export Project ZIP to Downloads",
+            description = "Packages a workspace project folder into a .zip archive and saves it directly into the phone's Downloads/RemoteMCP folder (zero storage permissions required).",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"path":{"type":"string","default":"","description":"Relative project folder path to zip (empty exports entire workspace)"},"archive_name":{"type":"string","description":"Optional custom zip filename"},"save_to_downloads":{"type":"boolean","default":true,"description":"Save directly into Android Downloads/RemoteMCP"}},"additionalProperties":false}""",
+            sampleArgsJson = """{"path":"demo-web-app","save_to_downloads":true}"""
+        ),
+        McpToolDescriptor(
+            name = "run_shell",
+            title = "Run Sandboxed Workspace Shell",
+            description = "Executes sandboxed POSIX shell commands confined to the on-device project workspace (ls, tree, pwd, cat, head, tail, wc, stat, mkdir, touch, cp, mv, rm, echo, find, grep, zip, unzip, sha256sum, du, df, uname, date, sort, diff, sed, awk, tar, etc.).",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"command":{"type":"string","description":"Command line or command name (supports && and ; chains, e.g. 'ls -la' or 'mkdir -p app/src && tree app')"},"args":{"type":"array","items":{"type":"string"},"description":"Optional explicit argument list when 'command' is a single binary/builtin name"},"cwd":{"type":"string","default":"","description":"Optional relative working directory inside workspace"},"timeout_ms":{"type":"integer","minimum":1000,"maximum":60000,"default":15000}},"required":["command"],"additionalProperties":false}""",
+            sampleArgsJson = """{"command":"ls -la && df"}"""
+        ),
+        McpToolDescriptor(
+            name = "vfs_status",
+            title = "Sandboxed VFS Mounts & Quota",
+            description = "Returns mounted virtual file system volumes (/projects, /scratch, /exports, /snapshots), storage quota usage, snapshots, and recent VFS agent operations.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}"""
+        ),
+        McpToolDescriptor(
+            name = "vfs_batch_write",
+            title = "Transactional Batch Write Files",
+            description = "Atomically writes multiple project files in a single pre-validated VFS transaction under base_path (e.g. /projects/my-app) with quota and sandbox enforcement.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"base_path":{"type":"string","default":"/projects","description":"Target virtual mount or project directory"},"files":{"type":"array","description":"List of {path, content} files to write atomically","items":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}}},"required":["files"],"additionalProperties":false}""",
+            sampleArgsJson = """{"base_path":"/projects/starter","files":[{"path":"README.md","content":"# Starter\n"},{"path":"src/main.txt","content":"Hello VFS"}]}"""
+        ),
+        McpToolDescriptor(
+            name = "vfs_move_or_copy",
+            title = "Move or Copy VFS Paths",
+            description = "Safely moves, renames, or copies files and directories within or across writable VFS mounts (/projects, /scratch, /exports).",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"source":{"type":"string","description":"Source virtual path"},"destination":{"type":"string","description":"Destination virtual path"},"mode":{"type":"string","enum":["move","copy"],"default":"move"},"overwrite":{"type":"boolean","default":false}},"required":["source","destination"],"additionalProperties":false}""",
+            sampleArgsJson = """{"source":"/scratch/draft.txt","destination":"/projects/draft.txt","mode":"copy","overwrite":true}"""
+        ),
+        McpToolDescriptor(
+            name = "vfs_snapshot",
+            title = "VFS Project Snapshots & Rollback",
+            description = "Creates, lists, restores, or deletes SHA-256 verified ZIP checkpoints of project folders in the read-only /snapshots mount.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"action":{"type":"string","enum":["list","create","restore","delete"],"default":"list"},"path":{"type":"string","default":"/projects","description":"Virtual path to snapshot (when action=create)"},"label":{"type":"string","description":"Optional human-readable label (when action=create)"},"snapshot_id":{"type":"string","description":"Snapshot ID (when action=restore or delete)"},"target_path":{"type":"string","description":"Optional restore destination virtual path (when action=restore)"}},"required":["action"],"additionalProperties":false}""",
+            sampleArgsJson = """{"action":"list"}"""
         )
     )
 

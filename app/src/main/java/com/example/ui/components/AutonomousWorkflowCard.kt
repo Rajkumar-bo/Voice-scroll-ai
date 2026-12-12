@@ -63,6 +63,7 @@ import com.example.data.WorkflowRunStatus
 import com.example.ui.theme.MonoFontFamily
 
 private val WORKFLOW_PRESETS = listOf(
+    "Scaffold demo web app & zip it",
     "Check device health & battery",
     "Inspect active screen",
     "Open Wi-Fi settings",

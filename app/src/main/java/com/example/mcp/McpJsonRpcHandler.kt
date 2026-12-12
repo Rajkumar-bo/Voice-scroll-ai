@@ -56,7 +56,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                     })
                     put(
                         "instructions",
-                        "On-device Android Remote Control MCP server with embedded Firebase AI (Gemini). Call read_screen before tap/type_text to obtain compact @nodeIds, or delegate multi-step device automation directly to run_autonomous_workflow, start_background_workflow, and gemini_analyze_screen. Privacy Mode redacts PII into placeholders like [EMAIL_1] and locally restores them when passed to type_text."
+                        "On-device Android Remote Control MCP server with a dedicated Sandboxed Virtual File System (/projects, /scratch, /exports, /snapshots), embedded Firebase AI (Gemini), and sandboxed workspace shell (run_shell). Use vfs_status, scaffold_project, vfs_batch_write, write_file, patch_file, vfs_move_or_copy, vfs_snapshot, read_file, list_files, search_files, and export_project_zip to structure and save projects safely on device storage."
                     )
                 }
                 logProtocolCall(clientSource, method, "Client initialized", start)
@@ -137,9 +137,11 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                         put(resourceDesc("android://screen/tree", "Active Screen Tree", "Compact token-optimized UI hierarchy", "text/plain"))
                         put(resourceDesc("android://device/info", "Device Telemetry", "Battery, model, network, and status JSON", "application/json"))
                         put(resourceDesc("android://notifications/active", "Active Notifications", "Current status bar notifications (PII redacted)", "application/json"))
+                        put(resourceDesc("android://workspace/files", "On-Device Project Workspace", "Saved app projects, files, and available sandboxed shell commands", "application/json"))
+                        put(resourceDesc("android://vfs/mounts", "Sandboxed VFS Mounts & Quotas", "Virtual mounts (/projects, /scratch, /exports, /snapshots), storage quota, snapshots, and recent VFS activity", "application/json"))
                         put(resourceDesc("android://agent/workflows", "Autonomous Gemini Workflows", "Live status and step traces of on-device Firebase AI automation runs", "application/json"))
                     }
-                    logProtocolCall(clientSource, method, "Returned 4 resources", start)
+                    logProtocolCall(clientSource, method, "Returned 6 resources", start)
                     successResponse(id, JSONObject().put("resources", arr))
                 }
             }
@@ -172,6 +174,8 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                             "android://screen/tree" -> "read_screen"
                             "android://device/info" -> "get_device_info"
                             "android://notifications/active" -> "get_notifications"
+                            "android://workspace/files" -> "get_workspace_info"
+                            "android://vfs/mounts" -> "vfs_status"
                             else -> null
                         }
                         if (tool == null) {

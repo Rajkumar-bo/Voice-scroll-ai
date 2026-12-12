@@ -247,6 +247,11 @@ private fun RemoteMcpAppShell(
     val selectedNodeInspectionJson by vm.selectedNodeInspectionJson.collectAsStateWithLifecycle()
     val accessibilityTestStatus by vm.accessibilityTestStatus.collectAsStateWithLifecycle()
     val workflowRuns by vm.workflowRuns.collectAsStateWithLifecycle()
+    val vfsState by vm.vfsState.collectAsStateWithLifecycle()
+    val vfsCurrentPath by vm.vfsCurrentPath.collectAsStateWithLifecycle()
+    val vfsEntries by vm.vfsEntries.collectAsStateWithLifecycle()
+    val vfsPreviewFile by vm.vfsPreviewFile.collectAsStateWithLifecycle()
+    val vfsFeedback by vm.vfsFeedback.collectAsStateWithLifecycle()
 
     val mergedAuditLogs = remember(localAuditLogs, cloudAuditLogsState) {
         val cloudEntries = (cloudAuditLogsState as? CloudUiState.Success)?.data.orEmpty().map { doc ->
@@ -452,7 +457,23 @@ private fun RemoteMcpAppShell(
                             workflowRuns = workflowRuns,
                             onLaunchAutonomousWorkflow = { goal, dryRun -> vm.launchAutonomousWorkflow(goal, dryRun) },
                             onCancelAutonomousWorkflow = vm::cancelAutonomousWorkflow,
-                            onClearFinishedWorkflows = vm::clearFinishedWorkflowRuns
+                            onClearFinishedWorkflows = vm::clearFinishedWorkflowRuns,
+                            vfsState = vfsState,
+                            vfsCurrentPath = vfsCurrentPath,
+                            vfsEntries = vfsEntries,
+                            vfsPreviewFile = vfsPreviewFile,
+                            vfsFeedback = vfsFeedback,
+                            onRefreshVfs = vm::refreshVfs,
+                            onSelectVfsPath = vm::navigateVfs,
+                            onNavigateVfsUp = vm::navigateVfsUp,
+                            onOpenVfsPreview = vm::previewVfsFile,
+                            onCloseVfsPreview = vm::closeVfsPreview,
+                            onCreateVfsSnapshot = vm::createVfsSnapshot,
+                            onRestoreVfsSnapshot = vm::restoreVfsSnapshot,
+                            onDeleteVfsSnapshot = vm::deleteVfsSnapshot,
+                            onExportVfsZip = vm::exportVfsPathZip,
+                            onClearVfsScratch = vm::clearVfsScratch,
+                            onDismissVfsFeedback = vm::dismissVfsFeedback
                         )
 
                         AppDestination.AGENT -> AiAgentScreen(
