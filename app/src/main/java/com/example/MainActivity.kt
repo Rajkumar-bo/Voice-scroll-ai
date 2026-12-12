@@ -23,10 +23,12 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -71,11 +73,14 @@ import com.example.data.CloudSyncRepository
 import com.example.data.CloudUiState
 import com.example.ui.AppDestination
 import com.example.ui.MainViewModel
+import com.example.ui.components.TunnelStatusHeaderBar
 import com.example.ui.screens.AiAgentScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ConnectAndToolsScreen
 import com.example.ui.screens.ControlDashboardScreen
+import com.example.ui.screens.McpPlaygroundScreen
 import com.example.ui.screens.PrivacyAndLogsScreen
+import com.example.ui.screens.SecurityAndTokensScreen
 import com.example.ui.theme.RemoteMcpTheme
 import com.example.update.UpdateCheckState
 import com.google.firebase.Firebase
@@ -163,6 +168,7 @@ private data class NavItemSpec(
 private val NAV_ITEMS = listOf(
     NavItemSpec(AppDestination.CONTROL, R.string.nav_control, Icons.Rounded.Router, Icons.Outlined.Router),
     NavItemSpec(AppDestination.AGENT, R.string.nav_agent, Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome),
+    NavItemSpec(AppDestination.PLAYGROUND, R.string.nav_playground, Icons.Rounded.Terminal, Icons.Outlined.Terminal),
     NavItemSpec(AppDestination.CONNECT, R.string.nav_connect, Icons.Rounded.Hub, Icons.Outlined.Hub),
     NavItemSpec(AppDestination.PRIVACY, R.string.nav_privacy, Icons.Rounded.Shield, Icons.Outlined.Shield)
 )
@@ -220,6 +226,13 @@ private fun RemoteMcpAppShell(
     val updateState by vm.updateState.collectAsStateWithLifecycle()
     val selectedConnectSubTab by vm.selectedConnectSubTab.collectAsStateWithLifecycle()
     val hasAppUpdate = updateState is UpdateCheckState.UpdateAvailable
+    val selectedPlaygroundTool by vm.selectedPlaygroundToolName.collectAsStateWithLifecycle()
+    val playgroundLogs by vm.playgroundLogs.collectAsStateWithLifecycle()
+    val isPlaygroundRunning by vm.isPlaygroundRunning.collectAsStateWithLifecycle()
+    val tunnelProbeState by vm.tunnelProbeState.collectAsStateWithLifecycle()
+    val registeredOAuthClients by vm.registeredOAuthClients.collectAsStateWithLifecycle()
+    val oneTimeClientSecret by vm.oneTimeClientSecret.collectAsStateWithLifecycle()
+    val securityFeedback by vm.securityFeedback.collectAsStateWithLifecycle()
 
     val mergedAuditLogs = remember(localAuditLogs, cloudAuditLogsState) {
         val cloudEntries = (cloudAuditLogsState as? CloudUiState.Success)?.data.orEmpty().map { doc ->
@@ -258,7 +271,11 @@ private fun RemoteMcpAppShell(
 
     if (selectedDest != AppDestination.CONTROL) {
         BackHandler {
-            vm.selectDestination(AppDestination.CONTROL)
+            if (selectedDest == AppDestination.SECURITY) {
+                vm.closeSecurityScreen()
+            } else {
+                vm.selectDestination(AppDestination.CONTROL)
+            }
         }
     }
 
@@ -273,6 +290,27 @@ private fun RemoteMcpAppShell(
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                TunnelStatusHeaderBar(
+                    config = config,
+                    stats = stats,
+                    probeState = tunnelProbeState,
+                    activeSessionCount = authorizedClients.size + pendingApprovals.size,
+                    isSecurityScreenOpen = selectedDest == AppDestination.SECURITY,
+                    onPingNow = vm::pingConfiguredTunnel,
+                    onRunBurstTest = vm::runTunnelBurstTest,
+                    onToggleAutoMonitor = vm::toggleTunnelAutoMonitor,
+                    onStartServer = vm::toggleServer,
+                    onOpenTunnelConfig = vm::openTunnelConfigSection,
+                    onOpenSecurityVault = {
+                        if (selectedDest == AppDestination.SECURITY) {
+                            vm.closeSecurityScreen()
+                        } else {
+                            vm.openSecurityScreen()
+                        }
+                    }
+                )
+            },
             bottomBar = {
                 if (!useRail) {
                     NavigationBar {
@@ -386,6 +424,19 @@ private fun RemoteMcpAppShell(
                             onOpenApiKeys = { vm.selectDestination(AppDestination.CONNECT) }
                         )
 
+                        AppDestination.PLAYGROUND -> McpPlaygroundScreen(
+                            config = config,
+                            selectedToolName = selectedPlaygroundTool,
+                            logs = playgroundLogs,
+                            isRunning = isPlaygroundRunning,
+                            onSelectTool = vm::selectPlaygroundTool,
+                            onRunTool = vm::runPlaygroundTool,
+                            onRunDiagnosticSuite = vm::runSafeDiagnosticSuite,
+                            onClearLogs = vm::clearPlaygroundLogs,
+                            onClearLogsByIds = vm::clearPlaygroundLogsByIds,
+                            onTrimOlderLogs = vm::trimPlaygroundLogsKeepLatest
+                        )
+
                         AppDestination.CONNECT -> ConnectAndToolsScreen(
                             config = config,
                             stats = stats,
@@ -414,6 +465,8 @@ private fun RemoteMcpAppShell(
                             onUpdateApiKeys = vm::updateExternalApiKeys,
                             onToggleTool = vm::toggleToolEnabled,
                             onRunToolNow = vm::runToolNow,
+                            onOpenInPlayground = vm::openToolInPlayground,
+                            onOpenSecurityVault = vm::openSecurityScreen,
                             onDismissToolOutput = vm::dismissToolTestOutput
                         )
 
@@ -422,6 +475,8 @@ private fun RemoteMcpAppShell(
                             stats = stats,
                             sandbox = privacySandbox,
                             auditLogs = mergedAuditLogs,
+                            activeSessionCount = authorizedClients.size,
+                            onOpenSecurityVault = vm::openSecurityScreen,
                             onTogglePrivacy = vm::togglePrivacyEnabled,
                             onToggleRestoreOnType = vm::togglePrivacyRestoreOnType,
                             onToggleCategory = vm::togglePiiCategory,
@@ -430,6 +485,34 @@ private fun RemoteMcpAppShell(
                             onSandboxInputChange = vm::updatePrivacySandboxInput,
                             onClearVault = vm::clearPrivacyVault,
                             onClearLogs = vm::clearAuditLogs
+                        )
+
+                        AppDestination.SECURITY -> SecurityAndTokensScreen(
+                            config = config,
+                            stats = stats,
+                            registeredClients = registeredOAuthClients,
+                            activeSessions = authorizedClients,
+                            pendingApprovals = pendingApprovals,
+                            oneTimeSecret = oneTimeClientSecret,
+                            feedbackMessage = securityFeedback,
+                            onBack = vm::closeSecurityScreen,
+                            onUpdateAuthMode = vm::updateAuthMode,
+                            onRegenerateBearerToken = vm::regenerateBearerToken,
+                            onCreateClient = vm::createOAuthClient,
+                            onRotateClientSecret = { clientId -> vm.rotateOAuthClientSecret(clientId, revokeExistingSessions = true) },
+                            onUpdateClientScopes = vm::updateOAuthClientScopes,
+                            onToggleClientEnabled = vm::toggleOAuthClientEnabled,
+                            onDeleteClient = vm::deleteOAuthClient,
+                            onIssueLocalSession = vm::issueLocalSessionForClient,
+                            onApproveOAuth = vm::approveOAuthRequest,
+                            onDenyOAuth = vm::denyOAuthRequest,
+                            onTriggerDemoApproval = vm::triggerOAuthApprovalPreview,
+                            onRevokeSession = vm::revokeSession,
+                            onRevokeAllSessions = vm::revokeAllSessions,
+                            onToggleDefaultScope = vm::toggleDefaultOAuthScope,
+                            onUpdatePolicy = vm::updateOAuthSecurityPolicy,
+                            onDismissOneTimeSecret = vm::dismissOneTimeClientSecret,
+                            onDismissFeedback = vm::dismissSecurityFeedback
                         )
                     }
                 }

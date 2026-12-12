@@ -2,6 +2,7 @@ package com.example.mcp
 
 import com.example.data.AppStateRegistry
 import com.example.data.AuditLogEntry
+import com.example.data.OAuthScope
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,7 +18,11 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
         const val SERVER_VERSION = "1.0.0"
     }
 
-    suspend fun handleMessage(rawJson: String, clientSource: String): String? {
+    suspend fun handleMessage(
+        rawJson: String,
+        clientSource: String,
+        grantedScopes: Set<OAuthScope>? = null
+    ): String? {
         val start = System.currentTimeMillis()
         val request = try {
             JSONObject(rawJson)
@@ -68,6 +73,11 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                 McpToolRegistry.allTools
                     .filter { it.name !in config.disabledTools }
                     .filter { !(config.readOnlyMode && it.isWriteAction) }
+                    .filter { tool ->
+                        if (grantedScopes == null) true
+                        else if (tool.isWriteAction) OAuthScope.TOOLS_WRITE in grantedScopes
+                        else OAuthScope.TOOLS_READ in grantedScopes
+                    }
                     .forEach { tool ->
                         toolsArr.put(
                             JSONObject().apply {
@@ -84,102 +94,129 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
             "tools/call" -> {
                 val toolName = params.optString("name", "")
                 val toolArgs = params.optJSONObject("arguments") ?: JSONObject()
-                val execResult = toolExecutor.execute(toolName, toolArgs, clientSource)
+                val descriptor = McpToolRegistry.findByName(toolName)
+                val requiredScope = if (descriptor?.isWriteAction == true) OAuthScope.TOOLS_WRITE else OAuthScope.TOOLS_READ
+                if (grantedScopes != null && requiredScope !in grantedScopes) {
+                    logDeniedScopeCall(clientSource, method, toolName, requiredScope, start)
+                    errorResponse(id, -32003, "Insufficient OAuth scope for '$toolName': requires ${requiredScope.id}")
+                } else {
+                    val execResult = toolExecutor.execute(toolName, toolArgs, clientSource)
 
-                val contentArr = JSONArray().apply {
-                    put(
-                        JSONObject().apply {
-                            put("type", "text")
-                            put("text", execResult.text)
-                        }
-                    )
-                    if (!execResult.imageBase64.isNullOrBlank()) {
+                    val contentArr = JSONArray().apply {
                         put(
                             JSONObject().apply {
-                                put("type", "image")
-                                put("data", execResult.imageBase64)
-                                put("mimeType", execResult.imageMimeType ?: "image/jpeg")
+                                put("type", "text")
+                                put("text", execResult.text)
                             }
                         )
+                        if (!execResult.imageBase64.isNullOrBlank()) {
+                            put(
+                                JSONObject().apply {
+                                    put("type", "image")
+                                    put("data", execResult.imageBase64)
+                                    put("mimeType", execResult.imageMimeType ?: "image/jpeg")
+                                }
+                            )
+                        }
                     }
+                    val resultObj = JSONObject().apply {
+                        put("content", contentArr)
+                        put("isError", !execResult.success)
+                    }
+                    successResponse(id, resultObj)
                 }
-                val resultObj = JSONObject().apply {
-                    put("content", contentArr)
-                    put("isError", !execResult.success)
-                }
-                successResponse(id, resultObj)
             }
 
             "resources/list" -> {
-                val arr = JSONArray().apply {
-                    put(resourceDesc("android://screen/tree", "Active Screen Tree", "Compact token-optimized UI hierarchy", "text/plain"))
-                    put(resourceDesc("android://device/info", "Device Telemetry", "Battery, model, network, and status JSON", "application/json"))
-                    put(resourceDesc("android://notifications/active", "Active Notifications", "Current status bar notifications (PII redacted)", "application/json"))
+                if (grantedScopes != null && OAuthScope.RESOURCES !in grantedScopes) {
+                    logDeniedScopeCall(clientSource, method, null, OAuthScope.RESOURCES, start)
+                    errorResponse(id, -32003, "Insufficient OAuth scope: requires ${OAuthScope.RESOURCES.id}")
+                } else {
+                    val arr = JSONArray().apply {
+                        put(resourceDesc("android://screen/tree", "Active Screen Tree", "Compact token-optimized UI hierarchy", "text/plain"))
+                        put(resourceDesc("android://device/info", "Device Telemetry", "Battery, model, network, and status JSON", "application/json"))
+                        put(resourceDesc("android://notifications/active", "Active Notifications", "Current status bar notifications (PII redacted)", "application/json"))
+                    }
+                    logProtocolCall(clientSource, method, "Returned 3 resources", start)
+                    successResponse(id, JSONObject().put("resources", arr))
                 }
-                logProtocolCall(clientSource, method, "Returned 3 resources", start)
-                successResponse(id, JSONObject().put("resources", arr))
             }
 
             "resources/read" -> {
-                val uri = params.optString("uri", "")
-                val tool = when (uri) {
-                    "android://screen/tree" -> "read_screen"
-                    "android://device/info" -> "get_device_info"
-                    "android://notifications/active" -> "get_notifications"
-                    else -> null
-                }
-                if (tool == null) {
-                    errorResponse(id, -32602, "Unknown resource URI: $uri")
+                if (grantedScopes != null && OAuthScope.RESOURCES !in grantedScopes) {
+                    logDeniedScopeCall(clientSource, method, null, OAuthScope.RESOURCES, start)
+                    errorResponse(id, -32003, "Insufficient OAuth scope: requires ${OAuthScope.RESOURCES.id}")
                 } else {
-                    val exec = toolExecutor.execute(tool, JSONObject(), clientSource)
-                    val contents = JSONArray().put(
-                        JSONObject().apply {
-                            put("uri", uri)
-                            put("mimeType", if (uri.endsWith("tree")) "text/plain" else "application/json")
-                            put("text", exec.text)
-                        }
-                    )
-                    successResponse(id, JSONObject().put("contents", contents))
+                    val uri = params.optString("uri", "")
+                    val tool = when (uri) {
+                        "android://screen/tree" -> "read_screen"
+                        "android://device/info" -> "get_device_info"
+                        "android://notifications/active" -> "get_notifications"
+                        else -> null
+                    }
+                    if (tool == null) {
+                        errorResponse(id, -32602, "Unknown resource URI: $uri")
+                    } else {
+                        val exec = toolExecutor.execute(tool, JSONObject(), clientSource)
+                        val contents = JSONArray().put(
+                            JSONObject().apply {
+                                put("uri", uri)
+                                put("mimeType", if (uri.endsWith("tree")) "text/plain" else "application/json")
+                                put("text", exec.text)
+                            }
+                        )
+                        successResponse(id, JSONObject().put("contents", contents))
+                    }
                 }
             }
 
             "prompts/list" -> {
-                val prompts = JSONArray().apply {
-                    put(
-                        JSONObject().apply {
-                            put("name", "inspect_and_act")
-                            put("description", "Inspect the current Android screen and perform a requested user goal step-by-step.")
-                            put("arguments", JSONArray().put(
-                                JSONObject().put("name", "goal").put("description", "Task to accomplish on Android").put("required", true)
-                            ))
-                        }
-                    )
-                    put(
-                        JSONObject().apply {
-                            put("name", "summarize_notifications")
-                            put("description", "Read and summarize unread Android notifications while preserving privacy.")
-                            put("arguments", JSONArray())
-                        }
-                    )
+                if (grantedScopes != null && OAuthScope.PROMPTS !in grantedScopes) {
+                    logDeniedScopeCall(clientSource, method, null, OAuthScope.PROMPTS, start)
+                    errorResponse(id, -32003, "Insufficient OAuth scope: requires ${OAuthScope.PROMPTS.id}")
+                } else {
+                    val prompts = JSONArray().apply {
+                        put(
+                            JSONObject().apply {
+                                put("name", "inspect_and_act")
+                                put("description", "Inspect the current Android screen and perform a requested user goal step-by-step.")
+                                put("arguments", JSONArray().put(
+                                    JSONObject().put("name", "goal").put("description", "Task to accomplish on Android").put("required", true)
+                                ))
+                            }
+                        )
+                        put(
+                            JSONObject().apply {
+                                put("name", "summarize_notifications")
+                                put("description", "Read and summarize unread Android notifications while preserving privacy.")
+                                put("arguments", JSONArray())
+                            }
+                        )
+                    }
+                    successResponse(id, JSONObject().put("prompts", prompts))
                 }
-                successResponse(id, JSONObject().put("prompts", prompts))
             }
 
             "prompts/get" -> {
-                val name = params.optString("name", "")
-                val pArgs = params.optJSONObject("arguments") ?: JSONObject()
-                val text = when (name) {
-                    "inspect_and_act" -> "First call read_screen to inspect the active Android UI, then accomplish this goal safely: ${pArgs.optString("goal", "describe the screen")}."
-                    "summarize_notifications" -> "Call get_notifications and summarize urgent messages cleanly without exposing redacted placeholders."
-                    else -> return errorResponse(id, -32602, "Unknown prompt: $name").toString()
-                }
-                val messages = JSONArray().put(
-                    JSONObject().apply {
-                        put("role", "user")
-                        put("content", JSONObject().put("type", "text").put("text", text))
+                if (grantedScopes != null && OAuthScope.PROMPTS !in grantedScopes) {
+                    logDeniedScopeCall(clientSource, method, null, OAuthScope.PROMPTS, start)
+                    errorResponse(id, -32003, "Insufficient OAuth scope: requires ${OAuthScope.PROMPTS.id}")
+                } else {
+                    val name = params.optString("name", "")
+                    val pArgs = params.optJSONObject("arguments") ?: JSONObject()
+                    val text = when (name) {
+                        "inspect_and_act" -> "First call read_screen to inspect the active Android UI, then accomplish this goal safely: ${pArgs.optString("goal", "describe the screen")}."
+                        "summarize_notifications" -> "Call get_notifications and summarize urgent messages cleanly without exposing redacted placeholders."
+                        else -> return errorResponse(id, -32602, "Unknown prompt: $name").toString()
                     }
-                )
-                successResponse(id, JSONObject().put("messages", messages))
+                    val messages = JSONArray().put(
+                        JSONObject().apply {
+                            put("role", "user")
+                            put("content", JSONObject().put("type", "text").put("text", text))
+                        }
+                    )
+                    successResponse(id, JSONObject().put("messages", messages))
+                }
             }
 
             else -> errorResponse(id, -32601, "Method not found: $method")
@@ -221,6 +258,26 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                 responseSummary = summary,
                 durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
                 success = true
+            )
+        )
+    }
+
+    private fun logDeniedScopeCall(
+        source: String,
+        method: String,
+        toolName: String?,
+        requiredScope: OAuthScope,
+        startMs: Long
+    ) {
+        AppStateRegistry.recordAuditLog(
+            AuditLogEntry(
+                source = source,
+                method = method,
+                toolName = toolName,
+                requestSummary = toolName ?: method,
+                responseSummary = "Denied: missing OAuth 2.1 scope ${requiredScope.id}",
+                durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
+                success = false
             )
         )
     }

@@ -1,8 +1,10 @@
 package com.example.mcp
 
+import android.util.Base64
 import android.util.Log
 import com.example.data.AppStateRegistry
 import com.example.data.AuthMode
+import com.example.data.OAuthScope
 import com.example.data.TunnelMode
 import com.example.security.OAuthManager
 import kotlinx.coroutines.CoroutineScope
@@ -173,25 +175,47 @@ class McpHttpServer(
                 }
 
                 path == "/.well-known/oauth-protected-resource" && method == "GET" -> {
+                    val policy = AppStateRegistry.config.value.oauthSecurity
+                    val scopesArr = JSONArray().apply {
+                        policy.defaultScopes.forEach { put(it.id) }
+                    }
                     val payload = JSONObject().apply {
                         put("resource", "$baseUrl/mcp")
                         put("authorization_servers", JSONArray().put(baseUrl))
                         put("bearer_methods_supported", JSONArray().put("header"))
-                        put("scopes_supported", JSONArray().put("mcp:tools").put("mcp:resources"))
+                        put("scopes_supported", scopesArr)
                     }
                     writeResponse(output, 200, "OK", "application/json", payload.toString())
                 }
 
                 path == "/.well-known/oauth-authorization-server" && method == "GET" -> {
+                    val policy = AppStateRegistry.config.value.oauthSecurity
+                    val grantTypes = JSONArray().apply {
+                        put("authorization_code")
+                        put("refresh_token")
+                        if (policy.allowClientCredentialsGrant) put("client_credentials")
+                    }
+                    val authMethods = JSONArray().apply {
+                        put("none")
+                        put("client_secret_basic")
+                        put("client_secret_post")
+                    }
+                    val scopesArr = JSONArray().apply {
+                        policy.defaultScopes.forEach { put(it.id) }
+                    }
                     val payload = JSONObject().apply {
                         put("issuer", baseUrl)
                         put("authorization_endpoint", "$baseUrl/oauth/authorize")
                         put("token_endpoint", "$baseUrl/oauth/token")
-                        put("registration_endpoint", "$baseUrl/oauth/register")
+                        put("revocation_endpoint", "$baseUrl/oauth/revoke")
+                        if (policy.allowDynamicRegistration) {
+                            put("registration_endpoint", "$baseUrl/oauth/register")
+                        }
                         put("response_types_supported", JSONArray().put("code"))
-                        put("grant_types_supported", JSONArray().put("authorization_code").put("refresh_token"))
+                        put("grant_types_supported", grantTypes)
                         put("code_challenge_methods_supported", JSONArray().put("S256"))
-                        put("token_endpoint_auth_methods_supported", JSONArray().put("none"))
+                        put("token_endpoint_auth_methods_supported", authMethods)
+                        put("scopes_supported", scopesArr)
                     }
                     writeResponse(output, 200, "OK", "application/json", payload.toString())
                 }
@@ -205,16 +229,29 @@ class McpHttpServer(
                             for (i in 0 until urisArr.length()) add(urisArr.optString(i))
                         }
                     }
-                    val (clientId, resolvedName) = OAuthManager.registerClient(name, uris)
-                    val resp = JSONObject().apply {
-                        put("client_id", clientId)
-                        put("client_name", resolvedName)
-                        put("redirect_uris", urisArr ?: JSONArray())
-                        put("token_endpoint_auth_method", "none")
-                        put("grant_types", JSONArray().put("authorization_code").put("refresh_token"))
-                        put("response_types", JSONArray().put("code"))
-                    }
-                    writeResponse(output, 201, "Created", "application/json", resp.toString())
+                    OAuthManager.registerClient(name, uris).fold(
+                        onSuccess = { created ->
+                            val resp = JSONObject().apply {
+                                put("client_id", created.credential.clientId)
+                                put("client_name", created.credential.clientName)
+                                put("redirect_uris", JSONArray(created.credential.redirectUris))
+                                put("token_endpoint_auth_method", created.credential.clientType.authMethod)
+                                put("scope", created.credential.allowedScopes.joinToString(" ") { it.id })
+                                put("grant_types", JSONArray().put("authorization_code").put("refresh_token"))
+                                put("response_types", JSONArray().put("code"))
+                            }
+                            writeResponse(output, 201, "Created", "application/json", resp.toString())
+                        },
+                        onFailure = { err ->
+                            val status = if (err is SecurityException) 403 else 400
+                            val reason = if (status == 403) "Forbidden" else "Bad Request"
+                            val resp = JSONObject().apply {
+                                put("error", if (status == 403) "access_denied" else "invalid_client_metadata")
+                                put("error_description", err.localizedMessage ?: "Client registration rejected")
+                            }
+                            writeResponse(output, status, reason, "application/json", resp.toString())
+                        }
+                    )
                 }
 
                 path == "/oauth/authorize" && method == "GET" -> {
@@ -223,46 +260,62 @@ class McpHttpServer(
                     val state = queryParams["state"]
                     val challenge = queryParams["code_challenge"]
                     val challengeMethod = queryParams["code_challenge_method"]
+                    val requestedScope = queryParams["scope"]
 
-                    val pending = OAuthManager.createAuthorizationRequest(
+                    val pendingResult = OAuthManager.createAuthorizationRequest(
                         clientId = clientId,
                         redirectUri = redirectUri,
                         state = state,
                         codeChallenge = challenge,
-                        codeChallengeMethod = challengeMethod
+                        codeChallengeMethod = challengeMethod,
+                        requestedScopeRaw = requestedScope
                     )
-                    val safeState = state.orEmpty()
-                    val html = """
-                        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-                        <title>Approve Remote MCP Connection</title>
-                        <style>body{font-family:system-ui,sans-serif;background:#0b1220;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
-                        .box{background:#121b2e;border:1px solid #24324d;border-radius:20px;padding:32px;max-width:400px;text-align:center}
-                        .code{font-size:64px;font-weight:800;letter-spacing:10px;color:#22d3ee;margin:18px 0;font-family:monospace}</style></head>
-                        <body><div class="box">
-                        <h3>Verify on Your Android Phone</h3>
-                        <p>Open <strong>Remote MCP</strong> and confirm this 2-digit code matches for <strong>${escapeHtml(pending.clientName)}</strong>:</p>
-                        <div class="code">${pending.verificationCode}</div>
-                        <p id="status" style="color:#94a3b8">Waiting for on-device approval...</p>
-                        </div>
-                        <script>
-                        const reqId = "${pending.requestId}";
-                        const stateParam = ${JSONObject.quote(safeState)};
-                        setInterval(async () => {
-                          try {
-                            const r = await fetch('/oauth/status?request_id=' + encodeURIComponent(reqId));
-                            const j = await r.json();
-                            if (j.status === 'approved' && j.redirect) {
-                              let url = j.redirect;
-                              if (stateParam) url += '&state=' + encodeURIComponent(stateParam);
-                              window.location.href = url;
-                            } else if (j.status === 'denied') {
-                              document.getElementById('status').innerText = 'Connection denied on device.';
+                    pendingResult.fold(
+                        onSuccess = { pending ->
+                            val safeState = state.orEmpty()
+                            val scopeListHtml = pending.requestedScopes.joinToString(", ") { escapeHtml(it.id) }
+                            val html = """
+                                <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+                                <title>Approve Remote MCP Connection</title>
+                                <style>body{font-family:system-ui,sans-serif;background:#0b1220;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
+                                .box{background:#121b2e;border:1px solid #24324d;border-radius:20px;padding:32px;max-width:420px;text-align:center}
+                                .code{font-size:64px;font-weight:800;letter-spacing:10px;color:#22d3ee;margin:18px 0;font-family:monospace}
+                                .scopes{font-size:12px;color:#94a3b8;background:#0b1220;border:1px solid #24324d;border-radius:10px;padding:8px 12px;margin-top:10px;font-family:monospace}</style></head>
+                                <body><div class="box">
+                                <h3>Verify on Your Android Phone</h3>
+                                <p>Open <strong>Remote MCP</strong> and confirm this 2-digit code matches for <strong>${escapeHtml(pending.clientName)}</strong>:</p>
+                                <div class="code">${pending.verificationCode}</div>
+                                <div class="scopes">Scopes: $scopeListHtml</div>
+                                <p id="status" style="color:#94a3b8">Waiting for on-device approval...</p>
+                                </div>
+                                <script>
+                                const reqId = "${pending.requestId}";
+                                const stateParam = ${JSONObject.quote(safeState)};
+                                setInterval(async () => {
+                                  try {
+                                    const r = await fetch('/oauth/status?request_id=' + encodeURIComponent(reqId));
+                                    const j = await r.json();
+                                    if (j.status === 'approved' && j.redirect) {
+                                      let url = j.redirect;
+                                      if (stateParam) url += '&state=' + encodeURIComponent(stateParam);
+                                      window.location.href = url;
+                                    } else if (j.status === 'denied') {
+                                      document.getElementById('status').innerText = 'Connection denied on device.';
+                                    }
+                                  } catch (e) {}
+                                }, 1500);
+                                </script></body></html>
+                            """.trimIndent()
+                            writeResponse(output, 200, "OK", "text/html; charset=utf-8", html)
+                        },
+                        onFailure = { err ->
+                            val resp = JSONObject().apply {
+                                put("error", "invalid_request")
+                                put("error_description", err.localizedMessage ?: "Authorization request rejected")
                             }
-                          } catch (e) {}
-                        }, 1500);
-                        </script></body></html>
-                    """.trimIndent()
-                    writeResponse(output, 200, "OK", "text/html; charset=utf-8", html)
+                            writeResponse(output, 400, "Bad Request", "application/json", resp.toString())
+                        }
+                    )
                 }
 
                 path == "/oauth/status" && method == "GET" -> {
@@ -276,52 +329,74 @@ class McpHttpServer(
                 }
 
                 path == "/oauth/token" && method == "POST" -> {
-                    val params = if (headers["content-type"]?.contains("application/json", ignoreCase = true) == true) {
-                        val obj = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
-                        obj.keys().asSequence().associateWith { obj.optString(it) }
-                    } else {
-                        parseQueryString(body)
-                    }
+                    val params = parseRequestParams(headers, body)
+                    val basicCreds = parseBasicAuth(headers["authorization"])
+                    val effectiveClientId = basicCreds?.first ?: params["client_id"]
+                    val effectiveClientSecret = basicCreds?.second ?: params["client_secret"]
                     val grantType = params["grant_type"].orEmpty()
+
                     val tokenResult = when (grantType) {
                         "authorization_code" -> OAuthManager.exchangeCodeForToken(
                             code = params["code"].orEmpty(),
-                            clientId = params["client_id"],
+                            clientId = effectiveClientId,
+                            clientSecret = effectiveClientSecret,
                             codeVerifier = params["code_verifier"]
                         )
+                        "client_credentials" -> OAuthManager.exchangeClientCredentials(
+                            clientId = effectiveClientId,
+                            clientSecret = effectiveClientSecret,
+                            requestedScopeRaw = params["scope"]
+                        )
                         "refresh_token" -> OAuthManager.exchangeRefreshToken(
-                            refreshToken = params["refresh_token"].orEmpty()
+                            refreshToken = params["refresh_token"].orEmpty(),
+                            clientId = effectiveClientId,
+                            clientSecret = effectiveClientSecret
                         )
                         else -> Result.failure(IllegalArgumentException("Unsupported grant_type: $grantType"))
                     }
                     tokenResult.fold(
                         onSuccess = { auth ->
+                            val expiresInSec = ((auth.expiresAtMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(60L)
                             val resp = JSONObject().apply {
                                 put("access_token", auth.accessToken)
                                 put("token_type", "Bearer")
-                                put("expires_in", 86400)
-                                put("refresh_token", auth.refreshToken)
-                                put("scope", "mcp:tools mcp:resources")
+                                put("expires_in", expiresInSec)
+                                if (!auth.refreshToken.isNullOrBlank()) {
+                                    put("refresh_token", auth.refreshToken)
+                                }
+                                put("scope", auth.grantedScopes.joinToString(" ") { it.id })
                             }
                             writeResponse(output, 200, "OK", "application/json", resp.toString())
                         },
                         onFailure = { err ->
+                            val status = if (err is SecurityException) 401 else 400
+                            val reason = if (status == 401) "Unauthorized" else "Bad Request"
                             val resp = JSONObject().apply {
-                                put("error", "invalid_grant")
+                                put("error", if (status == 401) "invalid_client" else "invalid_grant")
                                 put("error_description", err.localizedMessage ?: "Token exchange failed")
                             }
-                            writeResponse(output, 400, "Bad Request", "application/json", resp.toString())
+                            writeResponse(output, status, reason, "application/json", resp.toString())
                         }
                     )
                 }
 
+                path == "/oauth/revoke" && method == "POST" -> {
+                    val params = parseRequestParams(headers, body)
+                    val token = params["token"].orEmpty().trim()
+                    val revoked = OAuthManager.revokeToken(token)
+                    val resp = JSONObject().apply {
+                        put("revoked", revoked)
+                    }
+                    writeResponse(output, 200, "OK", "application/json", resp.toString())
+                }
+
                 path == "/mcp" && method == "POST" -> {
-                    val authClient = authorizeRequest(headers, queryParams)
-                    if (authClient == null) {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
                         writeUnauthorized(output, baseUrl)
                         return
                     }
-                    val rpcResponse = rpcHandler.handleMessage(body, authClient)
+                    val rpcResponse = rpcHandler.handleMessage(body, auth.clientLabel, auth.grantedScopes)
                     if (rpcResponse == null) {
                         writeResponse(output, 202, "Accepted", "application/json", "")
                     } else {
@@ -338,8 +413,8 @@ class McpHttpServer(
                 }
 
                 path == "/sse" && method == "GET" -> {
-                    val authClient = authorizeRequest(headers, queryParams)
-                    if (authClient == null) {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
                         writeUnauthorized(output, baseUrl)
                         return
                     }
@@ -373,13 +448,13 @@ class McpHttpServer(
                 }
 
                 path == "/messages" && method == "POST" -> {
-                    val authClient = authorizeRequest(headers, queryParams)
-                    if (authClient == null) {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
                         writeUnauthorized(output, baseUrl)
                         return
                     }
                     val sessionId = queryParams["sessionId"].orEmpty()
-                    val rpcResponse = rpcHandler.handleMessage(body, "$authClient (SSE)")
+                    val rpcResponse = rpcHandler.handleMessage(body, "${auth.clientLabel} (SSE)", auth.grantedScopes)
                     if (rpcResponse != null) {
                         sseStreams[sessionId]?.let { stream ->
                             runCatching {
@@ -404,7 +479,12 @@ class McpHttpServer(
         }
     }
 
-    private fun authorizeRequest(headers: Map<String, String>, query: Map<String, String>): String? {
+    private data class RequestAuthContext(
+        val clientLabel: String,
+        val grantedScopes: Set<OAuthScope>?
+    )
+
+    private fun authorizeRequest(headers: Map<String, String>, query: Map<String, String>): RequestAuthContext? {
         val config = AppStateRegistry.config.value
         val authHeader = headers["authorization"].orEmpty()
         val bearer = when {
@@ -413,19 +493,44 @@ class McpHttpServer(
             else -> ""
         }
 
-        // Loopback self-test always passes with bearer token
-        if (bearer.isNotEmpty() && bearer == config.bearerToken) {
-            return "Bearer Client"
+        // Loopback self-test or configured static bearer token (constant-time check)
+        if (bearer.isNotEmpty() && OAuthManager.constantTimeEquals(bearer, config.bearerToken)) {
+            return RequestAuthContext("Bearer Client", null)
         }
 
         return when (config.authMode) {
-            AuthMode.OPEN_LAN -> headers["user-agent"]?.take(22)?.ifBlank { "LAN Client" } ?: "LAN Client"
+            AuthMode.OPEN_LAN -> {
+                val ua = headers["user-agent"]?.take(22)?.ifBlank { "LAN Client" } ?: "LAN Client"
+                RequestAuthContext(ua, null)
+            }
             AuthMode.BEARER_TOKEN -> null
             AuthMode.OAUTH_2_1 -> {
                 if (bearer.isEmpty()) null
-                else OAuthManager.validateAccessToken(bearer)?.clientName
+                else OAuthManager.validateAccessToken(bearer)?.let { session ->
+                    RequestAuthContext(session.clientName, session.grantedScopes)
+                }
             }
         }
+    }
+
+    private fun parseRequestParams(headers: Map<String, String>, body: String): Map<String, String> {
+        return if (headers["content-type"]?.contains("application/json", ignoreCase = true) == true) {
+            val obj = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
+            obj.keys().asSequence().associateWith { obj.optString(it) }
+        } else {
+            parseQueryString(body)
+        }
+    }
+
+    private fun parseBasicAuth(authHeader: String?): Pair<String, String>? {
+        if (authHeader.isNullOrBlank() || !authHeader.startsWith("Basic ", ignoreCase = true)) return null
+        val encoded = authHeader.substring(6).trim()
+        val decoded = runCatching {
+            String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
+        }.getOrNull() ?: return null
+        val idx = decoded.indexOf(':')
+        if (idx <= 0) return null
+        return decoded.substring(0, idx) to decoded.substring(idx + 1)
     }
 
     private fun resolveBaseUrl(headers: Map<String, String>): String {

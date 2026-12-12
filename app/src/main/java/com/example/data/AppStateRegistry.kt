@@ -28,6 +28,9 @@ object AppStateRegistry {
     private val _authorizedClients = MutableStateFlow<List<OAuthAuthorizedClient>>(emptyList())
     val authorizedClients: StateFlow<List<OAuthAuthorizedClient>> = _authorizedClients.asStateFlow()
 
+    private val _registeredOAuthClients = MutableStateFlow<List<OAuthClientCredential>>(emptyList())
+    val registeredOAuthClients: StateFlow<List<OAuthClientCredential>> = _registeredOAuthClients.asStateFlow()
+
     private val _accessibilityConnected = MutableStateFlow(false)
     val accessibilityConnected: StateFlow<Boolean> = _accessibilityConnected.asStateFlow()
 
@@ -69,6 +72,10 @@ object AppStateRegistry {
 
     fun setAuthorizedClients(list: List<OAuthAuthorizedClient>) {
         _authorizedClients.value = list
+    }
+
+    fun setRegisteredOAuthClients(list: List<OAuthClientCredential>) {
+        _registeredOAuthClients.value = list
     }
 
     fun setAccessibilityConnected(connected: Boolean) {

@@ -13,6 +13,8 @@ import com.example.BuildConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.UUID
 
 private val Context.remoteMcpDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -47,6 +49,15 @@ class SettingsRepository(private val context: Context) {
         val GITHUB_UPDATE_REPO = stringPreferencesKey("github_update_repo")
         val GITHUB_UPDATE_TOKEN = stringPreferencesKey("github_update_token")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+
+        val OAUTH_DEFAULT_SCOPES = stringSetPreferencesKey("oauth_default_scopes")
+        val OAUTH_REQUIRE_PKCE = booleanPreferencesKey("oauth_require_pkce_s256")
+        val OAUTH_ALLOW_DCR = booleanPreferencesKey("oauth_allow_dcr")
+        val OAUTH_ALLOW_CLIENT_CREDS = booleanPreferencesKey("oauth_allow_client_creds")
+        val OAUTH_ACCESS_TTL_MIN = intPreferencesKey("oauth_access_ttl_minutes")
+        val OAUTH_REFRESH_TTL_DAYS = intPreferencesKey("oauth_refresh_ttl_days")
+        val OAUTH_ROTATE_REFRESH = booleanPreferencesKey("oauth_rotate_refresh")
+        val OAUTH_CLIENTS_JSON = stringPreferencesKey("oauth_registered_clients_json")
     }
 
     val configFlow: Flow<ServerConfig> = context.remoteMcpDataStore.data.map { prefs ->
@@ -70,6 +81,20 @@ class SettingsRepository(private val context: Context) {
         val provider = prefs[Keys.AI_PROVIDER]?.let { id ->
             AiProvider.entries.find { it.id == id }
         } ?: AiProvider.GEMINI_BUILT_IN
+
+        val defaultScopes = prefs[Keys.OAUTH_DEFAULT_SCOPES]?.mapNotNull { id ->
+            OAuthScope.fromId(id)
+        }?.toSet()?.ifEmpty { setOf(OAuthScope.TOOLS_READ) } ?: OAuthScope.entries.toSet()
+
+        val oauthPolicy = OAuthSecurityPolicy(
+            defaultScopes = defaultScopes,
+            requirePkceS256 = prefs[Keys.OAUTH_REQUIRE_PKCE] ?: true,
+            allowDynamicRegistration = prefs[Keys.OAUTH_ALLOW_DCR] ?: true,
+            allowClientCredentialsGrant = prefs[Keys.OAUTH_ALLOW_CLIENT_CREDS] ?: true,
+            accessTokenTtlMinutes = (prefs[Keys.OAUTH_ACCESS_TTL_MIN] ?: 60).coerceIn(5, 1440),
+            refreshTokenTtlDays = (prefs[Keys.OAUTH_REFRESH_TTL_DAYS] ?: 14).coerceIn(1, 90),
+            rotateRefreshTokens = prefs[Keys.OAUTH_ROTATE_REFRESH] ?: true
+        )
 
         ServerConfig(
             port = (prefs[Keys.PORT] ?: 8080).coerceIn(1024, 65535),
@@ -95,7 +120,8 @@ class SettingsRepository(private val context: Context) {
             openAiModel = prefs[Keys.OPENAI_MODEL] ?: "gpt-4o-mini",
             githubUpdateRepo = (prefs[Keys.GITHUB_UPDATE_REPO] ?: "").ifBlank { BuildConfig.DEFAULT_GITHUB_REPO },
             githubUpdateToken = prefs[Keys.GITHUB_UPDATE_TOKEN] ?: "",
-            autoCheckUpdatesOnLaunch = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
+            autoCheckUpdatesOnLaunch = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            oauthSecurity = oauthPolicy
         )
     }
 
@@ -136,8 +162,86 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.GITHUB_UPDATE_REPO] = updated.githubUpdateRepo
             prefs[Keys.GITHUB_UPDATE_TOKEN] = updated.githubUpdateToken
             prefs[Keys.AUTO_CHECK_UPDATES] = updated.autoCheckUpdatesOnLaunch
+            prefs[Keys.OAUTH_DEFAULT_SCOPES] = updated.oauthSecurity.defaultScopes.map { it.id }.toSet()
+            prefs[Keys.OAUTH_REQUIRE_PKCE] = updated.oauthSecurity.requirePkceS256
+            prefs[Keys.OAUTH_ALLOW_DCR] = updated.oauthSecurity.allowDynamicRegistration
+            prefs[Keys.OAUTH_ALLOW_CLIENT_CREDS] = updated.oauthSecurity.allowClientCredentialsGrant
+            prefs[Keys.OAUTH_ACCESS_TTL_MIN] = updated.oauthSecurity.accessTokenTtlMinutes.coerceIn(5, 1440)
+            prefs[Keys.OAUTH_REFRESH_TTL_DAYS] = updated.oauthSecurity.refreshTokenTtlDays.coerceIn(1, 90)
+            prefs[Keys.OAUTH_ROTATE_REFRESH] = updated.oauthSecurity.rotateRefreshTokens
         }
         AppStateRegistry.updateConfig(updated)
+    }
+
+    suspend fun loadOAuthClients(): List<OAuthClientCredential> {
+        val raw = context.remoteMcpDataStore.data.first()[Keys.OAUTH_CLIENTS_JSON].orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val clientId = obj.optString("clientId").ifBlank { continue }
+                    val clientName = obj.optString("clientName").ifBlank { "OAuth Client" }
+                    val type = runCatching {
+                        OAuthClientType.valueOf(obj.optString("clientType", OAuthClientType.PUBLIC_PKCE.name))
+                    }.getOrDefault(OAuthClientType.PUBLIC_PKCE)
+                    val urisArr = obj.optJSONArray("redirectUris")
+                    val uris = buildList {
+                        if (urisArr != null) {
+                            for (j in 0 until urisArr.length()) {
+                                val u = urisArr.optString(j).trim()
+                                if (u.isNotEmpty()) add(u)
+                            }
+                        }
+                    }
+                    val scopesArr = obj.optJSONArray("allowedScopes")
+                    val scopes = linkedSetOf<OAuthScope>()
+                    if (scopesArr != null) {
+                        for (j in 0 until scopesArr.length()) {
+                            OAuthScope.fromId(scopesArr.optString(j))?.let { scopes.add(it) }
+                        }
+                    }
+                    add(
+                        OAuthClientCredential(
+                            clientId = clientId,
+                            clientName = clientName,
+                            clientType = type,
+                            clientSecretHash = obj.optString("clientSecretHash").ifBlank { null },
+                            secretPreview = obj.optString("secretPreview").ifBlank { null },
+                            redirectUris = uris,
+                            allowedScopes = scopes.ifEmpty { setOf(OAuthScope.TOOLS_READ) },
+                            enabled = obj.optBoolean("enabled", true),
+                            isDynamicRegistration = obj.optBoolean("isDynamicRegistration", false),
+                            createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveOAuthClients(clients: List<OAuthClientCredential>) {
+        val arr = JSONArray()
+        clients.forEach { c ->
+            arr.put(
+                JSONObject().apply {
+                    put("clientId", c.clientId)
+                    put("clientName", c.clientName)
+                    put("clientType", c.clientType.name)
+                    if (!c.clientSecretHash.isNullOrBlank()) put("clientSecretHash", c.clientSecretHash)
+                    if (!c.secretPreview.isNullOrBlank()) put("secretPreview", c.secretPreview)
+                    put("redirectUris", JSONArray(c.redirectUris))
+                    put("allowedScopes", JSONArray(c.allowedScopes.map { it.id }))
+                    put("enabled", c.enabled)
+                    put("isDynamicRegistration", c.isDynamicRegistration)
+                    put("createdAtMs", c.createdAtMs)
+                }
+            )
+        }
+        context.remoteMcpDataStore.edit { prefs ->
+            prefs[Keys.OAUTH_CLIENTS_JSON] = arr.toString()
+        }
     }
 
     suspend fun regenerateBearerToken(): String {

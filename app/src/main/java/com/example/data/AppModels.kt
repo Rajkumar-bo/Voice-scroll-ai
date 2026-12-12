@@ -8,6 +8,102 @@ enum class AuthMode(val label: String, val description: String) {
     OPEN_LAN("Open Local (No Auth)", "Fast local testing on trusted Wi-Fi or ADB localhost only")
 }
 
+enum class OAuthScope(
+    val id: String,
+    val label: String,
+    val description: String,
+    val isElevated: Boolean = false
+) {
+    TOOLS_READ(
+        id = "mcp:tools:read",
+        label = "Read Tools",
+        description = "Inspect screen hierarchy, device info, apps, clipboard, and notifications"
+    ),
+    TOOLS_WRITE(
+        id = "mcp:tools:write",
+        label = "Control Tools",
+        description = "Perform taps, swipes, typing, navigation, volume, and app launches",
+        isElevated = true
+    ),
+    RESOURCES(
+        id = "mcp:resources",
+        label = "MCP Resources",
+        description = "Read android://screen/tree, device/info, and active notifications"
+    ),
+    PROMPTS(
+        id = "mcp:prompts",
+        label = "MCP Prompts",
+        description = "List and fetch built-in Android automation prompt templates"
+    ),
+    OFFLINE_ACCESS(
+        id = "offline_access",
+        label = "Refresh Tokens",
+        description = "Allow rotating refresh tokens for long-lived AI connector sessions",
+        isElevated = true
+    );
+
+    companion object {
+        fun fromId(raw: String): OAuthScope? {
+            val normalized = raw.trim().lowercase()
+            return when (normalized) {
+                "mcp:tools" -> null // legacy wildcard handled by parseScopeString
+                else -> entries.firstOrNull { it.id == normalized }
+            }
+        }
+
+        fun parseScopeString(raw: String?): Set<OAuthScope> {
+            if (raw.isNullOrBlank()) return emptySet()
+            val tokens = raw.trim().split(Regex("[\\s,]+")).filter { it.isNotBlank() }
+            val result = linkedSetOf<OAuthScope>()
+            tokens.forEach { token ->
+                if (token.equals("mcp:tools", ignoreCase = true)) {
+                    result.add(TOOLS_READ)
+                    result.add(TOOLS_WRITE)
+                } else {
+                    fromId(token)?.let { result.add(it) }
+                }
+            }
+            return result
+        }
+    }
+}
+
+enum class OAuthClientType(val label: String, val authMethod: String, val summary: String) {
+    CONFIDENTIAL(
+        label = "Confidential (Secret)",
+        authMethod = "client_secret_basic",
+        summary = "Server or trusted AI client authenticated with Client ID + Client Secret"
+    ),
+    PUBLIC_PKCE(
+        label = "Public (PKCE S256)",
+        authMethod = "none",
+        summary = "Connector or browser client authenticated via OAuth 2.1 PKCE S256"
+    )
+}
+
+data class OAuthClientCredential(
+    val clientId: String,
+    val clientName: String,
+    val clientType: OAuthClientType = OAuthClientType.PUBLIC_PKCE,
+    val clientSecretHash: String? = null,
+    val secretPreview: String? = null,
+    val redirectUris: List<String> = emptyList(),
+    val allowedScopes: Set<OAuthScope> = OAuthScope.entries.toSet(),
+    val enabled: Boolean = true,
+    val isDynamicRegistration: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+data class OAuthSecurityPolicy(
+    val defaultScopes: Set<OAuthScope> = OAuthScope.entries.toSet(),
+    val requirePkceS256: Boolean = true,
+    val allowDynamicRegistration: Boolean = true,
+    val allowClientCredentialsGrant: Boolean = true,
+    val accessTokenTtlMinutes: Int = 60,
+    val refreshTokenTtlDays: Int = 14,
+    val rotateRefreshTokens: Boolean = true
+)
+
 enum class TunnelMode(val label: String, val hint: String) {
     BUILT_IN_HTTPS("Built-in HTTPS Tunnel", "Instant free public https://*.loca.lt URL on-device — no PC or account"),
     LOCAL_LAN("Local Wi-Fi / ADB", "Direct http://<LAN-IP>:<port>/mcp or adb forward"),
@@ -78,7 +174,8 @@ data class ServerConfig(
     val openAiModel: String = "gpt-4o-mini",
     val githubUpdateRepo: String = "",
     val githubUpdateToken: String = "",
-    val autoCheckUpdatesOnLaunch: Boolean = true
+    val autoCheckUpdatesOnLaunch: Boolean = true,
+    val oauthSecurity: OAuthSecurityPolicy = OAuthSecurityPolicy()
 ) {
     fun effectiveBaseUrl(localIp: String, liveTunnelUrl: String = ""): String {
         val activeBuiltIn = liveTunnelUrl.trim().trimEnd('/')
@@ -141,15 +238,23 @@ data class OAuthPendingApproval(
     val codeChallenge: String?,
     val codeChallengeMethod: String?,
     val verificationCode: String,
+    val requestedScopes: Set<OAuthScope> = OAuthScope.entries.toSet(),
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
 data class OAuthAuthorizedClient(
+    val sessionId: String = UUID.randomUUID().toString(),
     val clientId: String,
     val clientName: String,
     val accessToken: String,
-    val refreshToken: String,
-    val grantedAtMs: Long = System.currentTimeMillis()
+    val refreshToken: String?,
+    val grantType: String = "authorization_code",
+    val grantedScopes: Set<OAuthScope> = OAuthScope.entries.toSet(),
+    val tokenFingerprint: String = "arc_at_••••${accessToken.takeLast(6)}",
+    val grantedAtMs: Long = System.currentTimeMillis(),
+    val expiresAtMs: Long = System.currentTimeMillis() + 60 * 60_000L,
+    val lastUsedAtMs: Long? = null,
+    val requestCount: Int = 0
 )
 
 data class ServerRuntimeStats(

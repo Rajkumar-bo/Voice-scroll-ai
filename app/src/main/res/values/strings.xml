@@ -7,6 +7,7 @@
     <!-- Navigation -->
     <string name="nav_control">Control</string>
     <string name="nav_agent">AI Agent</string>
+    <string name="nav_playground">Playground</string>
     <string name="nav_connect">Connect</string>
     <string name="nav_privacy">Privacy</string>
 

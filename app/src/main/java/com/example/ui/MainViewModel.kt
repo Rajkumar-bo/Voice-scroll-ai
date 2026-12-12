@@ -24,15 +24,23 @@ import com.example.data.CloudAuditLogDoc
 import com.example.data.CloudSyncRepository
 import com.example.data.CloudUiState
 import com.example.data.DeviceReadiness
+import com.example.data.OAuthClientType
+import com.example.data.OAuthScope
+import com.example.data.OAuthSecurityPolicy
 import com.example.data.PiiCategory
 import com.example.data.ServerConfig
 import com.example.data.SettingsRepository
 import com.example.data.TokenOptimizationLevel
 import com.example.data.ToolCallTrace
 import com.example.data.TunnelMode
+import com.example.data.TunnelStatus
 import com.example.mcp.ClientConfigGenerator
+import com.example.mcp.ConnectionHealthState
 import com.example.mcp.LoopbackTestResult
 import com.example.mcp.McpToolExecutor
+import com.example.mcp.McpToolRegistry
+import com.example.mcp.TunnelLatencyTester
+import com.example.mcp.TunnelProbeState
 import com.example.security.OAuthManager
 import com.example.security.PiiPrivacyEngine
 import com.example.service.McpServerService
@@ -43,16 +51,21 @@ import com.example.update.UpdateCheckState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.UUID
 
 private const val TAG = "MainViewModel"
 private const val STOP_TIMEOUT_MS = 5000L
@@ -60,9 +73,34 @@ private const val STOP_TIMEOUT_MS = 5000L
 enum class AppDestination(val route: String) {
     CONTROL("control"),
     AGENT("agent"),
+    PLAYGROUND("playground"),
     CONNECT("connect"),
-    PRIVACY("privacy")
+    PRIVACY("privacy"),
+    SECURITY("security")
 }
+
+enum class PlaygroundLogLevel {
+    INFO,
+    SUCCESS,
+    ERROR,
+    BLOCKED
+}
+
+data class PlaygroundLogEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val timestampMs: Long = System.currentTimeMillis(),
+    val level: PlaygroundLogLevel,
+    val toolName: String,
+    val requestArgsJson: String,
+    val outputText: String,
+    val errorCategory: String? = null,
+    val errorTrace: String? = null,
+    val imageBase64: String? = null,
+    val durationMs: Long = 0L,
+    val piiRedactions: Int = 0,
+    val estimatedTokensSaved: Int = 0,
+    val inFlight: Boolean = false
+)
 
 data class PrivacySandboxState(
     val sampleInput: String = "Contact alex.morgan@example.com or +1 (415) 555-0192 with OTP 849201 from 192.168.1.42.",
@@ -91,6 +129,7 @@ class MainViewModel(
     val auditLogs = AppStateRegistry.auditLogs
     val pendingApprovals = AppStateRegistry.pendingApprovals
     val authorizedClients = AppStateRegistry.authorizedClients
+    val registeredOAuthClients = AppStateRegistry.registeredOAuthClients
 
     // Two-tier Flow error handling unwrapping FirebaseFirestoreException from CancellationException.
     // Strictly gated behind non-blank authenticated UID — zero Firestore listeners in Local Mode.
@@ -144,11 +183,22 @@ class MainViewModel(
     private val _selectedDestination = MutableStateFlow(AppDestination.CONTROL)
     val selectedDestination: StateFlow<AppDestination> = _selectedDestination.asStateFlow()
 
+    private var previousTabDestination: AppDestination = AppDestination.CONTROL
+
     private val _selectedConnectSubTab = MutableStateFlow(0)
     val selectedConnectSubTab: StateFlow<Int> = _selectedConnectSubTab.asStateFlow()
 
+    private val _oneTimeClientSecret = MutableStateFlow<Triple<String, String, String>?>(null)
+    val oneTimeClientSecret: StateFlow<Triple<String, String, String>?> = _oneTimeClientSecret.asStateFlow()
+
+    private val _securityFeedback = MutableStateFlow<String?>(null)
+    val securityFeedback: StateFlow<String?> = _securityFeedback.asStateFlow()
+
     private val _updateState = MutableStateFlow<UpdateCheckState>(UpdateCheckState.Idle)
     val updateState: StateFlow<UpdateCheckState> = _updateState.asStateFlow()
+
+    private val _tunnelProbeState = MutableStateFlow(TunnelProbeState())
+    val tunnelProbeState: StateFlow<TunnelProbeState> = _tunnelProbeState.asStateFlow()
 
     private val _readiness = MutableStateFlow(DeviceReadiness())
     val readiness: StateFlow<DeviceReadiness> = _readiness.asStateFlow()
@@ -161,6 +211,26 @@ class MainViewModel(
 
     private val _toolTestOutput = MutableStateFlow<Pair<String, String>?>(null)
     val toolTestOutput: StateFlow<Pair<String, String>?> = _toolTestOutput.asStateFlow()
+
+    private val _selectedPlaygroundToolName = MutableStateFlow(
+        McpToolRegistry.findByName("get_device_info")?.name ?: McpToolRegistry.allTools.first().name
+    )
+    val selectedPlaygroundToolName: StateFlow<String> = _selectedPlaygroundToolName.asStateFlow()
+
+    private val _playgroundLogs = MutableStateFlow(
+        listOf(
+            PlaygroundLogEntry(
+                level = PlaygroundLogLevel.INFO,
+                toolName = "playground",
+                requestArgsJson = "{}",
+                outputText = "Interactive MCP Playground ready. ${McpToolRegistry.allTools.size} local Android tools loaded. Pick any tool above, customize parameters or raw JSON, and tap Run Tool to inspect live output."
+            )
+        )
+    )
+    val playgroundLogs: StateFlow<List<PlaygroundLogEntry>> = _playgroundLogs.asStateFlow()
+
+    private val _isPlaygroundRunning = MutableStateFlow(false)
+    val isPlaygroundRunning: StateFlow<Boolean> = _isPlaygroundRunning.asStateFlow()
 
     private val _privacySandbox = MutableStateFlow(PrivacySandboxState())
     val privacySandbox: StateFlow<PrivacySandboxState> = _privacySandbox.asStateFlow()
@@ -188,6 +258,7 @@ class MainViewModel(
     init {
         viewModelScope.launch {
             val loaded = settingsRepo.ensureInitialized()
+            OAuthManager.loadPersistedClients(settingsRepo.loadOAuthClients())
             AppStateRegistry.updateRuntimeStats { it.copy(localIp = McpServerService.discoverLocalIpv4()) }
             runPrivacySandbox(_privacySandbox.value.sampleInput, loaded)
             if (isSignedIn) {
@@ -251,6 +322,80 @@ class MainViewModel(
             }
         }
 
+        // React to server/tunnel URL transitions for real-time header status & automatic initial ping
+        viewModelScope.launch {
+            var lastProbedEndpoint = ""
+            combine(AppStateRegistry.config, AppStateRegistry.runtimeStats) { cfg, st ->
+                Triple(
+                    cfg.effectiveBaseUrl(st.localIp, st.liveTunnelUrl),
+                    st.isRunning,
+                    st.tunnelStatus
+                )
+            }.distinctUntilChanged().collect { (baseUrl, isRunning, tunnelStatus) ->
+                val isPublic = config.value.hasPublicHttpsUrl(runtimeStats.value.liveTunnelUrl)
+                when {
+                    tunnelStatus == TunnelStatus.CONNECTING -> {
+                        _tunnelProbeState.update {
+                            it.copy(
+                                targetBaseUrl = baseUrl,
+                                isPublicTunnel = isPublic,
+                                health = ConnectionHealthState.CONNECTING,
+                                lastMessage = "Establishing public HTTPS tunnel..."
+                            )
+                        }
+                    }
+                    tunnelStatus == TunnelStatus.ERROR -> {
+                        _tunnelProbeState.update {
+                            it.copy(
+                                targetBaseUrl = baseUrl,
+                                isPublicTunnel = isPublic,
+                                health = ConnectionHealthState.ERROR,
+                                lastMessage = runtimeStats.value.tunnelError ?: "Tunnel connection error"
+                            )
+                        }
+                    }
+                    !isRunning && !isPublic -> {
+                        lastProbedEndpoint = ""
+                        _tunnelProbeState.update {
+                            it.copy(
+                                targetBaseUrl = baseUrl,
+                                isPublicTunnel = false,
+                                health = ConnectionHealthState.OFFLINE,
+                                lastLatencyMs = null,
+                                lastHttpCode = null,
+                                lastMessage = "Server standby. Start MCP Server or tap Ping to test."
+                            )
+                        }
+                    }
+                    else -> {
+                        _tunnelProbeState.update {
+                            it.copy(targetBaseUrl = baseUrl, isPublicTunnel = isPublic)
+                        }
+                        if (baseUrl != lastProbedEndpoint && baseUrl.startsWith("http")) {
+                            lastProbedEndpoint = baseUrl
+                            delay(450)
+                            executeSingleTunnelProbe()
+                        }
+                    }
+                }
+            }
+        }
+
+        // Periodic 15s live latency heartbeat while auto-monitor is enabled and server/tunnel is active
+        viewModelScope.launch {
+            while (isActive) {
+                delay(15_000L)
+                val probe = _tunnelProbeState.value
+                val st = runtimeStats.value
+                val cfg = config.value
+                if (probe.autoMonitorEnabled && !probe.isProbing &&
+                    (st.isRunning || cfg.hasPublicHttpsUrl(st.liveTunnelUrl))
+                ) {
+                    executeSingleTunnelProbe()
+                }
+            }
+        }
+
         refreshReadiness()
     }
 
@@ -298,10 +443,25 @@ class MainViewModel(
     }
 
     fun selectDestination(dest: AppDestination) {
+        if (dest != AppDestination.SECURITY) {
+            previousTabDestination = dest
+        }
         _selectedDestination.value = dest
         if (dest == AppDestination.CONTROL) {
             refreshReadiness()
         }
+    }
+
+    fun openSecurityScreen() {
+        val current = _selectedDestination.value
+        if (current != AppDestination.SECURITY) {
+            previousTabDestination = current
+        }
+        _selectedDestination.value = AppDestination.SECURITY
+    }
+
+    fun closeSecurityScreen() {
+        _selectedDestination.value = previousTabDestination
     }
 
     fun selectConnectSubTab(index: Int) {
@@ -313,6 +473,73 @@ class MainViewModel(
         _selectedDestination.value = AppDestination.CONNECT
         if (_updateState.value is UpdateCheckState.Idle) {
             checkForAppUpdates()
+        }
+    }
+
+    fun openTunnelConfigSection() {
+        _selectedConnectSubTab.value = 0
+        _selectedDestination.value = AppDestination.CONNECT
+    }
+
+    fun toggleTunnelAutoMonitor() {
+        _tunnelProbeState.update { it.copy(autoMonitorEnabled = !it.autoMonitorEnabled) }
+    }
+
+    fun pingConfiguredTunnel() {
+        if (_tunnelProbeState.value.isProbing) return
+        viewModelScope.launch {
+            executeSingleTunnelProbe()
+        }
+    }
+
+    fun runTunnelBurstTest() {
+        if (_tunnelProbeState.value.isProbing) return
+        viewModelScope.launch {
+            repeat(3) { idx ->
+                executeSingleTunnelProbe()
+                if (idx < 2) delay(250L)
+            }
+        }
+    }
+
+    private suspend fun executeSingleTunnelProbe() {
+        val cfg = config.value
+        val st = runtimeStats.value
+        val targetBase = cfg.effectiveBaseUrl(st.localIp, st.liveTunnelUrl)
+        val isPublic = cfg.hasPublicHttpsUrl(st.liveTunnelUrl)
+
+        _tunnelProbeState.update {
+            it.copy(
+                targetBaseUrl = targetBase,
+                isPublicTunnel = isPublic,
+                isProbing = true,
+                health = ConnectionHealthState.CHECKING
+            )
+        }
+
+        val sample = TunnelLatencyTester.probeEndpoint(targetBase)
+        _tunnelProbeState.update { current ->
+            val updatedHistory = (current.history + sample).takeLast(12)
+            val validLatencies = updatedHistory.mapNotNull { if (it.reachable) it.latencyMs else null }
+            val nextHealth = when {
+                !sample.reachable -> ConnectionHealthState.ERROR
+                (sample.latencyMs ?: 0L) >= 350L -> ConnectionHealthState.DEGRADED
+                else -> ConnectionHealthState.ONLINE
+            }
+            current.copy(
+                targetBaseUrl = targetBase,
+                isPublicTunnel = isPublic,
+                health = nextHealth,
+                isProbing = false,
+                lastLatencyMs = sample.latencyMs,
+                avgLatencyMs = if (validLatencies.isNotEmpty()) validLatencies.sum() / validLatencies.size else null,
+                minLatencyMs = validLatencies.minOrNull(),
+                maxLatencyMs = validLatencies.maxOrNull(),
+                lastHttpCode = sample.httpCode,
+                lastCheckedAtMs = sample.timestampMs,
+                lastMessage = sample.detail,
+                history = updatedHistory
+            )
         }
     }
 
@@ -405,6 +632,210 @@ class MainViewModel(
         _toolTestOutput.value = null
     }
 
+    fun selectPlaygroundTool(toolName: String) {
+        if (McpToolRegistry.findByName(toolName) != null) {
+            _selectedPlaygroundToolName.value = toolName
+        }
+    }
+
+    fun openToolInPlayground(toolName: String) {
+        selectPlaygroundTool(toolName)
+        _selectedDestination.value = AppDestination.PLAYGROUND
+    }
+
+    fun clearPlaygroundLogs() {
+        _playgroundLogs.value = listOf(
+            PlaygroundLogEntry(
+                level = PlaygroundLogLevel.INFO,
+                toolName = "playground",
+                requestArgsJson = "{}",
+                outputText = "Console cleared. Ready for next local MCP tool execution."
+            )
+        )
+    }
+
+    fun clearPlaygroundLogsByIds(ids: Set<String>, summaryMessage: String? = null) {
+        if (ids.isEmpty()) return
+        _playgroundLogs.update { current ->
+            val remaining = current.filterNot { it.id in ids }
+            if (remaining.isEmpty()) {
+                listOf(
+                    PlaygroundLogEntry(
+                        level = PlaygroundLogLevel.INFO,
+                        toolName = "playground",
+                        requestArgsJson = "{}",
+                        outputText = summaryMessage
+                            ?: "Cleared ${ids.size} log ${if (ids.size == 1) "entry" else "entries"}. Ready for next local MCP tool execution."
+                    )
+                )
+            } else {
+                remaining
+            }
+        }
+    }
+
+    fun trimPlaygroundLogsKeepLatest(keepCount: Int = 10) {
+        val safeKeep = keepCount.coerceAtLeast(1)
+        _playgroundLogs.update { current ->
+            if (current.size <= safeKeep) current else current.take(safeKeep)
+        }
+    }
+
+    fun runPlaygroundTool(toolName: String, argsJson: String) {
+        viewModelScope.launch {
+            executePlaygroundToolInternal(toolName, argsJson)
+        }
+    }
+
+    fun runSafeDiagnosticSuite() {
+        if (_isPlaygroundRunning.value) return
+        val suite = listOf(
+            "get_device_info" to "{}",
+            "get_current_app" to "{}",
+            "list_apps" to """{"limit":15}""",
+            "read_screen" to """{"mode":"balanced"}""",
+            "get_notifications" to """{"limit":10}""",
+            "volume_control" to """{"action":"get","stream":"media"}""",
+            "clipboard_control" to """{"action":"get"}"""
+        )
+        viewModelScope.launch {
+            _isPlaygroundRunning.value = true
+            appendPlaygroundEntry(
+                PlaygroundLogEntry(
+                    level = PlaygroundLogLevel.INFO,
+                    toolName = "diagnostic_suite",
+                    requestArgsJson = """{"tools":${suite.size}}""",
+                    outputText = "Starting live on-device MCP diagnostic suite (${suite.size} read-only tools)..."
+                )
+            )
+            var passed = 0
+            for ((name, rawArgs) in suite) {
+                val ok = executePlaygroundToolInternal(name, rawArgs, manageBusyFlag = false)
+                if (ok) passed++
+            }
+            appendPlaygroundEntry(
+                PlaygroundLogEntry(
+                    level = if (passed == suite.size) PlaygroundLogLevel.SUCCESS else PlaygroundLogLevel.INFO,
+                    toolName = "diagnostic_suite",
+                    requestArgsJson = "{}",
+                    outputText = "Diagnostic suite finished: $passed / ${suite.size} tools succeeded."
+                )
+            )
+            _isPlaygroundRunning.value = false
+        }
+    }
+
+    private suspend fun executePlaygroundToolInternal(
+        toolName: String,
+        argsJson: String,
+        manageBusyFlag: Boolean = true
+    ): Boolean {
+        val trimmedArgs = argsJson.trim().ifEmpty { "{}" }
+        val parsedArgs = runCatching { JSONObject(trimmedArgs) }.getOrElse { err ->
+            appendPlaygroundEntry(
+                PlaygroundLogEntry(
+                    level = PlaygroundLogLevel.ERROR,
+                    toolName = toolName,
+                    requestArgsJson = trimmedArgs,
+                    outputText = "Invalid JSON arguments: ${err.localizedMessage ?: "Syntax error"}",
+                    errorCategory = "JSON Parse Error",
+                    errorTrace = err.stackTraceToString().take(900)
+                )
+            )
+            return false
+        }
+
+        val entryId = UUID.randomUUID().toString()
+        val pendingEntry = PlaygroundLogEntry(
+            id = entryId,
+            level = PlaygroundLogLevel.INFO,
+            toolName = toolName,
+            requestArgsJson = parsedArgs.toString(),
+            outputText = "Executing $toolName locally on device...",
+            inFlight = true
+        )
+        appendPlaygroundEntry(pendingEntry)
+        if (manageBusyFlag) _isPlaygroundRunning.value = true
+
+        return try {
+            val result = toolExecutor.execute(toolName, parsedArgs, "MCP Playground")
+            val finalLevel = when {
+                result.success -> PlaygroundLogLevel.SUCCESS
+                result.text.contains("Blocked by Read-Only", ignoreCase = true) ||
+                    result.text.contains("currently disabled", ignoreCase = true) -> PlaygroundLogLevel.BLOCKED
+                else -> PlaygroundLogLevel.ERROR
+            }
+            val detectedCategory = if (result.success) null else classifyToolError(result.text)
+            val syntheticTrace = if (!result.success) {
+                "tool=$toolName\nlevel=${finalLevel.name}\ncategory=${detectedCategory ?: "Tool Error"}\nargs=${parsedArgs}\nmessage=${result.text}"
+            } else {
+                null
+            }
+            _playgroundLogs.update { list ->
+                list.map { item ->
+                    if (item.id == entryId) {
+                        item.copy(
+                            level = finalLevel,
+                            outputText = result.text,
+                            errorCategory = detectedCategory,
+                            errorTrace = syntheticTrace,
+                            imageBase64 = result.imageBase64,
+                            durationMs = result.durationMs,
+                            piiRedactions = result.piiRedactions,
+                            estimatedTokensSaved = result.estimatedTokensSaved,
+                            inFlight = false
+                        )
+                    } else {
+                        item
+                    }
+                }
+            }
+            result.success
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _playgroundLogs.update { list ->
+                list.map { item ->
+                    if (item.id == entryId) {
+                        item.copy(
+                            level = PlaygroundLogLevel.ERROR,
+                            outputText = "Execution error: ${e.localizedMessage ?: e.javaClass.simpleName}",
+                            errorCategory = e.javaClass.simpleName,
+                            errorTrace = e.stackTraceToString().take(1200),
+                            inFlight = false
+                        )
+                    } else {
+                        item
+                    }
+                }
+            }
+            false
+        } finally {
+            if (manageBusyFlag) _isPlaygroundRunning.value = false
+        }
+    }
+
+    private fun classifyToolError(message: String): String {
+        val lower = message.lowercase()
+        return when {
+            "read-only" in lower -> "Read-Only Guardrail"
+            "currently disabled" in lower -> "Tool Disabled"
+            "accessibility" in lower -> "Accessibility Required"
+            "notification" in lower && ("listener" in lower || "permission" in lower || "enable" in lower) -> "Notification Access"
+            "requires android" in lower || "api " in lower -> "Android Version Gate"
+            "missing" in lower || "required" in lower || "invalid" in lower -> "Invalid Parameters"
+            "not found" in lower || "no matching" in lower -> "Target Not Found"
+            "timed out" in lower || "timeout" in lower -> "Timeout"
+            else -> "Execution Error"
+        }
+    }
+
+    private fun appendPlaygroundEntry(entry: PlaygroundLogEntry) {
+        _playgroundLogs.update { current ->
+            (listOf(entry) + current).take(120)
+        }
+    }
+
     fun approveOAuthRequest(requestId: String) {
         OAuthManager.approveRequest(requestId)
     }
@@ -415,6 +846,139 @@ class MainViewModel(
 
     fun revokeAuthorizedClient(clientId: String) {
         OAuthManager.revokeClient(clientId)
+    }
+
+    fun revokeSession(sessionId: String) {
+        if (OAuthManager.revokeSession(sessionId)) {
+            _securityFeedback.value = "Session revoked immediately."
+        }
+    }
+
+    fun revokeAllSessions() {
+        val count = OAuthManager.revokeAllSessions()
+        _securityFeedback.value = if (count > 0) {
+            "Revoked all $count active OAuth 2.1 ${if (count == 1) "session" else "sessions"}."
+        } else {
+            "No active sessions to revoke."
+        }
+    }
+
+    fun createOAuthClient(
+        name: String,
+        type: OAuthClientType,
+        redirectUrisRaw: String,
+        scopes: Set<OAuthScope>
+    ) {
+        val uris = redirectUrisRaw
+            .split("\n", ",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        OAuthManager.createClientCredential(
+            clientName = name,
+            clientType = type,
+            redirectUris = uris,
+            allowedScopes = scopes
+        ).fold(
+            onSuccess = { created ->
+                persistOAuthClientsAsync()
+                if (!created.oneTimePlainSecret.isNullOrBlank()) {
+                    _oneTimeClientSecret.value = Triple(
+                        created.credential.clientName,
+                        created.credential.clientId,
+                        created.oneTimePlainSecret
+                    )
+                }
+                _securityFeedback.value = "Registered OAuth client '${created.credential.clientName}'."
+            },
+            onFailure = { err ->
+                _securityFeedback.value = err.localizedMessage ?: "Failed to create OAuth client."
+            }
+        )
+    }
+
+    fun rotateOAuthClientSecret(clientId: String, revokeExistingSessions: Boolean = true) {
+        OAuthManager.rotateClientSecret(clientId, revokeExistingSessions).fold(
+            onSuccess = { rotated ->
+                persistOAuthClientsAsync()
+                if (!rotated.oneTimePlainSecret.isNullOrBlank()) {
+                    _oneTimeClientSecret.value = Triple(
+                        rotated.credential.clientName,
+                        rotated.credential.clientId,
+                        rotated.oneTimePlainSecret
+                    )
+                }
+                _securityFeedback.value = "Rotated client secret for '${rotated.credential.clientName}'."
+            },
+            onFailure = { err ->
+                _securityFeedback.value = err.localizedMessage ?: "Unable to rotate secret."
+            }
+        )
+    }
+
+    fun updateOAuthClientScopes(clientId: String, scopes: Set<OAuthScope>) {
+        if (OAuthManager.updateClientScopes(clientId, scopes) != null) {
+            persistOAuthClientsAsync()
+            _securityFeedback.value = "Updated client scopes (${scopes.size} active)."
+        }
+    }
+
+    fun toggleOAuthClientEnabled(clientId: String, enabled: Boolean) {
+        if (OAuthManager.setClientEnabled(clientId, enabled) != null) {
+            persistOAuthClientsAsync()
+            _securityFeedback.value = if (enabled) "Client enabled." else "Client disabled & active sessions revoked."
+        }
+    }
+
+    fun deleteOAuthClient(clientId: String) {
+        if (OAuthManager.deleteClientCredential(clientId)) {
+            persistOAuthClientsAsync()
+            _securityFeedback.value = "Deleted OAuth client and revoked its sessions."
+        }
+    }
+
+    fun issueLocalSessionForClient(clientId: String) {
+        OAuthManager.issueLocalScopedSession(clientId).fold(
+            onSuccess = { session ->
+                _securityFeedback.value = "Issued live scoped token (${session.tokenFingerprint}) for ${session.clientName}."
+            },
+            onFailure = { err ->
+                _securityFeedback.value = err.localizedMessage ?: "Unable to issue token."
+            }
+        )
+    }
+
+    fun updateOAuthSecurityPolicy(transform: (OAuthSecurityPolicy) -> OAuthSecurityPolicy) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { current ->
+                current.copy(oauthSecurity = transform(current.oauthSecurity))
+            }
+        }
+    }
+
+    fun toggleDefaultOAuthScope(scope: OAuthScope) {
+        updateOAuthSecurityPolicy { policy ->
+            val next = if (scope in policy.defaultScopes) {
+                (policy.defaultScopes - scope).ifEmpty { setOf(OAuthScope.TOOLS_READ) }
+            } else {
+                policy.defaultScopes + scope
+            }
+            policy.copy(defaultScopes = next)
+        }
+    }
+
+    fun dismissOneTimeClientSecret() {
+        _oneTimeClientSecret.value = null
+    }
+
+    fun dismissSecurityFeedback() {
+        _securityFeedback.value = null
+    }
+
+    private fun persistOAuthClientsAsync() {
+        val snapshot = OAuthManager.getRegisteredClients()
+        viewModelScope.launch {
+            settingsRepo.saveOAuthClients(snapshot)
+        }
     }
 
     fun triggerOAuthApprovalPreview() {

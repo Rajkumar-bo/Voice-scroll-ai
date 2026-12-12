@@ -1,0 +1,1009 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.AuthMode
+import com.example.data.OAuthAuthorizedClient
+import com.example.data.OAuthClientCredential
+import com.example.data.OAuthClientType
+import com.example.data.OAuthPendingApproval
+import com.example.data.OAuthScope
+import com.example.data.OAuthSecurityPolicy
+import com.example.data.ServerConfig
+import com.example.data.ServerRuntimeStats
+import com.example.ui.theme.MonoFontFamily
+
+@Composable
+fun SecurityAndTokensScreen(
+    config: ServerConfig,
+    stats: ServerRuntimeStats,
+    registeredClients: List<OAuthClientCredential>,
+    activeSessions: List<OAuthAuthorizedClient>,
+    pendingApprovals: List<OAuthPendingApproval>,
+    oneTimeSecret: Triple<String, String, String>?,
+    feedbackMessage: String?,
+    onBack: () -> Unit,
+    onUpdateAuthMode: (AuthMode) -> Unit,
+    onRegenerateBearerToken: () -> Unit,
+    onCreateClient: (String, OAuthClientType, String, Set<OAuthScope>) -> Unit,
+    onRotateClientSecret: (String) -> Unit,
+    onUpdateClientScopes: (String, Set<OAuthScope>) -> Unit,
+    onToggleClientEnabled: (String, Boolean) -> Unit,
+    onDeleteClient: (String) -> Unit,
+    onIssueLocalSession: (String) -> Unit,
+    onApproveOAuth: (String) -> Unit,
+    onDenyOAuth: (String) -> Unit,
+    onTriggerDemoApproval: () -> Unit,
+    onRevokeSession: (String) -> Unit,
+    onRevokeAllSessions: () -> Unit,
+    onToggleDefaultScope: (OAuthScope) -> Unit,
+    onUpdatePolicy: ((OAuthSecurityPolicy) -> OAuthSecurityPolicy) -> Unit,
+    onDismissOneTimeSecret: () -> Unit,
+    onDismissFeedback: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BackHandler(onBack = onBack)
+
+    var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
+    var showCreateClientDialog by remember { mutableStateOf(false) }
+    var editingScopesClient by remember { mutableStateOf<OAuthClientCredential?>(null) }
+    var showRevokeAllConfirm by remember { mutableStateOf(false) }
+
+    val baseUrl = config.effectiveBaseUrl(stats.localIp, stats.liveTunnelUrl)
+
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp)
+        ) {
+            // Dedicated Screen Header Bar
+            SecurityScreenTopHeader(
+                config = config,
+                clientCount = registeredClients.size,
+                sessionCount = activeSessions.size,
+                pendingCount = pendingApprovals.size,
+                onBack = onBack
+            )
+
+            // Inline Feedback Banner
+            AnimatedVisibility(visible = feedbackMessage != null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = feedbackMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = onDismissFeedback, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss message", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
+            // Segmented Sub-Sections: Clients | Scopes & Policy | Sessions
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                SegmentedButton(
+                    selected = selectedSubTab == 0,
+                    onClick = { selectedSubTab = 0 },
+                    shape = SegmentedButtonDefaults.itemShape(0, 3),
+                    modifier = Modifier.testTag("security_tab_clients")
+                ) {
+                    Text("Clients (${registeredClients.size})", maxLines = 1, fontSize = 12.sp)
+                }
+                SegmentedButton(
+                    selected = selectedSubTab == 1,
+                    onClick = { selectedSubTab = 1 },
+                    shape = SegmentedButtonDefaults.itemShape(1, 3),
+                    modifier = Modifier.testTag("security_tab_scopes")
+                ) {
+                    Text("Scopes", maxLines = 1, fontSize = 12.sp)
+                }
+                SegmentedButton(
+                    selected = selectedSubTab == 2,
+                    onClick = { selectedSubTab = 2 },
+                    shape = SegmentedButtonDefaults.itemShape(2, 3),
+                    modifier = Modifier.testTag("security_tab_sessions")
+                ) {
+                    Text("Sessions (${activeSessions.size})", maxLines = 1, fontSize = 12.sp)
+                }
+            }
+
+            when (selectedSubTab) {
+                0 -> ClientsAndCredentialsTab(
+                    config = config,
+                    baseUrl = baseUrl,
+                    registeredClients = registeredClients,
+                    activeSessions = activeSessions,
+                    oneTimeSecret = oneTimeSecret,
+                    onUpdateAuthMode = onUpdateAuthMode,
+                    onRegenerateBearerToken = onRegenerateBearerToken,
+                    onOpenCreateClient = { showCreateClientDialog = true },
+                    onToggleClientEnabled = onToggleClientEnabled,
+                    onEditClientScopes = { editingScopesClient = it },
+                    onIssueLocalSession = { clientId ->
+                        onIssueLocalSession(clientId)
+                        selectedSubTab = 2
+                    },
+                    onRotateClientSecret = onRotateClientSecret,
+                    onDeleteClient = onDeleteClient,
+                    onDismissOneTimeSecret = onDismissOneTimeSecret
+                )
+
+                1 -> ScopesAndPolicyTab(
+                    policy = config.oauthSecurity,
+                    onToggleDefaultScope = onToggleDefaultScope,
+                    onUpdatePolicy = onUpdatePolicy
+                )
+
+                else -> ActiveSessionsTab(
+                    activeSessions = activeSessions,
+                    pendingApprovals = pendingApprovals,
+                    onApproveOAuth = onApproveOAuth,
+                    onDenyOAuth = onDenyOAuth,
+                    onTriggerDemoApproval = onTriggerDemoApproval,
+                    onRevokeSession = onRevokeSession,
+                    onRequestRevokeAll = { showRevokeAllConfirm = true }
+                )
+            }
+        }
+    }
+
+    if (showCreateClientDialog) {
+        CreateOAuthClientDialog(
+            defaultScopes = config.oauthSecurity.defaultScopes,
+            onDismiss = { showCreateClientDialog = false },
+            onCreate = onCreateClient
+        )
+    }
+
+    editingScopesClient?.let { client ->
+        EditClientScopesDialog(
+            client = client,
+            onDismiss = { editingScopesClient = null },
+            onSave = { updated -> onUpdateClientScopes(client.clientId, updated) }
+        )
+    }
+
+    if (showRevokeAllConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRevokeAllConfirm = false },
+            title = { Text("Revoke All Active Sessions?") },
+            text = {
+                Text(
+                    "All ${activeSessions.size} active OAuth 2.1 access and refresh tokens will be invalidated immediately. Connected AI clients will need to re-authenticate."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showRevokeAllConfirm = false
+                        onRevokeAllSessions()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("security_confirm_revoke_all_dialog")
+                ) {
+                    Text("Revoke All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRevokeAllConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SecurityScreenTopHeader(
+    config: ServerConfig,
+    clientCount: Int,
+    sessionCount: Int,
+    pendingCount: Int,
+    onBack: () -> Unit
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(accent.copy(alpha = 0.14f), accent.copy(alpha = 0f)),
+                            center = Offset(size.width * 0.88f, size.height * 0.3f),
+                            radius = size.width * 0.5f
+                        ),
+                        center = Offset(size.width * 0.88f, size.height * 0.3f),
+                        radius = size.width * 0.5f
+                    )
+                }
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.testTag("security_back_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back"
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Security & Token Vault",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${config.authMode.label} • $clientCount clients • $sessionCount sessions" +
+                        if (pendingCount > 0) " • $pendingCount pending" else "",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 10.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = if (config.oauthSecurity.requirePkceS256) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.VerifiedUser,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        tint = if (config.oauthSecurity.requirePkceS256) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        }
+                    )
+                    Text(
+                        text = if (config.oauthSecurity.requirePkceS256) "PKCE S256" else "CUSTOM",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (config.oauthSecurity.requirePkceS256) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ClientsAndCredentialsTab(
+    config: ServerConfig,
+    baseUrl: String,
+    registeredClients: List<OAuthClientCredential>,
+    activeSessions: List<OAuthAuthorizedClient>,
+    oneTimeSecret: Triple<String, String, String>?,
+    onUpdateAuthMode: (AuthMode) -> Unit,
+    onRegenerateBearerToken: () -> Unit,
+    onOpenCreateClient: () -> Unit,
+    onToggleClientEnabled: (String, Boolean) -> Unit,
+    onEditClientScopes: (OAuthClientCredential) -> Unit,
+    onIssueLocalSession: (String) -> Unit,
+    onRotateClientSecret: (String) -> Unit,
+    onDeleteClient: (String) -> Unit,
+    onDismissOneTimeSecret: () -> Unit
+) {
+    val context = LocalContext.current
+    var revealBearer by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (oneTimeSecret != null) {
+            item(key = "one_time_secret") {
+                OneTimeSecretBanner(
+                    clientName = oneTimeSecret.first,
+                    clientId = oneTimeSecret.second,
+                    plainSecret = oneTimeSecret.third,
+                    onDismiss = onDismissOneTimeSecret
+                )
+            }
+        }
+
+        // Auth Mode & Static Bearer Token Card
+        item(key = "auth_mode_card") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Server Authentication Mode", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AuthMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = config.authMode == mode,
+                                onClick = { onUpdateAuthMode(mode) },
+                                label = { Text(mode.label, fontSize = 11.5.sp) },
+                                modifier = Modifier.testTag("security_auth_mode_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                    Text(
+                        text = config.authMode.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // Masked Static Bearer Token + Reveal/Copy/Rotate
+                    Text("Static Bearer Token (CLI & Loopback)", style = MaterialTheme.typography.labelLarge)
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (revealBearer) config.bearerToken else "arc_mcp_••••••••••••${config.bearerToken.takeLast(6)}",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { revealBearer = !revealBearer }) {
+                                Icon(
+                                    imageVector = if (revealBearer) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (revealBearer) "Mask bearer token" else "Reveal bearer token",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(onClick = { copySecurityClipboard(context, "Bearer Token", config.bearerToken) }) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy bearer token", modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(
+                                onClick = onRegenerateBearerToken,
+                                modifier = Modifier.testTag("security_rotate_bearer_token")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Rotate bearer token", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // OAuth 2.1 Discovery Endpoints Reference Card
+        item(key = "oauth_endpoints") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("OAuth 2.1 Discovery & Endpoints", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    EndpointCopyRow("Metadata", "$baseUrl/.well-known/oauth-authorization-server")
+                    EndpointCopyRow("Authorize", "$baseUrl/oauth/authorize")
+                    EndpointCopyRow("Token", "$baseUrl/oauth/token")
+                    EndpointCopyRow("Revoke (RFC 7009)", "$baseUrl/oauth/revoke")
+                }
+            }
+        }
+
+        // Registered OAuth 2.1 Client Credentials Header + Create CTA
+        item(key = "clients_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("OAuth 2.1 Client Credentials", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Manage Confidential & PKCE clients with per-client scopes",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Button(
+                    onClick = onOpenCreateClient,
+                    modifier = Modifier.testTag("security_create_client_button")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("New Client", fontSize = 12.sp)
+                }
+            }
+        }
+
+        if (registeredClients.isEmpty()) {
+            item(key = "empty_clients") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AdminPanelSettings,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Text("No OAuth 2.1 clients registered yet", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Tap 'New Client' to provision a Confidential client_id + client_secret or PKCE client, or let Claude/ChatGPT auto-register via /oauth/register.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            items(registeredClients, key = { it.clientId }) { client ->
+                val count = activeSessions.count { it.clientId == client.clientId }
+                OAuthClientCredentialCard(
+                    client = client,
+                    activeSessionCount = count,
+                    onToggleEnabled = { enabled -> onToggleClientEnabled(client.clientId, enabled) },
+                    onEditScopes = { onEditClientScopes(client) },
+                    onIssueToken = { onIssueLocalSession(client.clientId) },
+                    onRotateSecret = { onRotateClientSecret(client.clientId) },
+                    onDelete = { onDeleteClient(client.clientId) }
+                )
+            }
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ScopesAndPolicyTab(
+    policy: OAuthSecurityPolicy,
+    onToggleDefaultScope: (OAuthScope) -> Unit,
+    onUpdatePolicy: ((OAuthSecurityPolicy) -> OAuthSecurityPolicy) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Global Scope Policy Matrix
+        item(key = "scopes_matrix") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Server OAuth 2.1 Scope Ceiling", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Only enabled scopes are advertised in /.well-known metadata and permitted during MCP tool & resource calls.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OAuthScope.entries.forEach { scope ->
+                        val enabled = scope in policy.defaultScopes
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = scope.id,
+                                            fontFamily = MonoFontFamily,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = if (scope.isElevated) {
+                                                MaterialTheme.colorScheme.tertiaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.secondaryContainer
+                                            }
+                                        ) {
+                                            Text(
+                                                text = if (scope.isElevated) "ELEVATED" else "READ",
+                                                fontFamily = MonoFontFamily,
+                                                fontSize = 9.sp,
+                                                color = if (scope.isElevated) {
+                                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                                },
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = scope.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = enabled,
+                                    onCheckedChange = { onToggleDefaultScope(scope) },
+                                    modifier = Modifier.testTag("security_scope_${scope.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // OAuth 2.1 Security Hardening Switches
+        item(key = "oauth_hardening") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("OAuth 2.1 Protocol Guardrails", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+                    PolicySwitchRow(
+                        title = "Enforce PKCE (S256 Required)",
+                        subtitle = "Reject authorization requests missing SHA-256 PKCE challenges or attempting plain downgrade.",
+                        checked = policy.requirePkceS256,
+                        testTag = "security_pkce_switch",
+                        onCheckedChange = { checked -> onUpdatePolicy { it.copy(requirePkceS256 = checked) } }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    PolicySwitchRow(
+                        title = "Dynamic Client Registration",
+                        subtitle = "Allow Claude.ai & ChatGPT Connectors to register via POST /oauth/register.",
+                        checked = policy.allowDynamicRegistration,
+                        testTag = "security_dcr_switch",
+                        onCheckedChange = { checked -> onUpdatePolicy { it.copy(allowDynamicRegistration = checked) } }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    PolicySwitchRow(
+                        title = "Client Credentials Grant (M2M)",
+                        subtitle = "Allow Confidential clients to exchange client_id + client_secret for scoped access tokens.",
+                        checked = policy.allowClientCredentialsGrant,
+                        testTag = "security_client_creds_switch",
+                        onCheckedChange = { checked -> onUpdatePolicy { it.copy(allowClientCredentialsGrant = checked) } }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    PolicySwitchRow(
+                        title = "Rotate Refresh Tokens on Use",
+                        subtitle = "Invalidate previous refresh token whenever a new access token is minted.",
+                        checked = policy.rotateRefreshTokens,
+                        testTag = "security_rotate_refresh_switch",
+                        onCheckedChange = { checked -> onUpdatePolicy { it.copy(rotateRefreshTokens = checked) } }
+                    )
+                }
+            }
+        }
+
+        // Token Lifetimes (TTL)
+        item(key = "token_lifetimes") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Token Expiration Policy", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+                    Text("Access Token Lifetime", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(15 to "15 min", 60 to "1 hr", 480 to "8 hrs", 1440 to "24 hrs").forEach { (mins, label) ->
+                            FilterChip(
+                                selected = policy.accessTokenTtlMinutes == mins,
+                                onClick = { onUpdatePolicy { it.copy(accessTokenTtlMinutes = mins) } },
+                                label = { Text(label, fontSize = 11.5.sp) },
+                                modifier = Modifier.testTag("security_access_ttl_$mins")
+                            )
+                        }
+                    }
+
+                    Text("Refresh Token Lifetime", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1 to "1 day", 7 to "7 days", 14 to "14 days", 30 to "30 days").forEach { (days, label) ->
+                            FilterChip(
+                                selected = policy.refreshTokenTtlDays == days,
+                                onClick = { onUpdatePolicy { it.copy(refreshTokenTtlDays = days) } },
+                                label = { Text(label, fontSize = 11.5.sp) },
+                                modifier = Modifier.testTag("security_refresh_ttl_$days")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun ActiveSessionsTab(
+    activeSessions: List<OAuthAuthorizedClient>,
+    pendingApprovals: List<OAuthPendingApproval>,
+    onApproveOAuth: (String) -> Unit,
+    onDenyOAuth: (String) -> Unit,
+    onTriggerDemoApproval: () -> Unit,
+    onRevokeSession: (String) -> Unit,
+    onRequestRevokeAll: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Pending 2-Digit On-Device Approvals
+        if (pendingApprovals.isNotEmpty()) {
+            items(pendingApprovals, key = { "pending_${it.requestId}" }) { req ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Pending OAuth 2.1 Approval", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "${req.clientName} • Scopes: ${req.requestedScopes.joinToString(", ") { it.label }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.primary
+                            ) {
+                                Text(
+                                    text = req.verificationCode,
+                                    fontFamily = MonoFontFamily,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { onDenyOAuth(req.requestId) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Deny") }
+                            Button(
+                                onClick = { onApproveOAuth(req.requestId) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Approve") }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Session Revocation Header + Emergency Kill Switch
+        item(key = "sessions_header") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Active OAuth 2.1 Sessions (${activeSessions.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Revoking a session immediately blocks its access and refresh tokens on /mcp and /sse.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onTriggerDemoApproval,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("security_test_approval_button")
+                        ) {
+                            Text("Test 2-Digit Flow", fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = onRequestRevokeAll,
+                            enabled = activeSessions.isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("security_revoke_all_sessions")
+                        ) {
+                            Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Revoke All", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (activeSessions.isEmpty()) {
+            item(key = "empty_sessions") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Security,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f),
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Text("No active OAuth 2.1 sessions", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Authorized AI connectors (Claude, ChatGPT) and tokens minted from the Clients tab will appear here with instant revocation controls.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            items(activeSessions, key = { it.sessionId }) { session ->
+                ActiveOAuthSessionCard(
+                    session = session,
+                    onRevokeSession = { onRevokeSession(session.sessionId) }
+                )
+            }
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun EndpointCopyRow(label: String, url: String) {
+    val context = LocalContext.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = url,
+                fontFamily = MonoFontFamily,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(
+            onClick = { copySecurityClipboard(context, label, url) },
+            modifier = Modifier.size(36.dp)
+        ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy $label URL", modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun PolicySwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag)
+        )
+    }
+}

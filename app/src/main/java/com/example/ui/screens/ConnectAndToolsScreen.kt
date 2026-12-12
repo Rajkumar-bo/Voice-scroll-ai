@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.AlertDialog
@@ -116,6 +117,8 @@ fun ConnectAndToolsScreen(
     onUpdateApiKeys: (String, String, String, String) -> Unit,
     onToggleTool: (String, Boolean) -> Unit,
     onRunToolNow: (String, String) -> Unit,
+    onOpenInPlayground: (String) -> Unit,
+    onOpenSecurityVault: () -> Unit,
     onDismissToolOutput: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -225,12 +228,14 @@ fun ConnectAndToolsScreen(
                     onUpdateTunnel = onUpdateTunnel,
                     onRevokeClient = onRevokeClient,
                     onTriggerOAuthDemo = onTriggerOAuthDemo,
+                    onOpenSecurityVault = onOpenSecurityVault,
                     onUpdateApiKeys = onUpdateApiKeys
                 )
                 1 -> McpToolsTab(
                     config = config,
                     onToggleTool = onToggleTool,
-                    onRunToolNow = onRunToolNow
+                    onRunToolNow = onRunToolNow,
+                    onOpenInPlayground = onOpenInPlayground
                 )
                 else -> AppUpdatesTab(
                     config = config,
@@ -260,6 +265,7 @@ private fun ClientsAndTunnelTab(
     onUpdateTunnel: (TunnelMode, String, String) -> Unit,
     onRevokeClient: (String) -> Unit,
     onTriggerOAuthDemo: () -> Unit,
+    onOpenSecurityVault: () -> Unit,
     onUpdateApiKeys: (String, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
@@ -778,6 +784,17 @@ private fun ClientsAndTunnelTab(
                             }
                         }
                     }
+
+                    OutlinedButton(
+                        onClick = onOpenSecurityVault,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("connect_open_security_vault")
+                    ) {
+                        Icon(Icons.Rounded.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Manage OAuth 2.1 Clients, Scopes & Sessions")
+                    }
                 }
             }
         }
@@ -946,7 +963,8 @@ private fun ClientGuideCard(guide: ClientGuideSnippet) {
 private fun McpToolsTab(
     config: ServerConfig,
     onToggleTool: (String, Boolean) -> Unit,
-    onRunToolNow: (String, String) -> Unit
+    onRunToolNow: (String, String) -> Unit,
+    onOpenInPlayground: (String) -> Unit
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1082,7 +1100,8 @@ private fun McpToolsTab(
                                 enabled = enabled && !blockedByReadOnly,
                                 blockedByReadOnly = blockedByReadOnly,
                                 onToggle = { onToggleTool(tool.name, it) },
-                                onRun = { onRunToolNow(tool.name, tool.sampleArgsJson) }
+                                onRun = { onRunToolNow(tool.name, tool.sampleArgsJson) },
+                                onOpenPlayground = { onOpenInPlayground(tool.name) }
                             )
                         }
                     }
@@ -1099,7 +1118,8 @@ private fun McpToolCard(
     enabled: Boolean,
     blockedByReadOnly: Boolean,
     onToggle: (Boolean) -> Unit,
-    onRun: () -> Unit
+    onRun: () -> Unit,
+    onOpenPlayground: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1177,17 +1197,30 @@ private fun McpToolCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedButton(
-                    onClick = onRun,
-                    enabled = enabled,
-                    modifier = Modifier
-                        .height(40.dp)
-                        .testTag("run_tool_${tool.name}"),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Run")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = onOpenPlayground,
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("playground_tool_${tool.name}"),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Test")
+                    }
+                    OutlinedButton(
+                        onClick = onRun,
+                        enabled = enabled,
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("run_tool_${tool.name}"),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Run")
+                    }
                 }
             }
         }
