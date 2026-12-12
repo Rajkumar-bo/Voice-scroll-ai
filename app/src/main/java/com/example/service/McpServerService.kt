@@ -14,7 +14,11 @@ import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.AppStateRegistry
+import com.example.data.ServerConfig
 import com.example.data.SettingsRepository
+import com.example.data.TunnelMode
+import com.example.data.TunnelStatus
+import com.example.mcp.BuiltInTunnelClient
 import com.example.mcp.McpHttpServer
 import com.example.mcp.McpJsonRpcHandler
 import com.example.mcp.McpToolExecutor
@@ -27,13 +31,16 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 
 /**
- * Foreground Service keeping the on-device MCP server alive reliably in the background.
+ * Foreground Service keeping the on-device MCP server and optional built-in HTTPS reverse tunnel
+ * alive reliably in the background.
  */
 class McpServerService : Service() {
 
     companion object {
         const val ACTION_START = "com.example.action.START_MCP_SERVER"
         const val ACTION_STOP = "com.example.action.STOP_MCP_SERVER"
+        const val ACTION_START_TUNNEL = "com.example.action.START_MCP_TUNNEL"
+        const val ACTION_STOP_TUNNEL = "com.example.action.STOP_MCP_TUNNEL"
         private const val CHANNEL_ID = "remote_mcp_server_channel"
         private const val NOTIFICATION_ID = 4201
 
@@ -48,6 +55,20 @@ class McpServerService : Service() {
 
         fun stop(context: Context) {
             val intent = Intent(context, McpServerService::class.java).setAction(ACTION_STOP)
+            context.startService(intent)
+        }
+
+        fun startTunnel(context: Context) {
+            val intent = Intent(context, McpServerService::class.java).setAction(ACTION_START_TUNNEL)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun stopTunnel(context: Context) {
+            val intent = Intent(context, McpServerService::class.java).setAction(ACTION_STOP_TUNNEL)
             context.startService(intent)
         }
 
@@ -72,6 +93,7 @@ class McpServerService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var httpServer: McpHttpServer? = null
+    private val tunnelClient = BuiltInTunnelClient()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -83,56 +105,34 @@ class McpServerService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            else -> {
-                ensureChannel()
-                val ip = discoverLocalIpv4()
-                val initialConfig = AppStateRegistry.config.value
-                val notification = buildNotification(initialConfig.mcpEndpoint(ip))
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
-
+            ACTION_STOP_TUNNEL -> {
+                stopBuiltInTunnel()
+                return START_STICKY
+            }
+            ACTION_START_TUNNEL -> {
+                ensureForegroundStarted()
                 serviceScope.launch {
                     val repo = SettingsRepository(applicationContext)
                     val config = repo.ensureInitialized()
                     val currentIp = discoverLocalIpv4()
-                    val executor = McpToolExecutor(applicationContext)
-                    val handler = McpJsonRpcHandler(executor)
-                    val server = McpHttpServer(handler)
-                    httpServer?.stop()
-                    httpServer = server
-
-                    server.start(config.port, config.bindAllInterfaces).fold(
-                        onSuccess = { bound ->
-                            AppStateRegistry.updateRuntimeStats {
-                                it.copy(
-                                    isRunning = true,
-                                    boundAddress = bound,
-                                    localIp = currentIp,
-                                    startedAtMs = System.currentTimeMillis(),
-                                    lastError = null
-                                )
-                            }
-                            val nm = getSystemService(NotificationManager::class.java)
-                            nm?.notify(NOTIFICATION_ID, buildNotification(config.mcpEndpoint(currentIp)))
-                        },
-                        onFailure = { err ->
-                            AppStateRegistry.updateRuntimeStats {
-                                it.copy(
-                                    isRunning = false,
-                                    localIp = currentIp,
-                                    lastError = err.localizedMessage ?: "Failed to bind port ${config.port}"
-                                )
-                            }
-                            stopForeground(STOP_FOREGROUND_REMOVE)
-                            stopSelf()
-                        }
+                    if (httpServer == null || !AppStateRegistry.runtimeStats.value.isRunning) {
+                        startHttpServerAndOptionalTunnel(config, currentIp, forceStartTunnel = true)
+                    } else {
+                        launchBuiltInTunnel(config, currentIp)
+                    }
+                }
+                return START_STICKY
+            }
+            else -> {
+                ensureForegroundStarted()
+                serviceScope.launch {
+                    val repo = SettingsRepository(applicationContext)
+                    val config = repo.ensureInitialized()
+                    val currentIp = discoverLocalIpv4()
+                    startHttpServerAndOptionalTunnel(
+                        config = config,
+                        currentIp = currentIp,
+                        forceStartTunnel = config.tunnelMode == TunnelMode.BUILT_IN_HTTPS
                     )
                 }
             }
@@ -146,7 +146,105 @@ class McpServerService : Service() {
         serviceScope.cancel()
     }
 
+    private fun ensureForegroundStarted() {
+        ensureChannel()
+        val ip = discoverLocalIpv4()
+        val initialConfig = AppStateRegistry.config.value
+        val stats = AppStateRegistry.runtimeStats.value
+        val notification = buildNotification(initialConfig.mcpEndpoint(ip, stats.liveTunnelUrl))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun startHttpServerAndOptionalTunnel(
+        config: ServerConfig,
+        currentIp: String,
+        forceStartTunnel: Boolean
+    ) {
+        val executor = McpToolExecutor(applicationContext)
+        val handler = McpJsonRpcHandler(executor)
+        val server = McpHttpServer(handler)
+        httpServer?.stop()
+        httpServer = server
+
+        server.start(config.port, config.bindAllInterfaces).fold(
+            onSuccess = { bound ->
+                AppStateRegistry.updateRuntimeStats {
+                    it.copy(
+                        isRunning = true,
+                        boundAddress = bound,
+                        localIp = currentIp,
+                        startedAtMs = System.currentTimeMillis(),
+                        lastError = null
+                    )
+                }
+                updateNotification(config.mcpEndpoint(currentIp, AppStateRegistry.runtimeStats.value.liveTunnelUrl))
+                if (forceStartTunnel) {
+                    launchBuiltInTunnel(config, currentIp)
+                } else {
+                    stopBuiltInTunnel()
+                }
+            },
+            onFailure = { err ->
+                stopBuiltInTunnel()
+                AppStateRegistry.updateRuntimeStats {
+                    it.copy(
+                        isRunning = false,
+                        localIp = currentIp,
+                        lastError = err.localizedMessage ?: "Failed to bind port ${config.port}"
+                    )
+                }
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        )
+    }
+
+    private fun launchBuiltInTunnel(config: ServerConfig, currentIp: String) {
+        tunnelClient.start(
+            localPort = config.port,
+            preferredSubdomain = config.tunnelSubdomain,
+            onStateChanged = { status, publicUrl, activeCount, err ->
+                AppStateRegistry.updateRuntimeStats {
+                    it.copy(
+                        liveTunnelUrl = publicUrl,
+                        tunnelStatus = status,
+                        tunnelError = err,
+                        tunnelActiveConnections = activeCount
+                    )
+                }
+                val latestCfg = AppStateRegistry.config.value
+                updateNotification(latestCfg.mcpEndpoint(currentIp, publicUrl))
+            }
+        )
+    }
+
+    private fun stopBuiltInTunnel() {
+        tunnelClient.stop()
+        AppStateRegistry.updateRuntimeStats {
+            it.copy(
+                liveTunnelUrl = "",
+                tunnelStatus = TunnelStatus.IDLE,
+                tunnelError = null,
+                tunnelActiveConnections = 0
+            )
+        }
+        val latestCfg = AppStateRegistry.config.value
+        val ip = AppStateRegistry.runtimeStats.value.localIp
+        if (AppStateRegistry.runtimeStats.value.isRunning) {
+            updateNotification(latestCfg.mcpEndpoint(ip, ""))
+        }
+    }
+
     private fun shutdownServer() {
+        tunnelClient.stop()
         httpServer?.stop()
         httpServer = null
         AppStateRegistry.updateRuntimeStats {
@@ -154,9 +252,18 @@ class McpServerService : Service() {
                 isRunning = false,
                 boundAddress = "",
                 startedAtMs = null,
-                activeSseClients = 0
+                activeSseClients = 0,
+                liveTunnelUrl = "",
+                tunnelStatus = TunnelStatus.IDLE,
+                tunnelError = null,
+                tunnelActiveConnections = 0
             )
         }
+    }
+
+    private fun updateNotification(endpoint: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm?.notify(NOTIFICATION_ID, buildNotification(endpoint))
     }
 
     private fun ensureChannel() {

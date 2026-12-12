@@ -68,4 +68,20 @@ class RemoteNotificationListenerService : NotificationListenerService() {
         AppStateRegistry.setActiveNotifications(list)
         return list
     }
+
+    fun dismissNotification(key: String): Boolean {
+        return runCatching {
+            cancelNotification(key)
+            refreshActiveNotifications()
+            true
+        }.getOrDefault(false)
+    }
+
+    fun dismissAllNotifications(): Boolean {
+        return runCatching {
+            cancelAllNotifications()
+            refreshActiveNotifications()
+            true
+        }.getOrDefault(false)
+    }
 }

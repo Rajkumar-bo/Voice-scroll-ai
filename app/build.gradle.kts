@@ -13,11 +13,18 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
+    val ciVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 1
+    val ciVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.0"
+    val ciGithubRepo = ((project.findProperty("githubRepo") as? String) ?: "")
+      .trim()
+      .replace(Regex("[^A-Za-z0-9_./-]"), "")
+
     applicationId = "com.aistudio.remotemcp.vkwzqx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = ciVersionCode
+    versionName = ciVersionName
+    buildConfigField("String", "DEFAULT_GITHUB_REPO", "\"$ciGithubRepo\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

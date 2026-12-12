@@ -36,6 +36,7 @@
     <!-- Tabs & Actions -->
     <string name="tab_clients">Clients &amp; Tunnel</string>
     <string name="tab_tools">MCP Tools</string>
+    <string name="tab_updates">Updates</string>
     <string name="tab_privacy_shield">Privacy Shield</string>
     <string name="tab_audit_log">Audit Log</string>
     <string name="copy">Copy</string>

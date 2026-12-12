@@ -35,7 +35,7 @@ import java.util.concurrent.TimeUnit
 private const val TAG = "AiAgentOrchestrator"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
-private const val MAX_AGENT_STEPS = 4
+private const val MAX_AGENT_STEPS = 8
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -99,23 +99,34 @@ class AiAgentOrchestrator(
 
     private fun buildSystemPrompt(): String {
         val config = AppStateRegistry.config.value
-        val availableTools = McpToolRegistry.allTools
+        val enabledTools = McpToolRegistry.allTools
             .filter { it.name !in config.disabledTools }
             .filter { !(config.readOnlyMode && it.isWriteAction) }
-            .joinToString("\n") { "- ${it.name}: ${it.description} | schema=${it.inputSchemaJson}" }
+
+        val groupedCatalog = enabledTools
+            .groupBy { it.category }
+            .entries
+            .joinToString("\n\n") { (category, tools) ->
+                val listText = tools.joinToString("\n") {
+                    "- ${it.name}: ${it.description} | schema=${it.inputSchemaJson}"
+                }
+                "[${category.label}]\n$listText"
+            }
 
         return """
             You are the built-in Android Remote Control MCP Agent running directly on the user's phone.
-            You can inspect and control the Android device using the enabled MCP tools below.
+            You can inspect and control virtually anything on the Android device using the ${enabledTools.size} enabled MCP tools below.
             Privacy Mode is ${if (config.privacy.enabled) "ON (PII is redacted into placeholders like [EMAIL_1])" else "OFF"}.
             Read-Only Mode is ${if (config.readOnlyMode) "ON (write/gesture tools are blocked)" else "OFF"}.
             
             Enabled MCP Tools:
-            $availableTools
+            $groupedCatalog
             
             Rules:
             - Call tools only when needed to answer the user's request or perform the requested device action.
-            - For screen interaction, call read_screen first to get @nodeIds before tap/type_text.
+            - For UI automation, prefer high-level intent tools (launch_app, open_settings, web_search, open_maps, dial_number, compose_sms, compose_email, set_alarm_or_timer, media_control, set_volume, toggle_flashlight, speak_text) when they directly accomplish the task.
+            - For on-screen interaction, call read_screen or find_nodes first to get @nodeIds, use scroll_to_text or wait_for_element across transitions, and press_key_action (enter/search/submit) after type_text when needed.
+            - You have up to $MAX_AGENT_STEPS chained tool steps per turn for multi-step workflows.
             - Keep answers clear, concise, and grounded strictly in real tool outputs. Never fabricate device data.
         """.trimIndent()
     }

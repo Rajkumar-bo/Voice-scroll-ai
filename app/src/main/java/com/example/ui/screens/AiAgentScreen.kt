@@ -83,11 +83,13 @@ fun AiAgentScreen(
     config: ServerConfig,
     messages: List<ChatMessage>,
     savedMacrosState: CloudUiState<List<AutomationMacroDoc>>,
+    isSignedIn: Boolean,
     isBusy: Boolean,
     onSelectProvider: (AiProvider) -> Unit,
     onSendPrompt: (String) -> Unit,
     onSaveMacro: (String, String) -> Unit,
     onDeleteMacro: (String) -> Unit,
+    onSignInWithGoogle: () -> Unit,
     onClearChat: () -> Unit,
     onOpenApiKeys: () -> Unit,
     modifier: Modifier = Modifier
@@ -105,54 +107,80 @@ fun AiAgentScreen(
     }
 
     if (showMacroDialog) {
-        AlertDialog(
-            onDismissRequest = { showMacroDialog = false },
-            title = { Text("Save Cloud Automation Macro") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = macroTitle,
-                        onValueChange = { if (it.length <= 80) macroTitle = it },
-                        label = { Text("Macro Name") },
-                        placeholder = { Text("e.g. Morning Briefing") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("macro_title_input")
-                    )
-                    OutlinedTextField(
-                        value = macroPrompt,
-                        onValueChange = { if (it.length <= 500) macroPrompt = it },
-                        label = { Text("MCP Agent Prompt") },
-                        placeholder = { Text("Check device battery, unread notifications, and active screen") },
-                        minLines = 2,
-                        maxLines = 4,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("macro_prompt_input")
-                    )
+        if (isSignedIn) {
+            AlertDialog(
+                onDismissRequest = { showMacroDialog = false },
+                title = { Text("Save Cloud Automation Macro") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = macroTitle,
+                            onValueChange = { if (it.length <= 80) macroTitle = it },
+                            label = { Text("Macro Name") },
+                            placeholder = { Text("e.g. Morning Briefing") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("macro_title_input")
+                        )
+                        OutlinedTextField(
+                            value = macroPrompt,
+                            onValueChange = { if (it.length <= 500) macroPrompt = it },
+                            label = { Text("MCP Agent Prompt") },
+                            placeholder = { Text("Check device battery, unread notifications, and active screen") },
+                            minLines = 2,
+                            maxLines = 4,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("macro_prompt_input")
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (macroTitle.isNotBlank() && macroPrompt.isNotBlank()) {
+                                onSaveMacro(macroTitle, macroPrompt)
+                                macroTitle = ""
+                                macroPrompt = ""
+                                showMacroDialog = false
+                            }
+                        },
+                        enabled = macroTitle.isNotBlank() && macroPrompt.isNotBlank(),
+                        modifier = Modifier.testTag("save_macro_confirm_button")
+                    ) {
+                        Text("Save to Cloud")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showMacroDialog = false }) { Text("Cancel") }
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (macroTitle.isNotBlank() && macroPrompt.isNotBlank()) {
-                            onSaveMacro(macroTitle, macroPrompt)
-                            macroTitle = ""
-                            macroPrompt = ""
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { showMacroDialog = false },
+                title = { Text("Sign in for Cloud Macros") },
+                text = {
+                    Text(
+                        "You are currently in Local Mode. Sign in with Google to save and sync reusable AI automation macros across your devices."
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
                             showMacroDialog = false
-                        }
-                    },
-                    enabled = macroTitle.isNotBlank() && macroPrompt.isNotBlank(),
-                    modifier = Modifier.testTag("save_macro_confirm_button")
-                ) {
-                    Text("Save to Cloud")
+                            onSignInWithGoogle()
+                        },
+                        modifier = Modifier.testTag("macro_sign_in_confirm_button")
+                    ) {
+                        Text("Sign in with Google")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showMacroDialog = false }) { Text("Not now") }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showMacroDialog = false }) { Text("Cancel") }
-            }
-        )
+            )
+        }
     }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {

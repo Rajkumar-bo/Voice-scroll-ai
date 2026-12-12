@@ -4,19 +4,38 @@ import com.example.data.McpToolDescriptor
 import com.example.data.ToolCategory
 
 /**
- * Authoritative catalog of on-device Android Remote Control MCP tools.
- * Each tool exposes a standard JSON Schema input definition for Claude, ChatGPT, Gemini, and Cursor.
+ * Complete 46-tool Android Remote Control MCP catalog.
+ * Exposes standard JSON Schema input definitions for Claude, ChatGPT, Gemini, and Cursor.
  */
 object McpToolRegistry {
 
     val allTools: List<McpToolDescriptor> = listOf(
+        // ==================== SCREEN & GESTURES (15 tools) ====================
         McpToolDescriptor(
             name = "read_screen",
             title = "Read Compact Screen Tree",
-            description = "Captures a token-optimized UI hierarchy of the active Android screen with @nodeIds, labels, bounds centers [x,y], and interactive flags. Automatically applies Privacy Mode PII redaction.",
+            description = "Captures a token-optimized UI hierarchy of the active Android screen with @nodeIds, labels, bounds centers [x,y], and interactive flags. Applies Privacy Mode PII redaction.",
             category = ToolCategory.SCREEN,
             isWriteAction = false,
             inputSchemaJson = """{"type":"object","properties":{"mode":{"type":"string","enum":["aggressive","balanced","detailed"],"description":"Optional override for token compression level"}},"additionalProperties":false}"""
+        ),
+        McpToolDescriptor(
+            name = "find_nodes",
+            title = "Find UI Elements",
+            description = "Searches the active screen hierarchy by visible text, content description, resource view ID, or widget class name and returns matching @nodeIds and coordinates.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"text":{"type":"string","description":"Text or content description to match"},"view_id":{"type":"string","description":"Resource view ID substring"},"class_name":{"type":"string","description":"Widget class filter (btn, input, txt, toggle)"},"exact":{"type":"boolean","default":false}},"additionalProperties":false}""",
+            sampleArgsJson = """{"text":"Search"}"""
+        ),
+        McpToolDescriptor(
+            name = "wait_for_element",
+            title = "Wait for UI Element",
+            description = "Polls the screen until an element matching text or view_id appears (or times out), returning its @nodeId and coordinates.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"text":{"type":"string"},"view_id":{"type":"string"},"timeout_ms":{"type":"integer","default":5000}},"additionalProperties":false}""",
+            sampleArgsJson = """{"text":"Settings","timeout_ms":4000}"""
         ),
         McpToolDescriptor(
             name = "tap",
@@ -25,6 +44,15 @@ object McpToolRegistry {
             category = ToolCategory.SCREEN,
             isWriteAction = true,
             inputSchemaJson = """{"type":"object","properties":{"target":{"type":"string","description":"Node reference like @4 or visible label/text"},"x":{"type":"number","description":"X pixel coordinate"},"y":{"type":"number","description":"Y pixel coordinate"}},"additionalProperties":false}""",
+            sampleArgsJson = """{"target":"@1"}"""
+        ),
+        McpToolDescriptor(
+            name = "double_tap",
+            title = "Double Tap",
+            description = "Performs a rapid double-tap gesture on a @nodeId, visible label, or (x, y) coordinates.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"target":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"}},"additionalProperties":false}""",
             sampleArgsJson = """{"target":"@1"}"""
         ),
         McpToolDescriptor(
@@ -46,6 +74,24 @@ object McpToolRegistry {
             sampleArgsJson = """{"direction":"up"}"""
         ),
         McpToolDescriptor(
+            name = "drag_and_drop",
+            title = "Drag and Drop",
+            description = "Presses and drags from a source @nodeId/coordinates to a destination @nodeId/coordinates (reorder items, move sliders, rearrange icons).",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"from_target":{"type":"string"},"to_target":{"type":"string"},"start_x":{"type":"number"},"start_y":{"type":"number"},"end_x":{"type":"number"},"end_y":{"type":"number"},"duration_ms":{"type":"integer","default":900}},"additionalProperties":false}""",
+            sampleArgsJson = """{"start_x":200,"start_y":600,"end_x":800,"end_y":600}"""
+        ),
+        McpToolDescriptor(
+            name = "pinch_zoom",
+            title = "Pinch Zoom (Multi-Touch)",
+            description = "Performs a two-finger pinch-in or pinch-out zoom gesture on maps, photos, or web views.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"mode":{"type":"string","enum":["in","out"],"default":"in"},"x":{"type":"number"},"y":{"type":"number"},"span_px":{"type":"number","default":260}},"additionalProperties":false}""",
+            sampleArgsJson = """{"mode":"in"}"""
+        ),
+        McpToolDescriptor(
             name = "scroll",
             title = "Scroll Container",
             description = "Scrolls the primary scrollable list or page on screen forward (down) or backward (up).",
@@ -55,13 +101,39 @@ object McpToolRegistry {
             sampleArgsJson = """{"direction":"down"}"""
         ),
         McpToolDescriptor(
+            name = "scroll_to_text",
+            title = "Scroll Until Text Found",
+            description = "Automatically scrolls repeatedly until an element containing the specified text becomes visible, returning its @nodeId and coordinates.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"text":{"type":"string","description":"Visible text to scroll to"},"direction":{"type":"string","enum":["down","up"],"default":"down"},"max_scrolls":{"type":"integer","default":6}},"required":["text"],"additionalProperties":false}""",
+            sampleArgsJson = """{"text":"About phone","direction":"down"}"""
+        ),
+        McpToolDescriptor(
             name = "type_text",
             title = "Type Text (Privacy-Aware)",
-            description = "Enters text into the focused input or specified @nodeId/label. Any Privacy Mode placeholders like [EMAIL_1] are locally restored to real values before typing.",
+            description = "Enters text into the focused input or specified @nodeId/label. Privacy Mode placeholders like [EMAIL_1] are locally restored before typing.",
             category = ToolCategory.SCREEN,
             isWriteAction = true,
             inputSchemaJson = """{"type":"object","properties":{"text":{"type":"string","description":"Text to enter"},"target":{"type":"string","description":"Optional @nodeId or label of target input"},"clear_first":{"type":"boolean","default":true}},"required":["text"],"additionalProperties":false}""",
             sampleArgsJson = """{"text":"Hello from Remote MCP","clear_first":true}"""
+        ),
+        McpToolDescriptor(
+            name = "clear_text",
+            title = "Clear Input Field",
+            description = "Clears all text from the focused input field or specified @nodeId/label.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"target":{"type":"string","description":"Optional @nodeId or label of input"}},"additionalProperties":false}"""
+        ),
+        McpToolDescriptor(
+            name = "press_key_action",
+            title = "Keyboard / Edit Action",
+            description = "Performs an IME or text edit action on the focused field: enter/submit/search, copy, paste, cut, select_all, or dismiss_keyboard.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"action":{"type":"string","enum":["enter","submit","search","paste","copy","cut","select_all","dismiss_keyboard"],"default":"enter"},"target":{"type":"string"}},"required":["action"],"additionalProperties":false}""",
+            sampleArgsJson = """{"action":"enter"}"""
         ),
         McpToolDescriptor(
             name = "take_screenshot",
@@ -71,6 +143,8 @@ object McpToolRegistry {
             isWriteAction = false,
             inputSchemaJson = """{"type":"object","properties":{"quality":{"type":"integer","minimum":25,"maximum":90,"default":55}},"additionalProperties":false}"""
         ),
+
+        // ==================== SYSTEM & NAVIGATION (10 tools) ====================
         McpToolDescriptor(
             name = "press_back",
             title = "Navigate Back",
@@ -98,11 +172,63 @@ object McpToolRegistry {
         McpToolDescriptor(
             name = "open_notifications",
             title = "Open Notification Shade",
-            description = "Expands the Android status bar notification shade or quick settings panel.",
+            description = "Expands the Android status bar notification shade or Quick Settings panel.",
             category = ToolCategory.SYSTEM,
             isWriteAction = true,
             inputSchemaJson = """{"type":"object","properties":{"quick_settings":{"type":"boolean","default":false}},"additionalProperties":false}"""
         ),
+        McpToolDescriptor(
+            name = "dismiss_notification_shade",
+            title = "Close Notification Shade",
+            description = "Collapses the expanded Android notification shade or Quick Settings drawer (Android 12+).",
+            category = ToolCategory.SYSTEM,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}"""
+        ),
+        McpToolDescriptor(
+            name = "lock_screen",
+            title = "Lock Device Screen",
+            description = "Immediately locks the Android display (Android 9+ Accessibility Service).",
+            category = ToolCategory.SYSTEM,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}"""
+        ),
+        McpToolDescriptor(
+            name = "open_power_dialog",
+            title = "Open Power Menu",
+            description = "Opens the system Power / Restart / Emergency dialog.",
+            category = ToolCategory.SYSTEM,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}"""
+        ),
+        McpToolDescriptor(
+            name = "toggle_split_screen",
+            title = "Toggle Split Screen",
+            description = "Toggles Android multi-window split-screen mode for the active app.",
+            category = ToolCategory.SYSTEM,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}"""
+        ),
+        McpToolDescriptor(
+            name = "open_system_settings",
+            title = "Open Android Settings Panel",
+            description = "Jumps directly to a specific Android Settings screen (wifi, bluetooth, display, sound, battery, apps, location, accessibility, notifications, security, storage, developer, main).",
+            category = ToolCategory.SYSTEM,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"section":{"type":"string","enum":["main","wifi","bluetooth","display","sound","battery","apps","location","accessibility","notifications","security","date","airplane","storage","developer"],"default":"main"}},"additionalProperties":false}""",
+            sampleArgsJson = """{"section":"wifi"}"""
+        ),
+        McpToolDescriptor(
+            name = "wait_delay",
+            title = "Wait / Pause Automation",
+            description = "Pauses for duration_ms (100 to 15000ms) to allow animations, app launches, or web pages to settle.",
+            category = ToolCategory.SYSTEM,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"duration_ms":{"type":"integer","minimum":100,"maximum":15000,"default":1000}},"additionalProperties":false}""",
+            sampleArgsJson = """{"duration_ms":1000}"""
+        ),
+
+        // ==================== APPS, INTENTS & ACTIONS (12 tools) ====================
         McpToolDescriptor(
             name = "list_installed_apps",
             title = "List Launchable Apps",
@@ -115,25 +241,107 @@ object McpToolRegistry {
         McpToolDescriptor(
             name = "launch_app",
             title = "Launch Application",
-            description = "Launches an installed app by exact package name or fuzzy application display name (e.g. \"Settings\", \"Chrome\", \"Calculator\").",
+            description = "Launches an installed app by exact package name or fuzzy display name (e.g. \"Settings\", \"Chrome\", \"WhatsApp\", \"YouTube\").",
             category = ToolCategory.APPS,
             isWriteAction = true,
             inputSchemaJson = """{"type":"object","properties":{"app":{"type":"string","description":"Package name or app display name"}},"required":["app"],"additionalProperties":false}""",
             sampleArgsJson = """{"app":"Settings"}"""
         ),
         McpToolDescriptor(
+            name = "get_current_app",
+            title = "Get Active Foreground App",
+            description = "Returns the package name and display label of the currently active foreground Android app.",
+            category = ToolCategory.APPS,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}"""
+        ),
+        McpToolDescriptor(
+            name = "open_app_info",
+            title = "Open App Info Settings",
+            description = "Opens Android App Info page for an app (view permissions, battery usage, clear cache, or force stop).",
+            category = ToolCategory.APPS,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"app":{"type":"string","description":"Package name or display name"}},"required":["app"],"additionalProperties":false}""",
+            sampleArgsJson = """{"app":"Settings"}"""
+        ),
+        McpToolDescriptor(
             name = "open_url",
             title = "Open URL in Browser",
-            description = "Opens an HTTP/HTTPS URL on the device using the default browser or matching app handler.",
+            description = "Opens an HTTP/HTTPS URL on the device using the default browser or matching app link handler.",
             category = ToolCategory.APPS,
             isWriteAction = true,
             inputSchemaJson = """{"type":"object","properties":{"url":{"type":"string","description":"Valid http:// or https:// URL"}},"required":["url"],"additionalProperties":false}""",
             sampleArgsJson = """{"url":"https://developer.android.com"}"""
         ),
         McpToolDescriptor(
+            name = "web_search",
+            title = "Run Web Search",
+            description = "Opens a Google web search query directly in the device's default browser.",
+            category = ToolCategory.APPS,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"query":{"type":"string","description":"Search query text"}},"required":["query"],"additionalProperties":false}""",
+            sampleArgsJson = """{"query":"weather today"}"""
+        ),
+        McpToolDescriptor(
+            name = "open_maps",
+            title = "Open Maps / Navigate",
+            description = "Opens Google Maps (or default maps app) to search for a place, landmark, address, or coordinates.",
+            category = ToolCategory.APPS,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"query":{"type":"string","description":"Place name, address, or lat,lng"}},"required":["query"],"additionalProperties":false}""",
+            sampleArgsJson = """{"query":"nearest coffee shop"}"""
+        ),
+        McpToolDescriptor(
+            name = "dial_number",
+            title = "Open Phone Dialer",
+            description = "Opens the Android Phone dialer pre-filled with the given phone number (supports Privacy Mode restoration).",
+            category = ToolCategory.APPS,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"phone":{"type":"string","description":"Phone number to dial"}},"required":["phone"],"additionalProperties":false}""",
+            sampleArgsJson = """{"phone":"+14155550100"}"""
+        ),
+        McpToolDescriptor(
+            name = "compose_sms",
+            title = "Compose SMS Message",
+            description = "Opens the default Messages app pre-filled with recipient phone number and message text.",
+            category = ToolCategory.APPS,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"to":{"type":"string","description":"Recipient phone number"},"body":{"type":"string","description":"Message text"}},"required":["to","body"],"additionalProperties":false}""",
+            sampleArgsJson = """{"to":"+14155550100","body":"On my way!"}"""
+        ),
+        McpToolDescriptor(
+            name = "compose_email",
+            title = "Compose Email",
+            description = "Opens the email app pre-filled with recipient address, subject, and message body.",
+            category = ToolCategory.APPS,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"to":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"}},"required":["to"],"additionalProperties":false}""",
+            sampleArgsJson = """{"to":"hello@example.com","subject":"Quick update","body":"Sent via Remote MCP"}"""
+        ),
+        McpToolDescriptor(
+            name = "share_text",
+            title = "Open Android Share Sheet",
+            description = "Opens the native Android Share sheet with text/links so you can send to WhatsApp, Telegram, Slack, Notes, etc.",
+            category = ToolCategory.APPS,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"text":{"type":"string"},"subject":{"type":"string"}},"required":["text"],"additionalProperties":false}""",
+            sampleArgsJson = """{"text":"Shared from Remote MCP"}"""
+        ),
+        McpToolDescriptor(
+            name = "set_alarm_or_timer",
+            title = "Set Alarm or Countdown Timer",
+            description = "Creates an Android alarm (hour/minute) or countdown timer (seconds) in the Clock app.",
+            category = ToolCategory.APPS,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"type":{"type":"string","enum":["timer","alarm"],"default":"timer"},"seconds":{"type":"integer","description":"Countdown duration in seconds (for timer)"},"hour":{"type":"integer","minimum":0,"maximum":23,"description":"24-hour clock hour (for alarm)"},"minute":{"type":"integer","minimum":0,"maximum":59,"default":0},"label":{"type":"string","default":"Remote MCP"},"skip_ui":{"type":"boolean","default":false}},"additionalProperties":false}""",
+            sampleArgsJson = """{"type":"timer","seconds":300,"label":"Tea Timer"}"""
+        ),
+
+        // ==================== DEVICE, MEDIA & HARDWARE (9 tools) ====================
+        McpToolDescriptor(
             name = "get_device_info",
             title = "Device Telemetry & Status",
-            description = "Returns device model, Android API level, battery percentage & charging status, display size, Wi-Fi IP, and active foreground app package.",
+            description = "Returns device model, Android version, battery %, charging state, RAM/storage, network type, ringer mode, foreground app, IP, and live tunnel URL.",
             category = ToolCategory.DEVICE,
             isWriteAction = false,
             inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}"""
@@ -141,10 +349,19 @@ object McpToolRegistry {
         McpToolDescriptor(
             name = "get_notifications",
             title = "Read Active Notifications",
-            description = "Returns active device notifications (requires Notification Access enabled). Automatically redacts PII when Privacy Mode is on.",
+            description = "Returns active device notifications with their keys, app names, titles, and bodies (PII redacted when Privacy Mode is on).",
             category = ToolCategory.DEVICE,
             isWriteAction = false,
             inputSchemaJson = """{"type":"object","properties":{"limit":{"type":"integer","default":15}},"additionalProperties":false}"""
+        ),
+        McpToolDescriptor(
+            name = "dismiss_notification",
+            title = "Dismiss Notifications",
+            description = "Dismisses a specific notification by key (from get_notifications) or clears all dismissible notifications with all=true.",
+            category = ToolCategory.DEVICE,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"key":{"type":"string","description":"Notification key from get_notifications"},"all":{"type":"boolean","default":false}},"additionalProperties":false}""",
+            sampleArgsJson = """{"all":true}"""
         ),
         McpToolDescriptor(
             name = "clipboard_control",
@@ -157,12 +374,48 @@ object McpToolRegistry {
         ),
         McpToolDescriptor(
             name = "volume_control",
-            title = "Audio Volume Control",
-            description = "Gets current media/ring/alarm volume levels or sets media volume percentage (0-100).",
+            title = "Audio Volume & Ringer Mode",
+            description = "Gets or sets volume percentage for music, ring, alarm, notification, or call streams, mutes/unmutes, or switches ringer mode (normal/vibrate/silent).",
             category = ToolCategory.DEVICE,
             isWriteAction = false,
-            inputSchemaJson = """{"type":"object","properties":{"action":{"type":"string","enum":["get","set"],"default":"get"},"level_percent":{"type":"integer","minimum":0,"maximum":100}},"additionalProperties":false}""",
+            inputSchemaJson = """{"type":"object","properties":{"action":{"type":"string","enum":["get","set","mute","unmute"],"default":"get"},"stream":{"type":"string","enum":["music","ring","alarm","notification","call"],"default":"music"},"level_percent":{"type":"integer","minimum":0,"maximum":100},"ringer_mode":{"type":"string","enum":["normal","vibrate","silent"]}},"additionalProperties":false}""",
             sampleArgsJson = """{"action":"get"}"""
+        ),
+        McpToolDescriptor(
+            name = "media_control",
+            title = "Media Playback Controls",
+            description = "Controls active media playback (Spotify, YouTube, Podcasts, Music): play_pause, play, pause, next, previous, or stop.",
+            category = ToolCategory.DEVICE,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"command":{"type":"string","enum":["play_pause","play","pause","next","previous","stop"],"default":"play_pause"}},"required":["command"],"additionalProperties":false}""",
+            sampleArgsJson = """{"command":"play_pause"}"""
+        ),
+        McpToolDescriptor(
+            name = "toggle_flashlight",
+            title = "Flashlight / Torch Control",
+            description = "Turns the device rear camera LED flashlight ON or OFF.",
+            category = ToolCategory.DEVICE,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"enabled":{"type":"boolean","description":"true to turn ON, false to turn OFF"}},"required":["enabled"],"additionalProperties":false}""",
+            sampleArgsJson = """{"enabled":true}"""
+        ),
+        McpToolDescriptor(
+            name = "vibrate_device",
+            title = "Vibrate / Haptic Alert",
+            description = "Triggers a vibration alert on the phone (short, double, sos, or custom duration_ms).",
+            category = ToolCategory.DEVICE,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"pattern":{"type":"string","enum":["short","double","sos"],"default":"short"},"duration_ms":{"type":"integer","minimum":50,"maximum":3000,"default":250}},"additionalProperties":false}""",
+            sampleArgsJson = """{"pattern":"double"}"""
+        ),
+        McpToolDescriptor(
+            name = "speak_text",
+            title = "Speak Text Aloud (TTS)",
+            description = "Speaks any message aloud through the phone speaker using on-device Android Text-to-Speech.",
+            category = ToolCategory.DEVICE,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"text":{"type":"string","description":"Message to speak aloud"},"speech_rate":{"type":"number","minimum":0.5,"maximum":2.0,"default":1.0}},"required":["text"],"additionalProperties":false}""",
+            sampleArgsJson = """{"text":"Remote MCP is ready."}"""
         )
     )
 

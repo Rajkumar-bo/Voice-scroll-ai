@@ -40,25 +40,55 @@ object ClientConfigGenerator {
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    fun buildClientGuides(config: ServerConfig, localIp: String): List<ClientGuideSnippet> {
-        val endpoint = config.mcpEndpoint(localIp)
-        val authHeaderSnippet = if (config.authMode == AuthMode.OPEN_LAN) {
+    fun buildClientGuides(
+        config: ServerConfig,
+        localIp: String,
+        liveTunnelUrl: String = ""
+    ): List<ClientGuideSnippet> {
+        val endpoint = config.mcpEndpoint(localIp, liveTunnelUrl)
+        val hasPublicHttps = config.hasPublicHttpsUrl(liveTunnelUrl)
+        val extraHeaders = buildList {
+            if (config.authMode != AuthMode.OPEN_LAN) {
+                add("\"Authorization\": \"Bearer ${config.bearerToken}\"")
+            }
+            if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                add("\"bypass-tunnel-reminder\": \"true\"")
+            }
+        }
+        val authHeaderSnippet = if (extraHeaders.isEmpty()) {
             ""
         } else {
-            ",\n        \"headers\": {\n          \"Authorization\": \"Bearer ${config.bearerToken}\"\n        }"
+            ",\n        \"headers\": {\n          ${extraHeaders.joinToString(",\n          ")}\n        }"
+        }
+
+        val httpsHint = if (hasPublicHttps) {
+            "Public HTTPS tunnel is LIVE — paste the URL below directly into the connector."
+        } else {
+            "Start the MCP Server (with Built-in HTTPS Tunnel enabled) or paste a Cloudflare/ngrok HTTPS URL above so cloud clients can reach your phone."
         }
 
         return listOf(
             ClientGuideSnippet(
                 id = "claude_ai",
-                clientName = "Claude (Web, Mobile & Desktop)",
-                subtitle = "Native OAuth 2.1 Custom Connector or Claude Desktop mcpServers",
+                clientName = "Claude.ai & Claude Mobile (Custom Connector)",
+                subtitle = "Paste HTTPS Tunnel URL into Settings -> Connectors -> Add custom connector",
                 steps = listOf(
-                    "For Claude.ai / Claude Mobile: start server, expose via HTTPS tunnel, then go to Settings -> Connectors -> Add custom connector.",
-                    "Paste the MCP URL below. When prompted, match the 2-digit code shown on this phone.",
-                    "For Claude Desktop / Claude Code on LAN: paste the JSON config into claude_desktop_config.json."
+                    httpsHint,
+                    "In Claude.ai (Web or Mobile), open Settings -> Connectors -> Add custom connector and paste the MCP URL below.",
+                    "Approve the 2-digit OAuth verification banner shown on your phone (or use Bearer token for Claude Desktop)."
                 ),
-                snippetLabel = "Claude MCP Config (mcpServers)",
+                snippetLabel = "Claude Connector URL (/mcp)",
+                snippetContent = endpoint
+            ),
+            ClientGuideSnippet(
+                id = "claude_desktop",
+                clientName = "Claude Desktop / Claude Code (JSON)",
+                subtitle = "Streamable HTTP mcpServers config for claude_desktop_config.json",
+                steps = listOf(
+                    "Open claude_desktop_config.json (or ~/.claude.json for Claude Code).",
+                    "Paste the JSON block below and restart Claude Desktop."
+                ),
+                snippetLabel = "Claude Desktop mcpServers JSON",
                 snippetContent = """
                     {
                       "mcpServers": {
@@ -75,9 +105,9 @@ object ClientConfigGenerator {
                 clientName = "ChatGPT (Developer Mode Connector)",
                 subtitle = "OAuth 2.1 + PKCE remote MCP connector",
                 steps = listOf(
-                    "Enable an HTTPS tunnel (Cloudflare, ngrok, or E2E relay) and paste the HTTPS base URL in Tunnel Config.",
-                    "In ChatGPT -> Settings -> Connectors -> Create, enter the MCP Server URL ending in /mcp.",
-                    "Select OAuth authentication; approve the 2-digit verification banner inside Remote MCP."
+                    httpsHint,
+                    "In ChatGPT -> Settings -> Apps & Connectors -> Create, paste the MCP Server URL below.",
+                    "Select OAuth authentication and approve the 2-digit verification banner inside Remote MCP."
                 ),
                 snippetLabel = "ChatGPT Custom Connector URL",
                 snippetContent = endpoint
@@ -87,9 +117,9 @@ object ClientConfigGenerator {
                 clientName = "Gemini CLI & Code Assist",
                 subtitle = "Streamable HTTP MCP server in ~/.gemini/settings.json",
                 steps = listOf(
-                    "Or use the built-in Gemini AI Agent tab right inside this app with zero configuration.",
-                    "For Gemini CLI on desktop, add the snippet below to ~/.gemini/settings.json.",
-                    "Run `gemini` and ask it to read your Android screen or open any app."
+                    "You can also use the built-in Gemini AI Agent tab inside this app with zero setup.",
+                    "For Gemini CLI on desktop, paste the JSON below into ~/.gemini/settings.json using either your HTTPS tunnel URL or LAN URL.",
+                    "Run `gemini` and ask it to read your Android screen, notifications, or open any app."
                 ),
                 snippetLabel = "Gemini CLI settings.json",
                 snippetContent = """
@@ -107,13 +137,16 @@ object ClientConfigGenerator {
                 clientName = "Cursor / Windsurf / curl Test",
                 subtitle = "Direct JSON-RPC 2.0 Streamable HTTP verification",
                 steps = listOf(
-                    "Ensure your desktop is on the same Wi-Fi network (or run `adb forward tcp:${config.port} tcp:${config.port}`).",
-                    "Run the curl command below to test the live MCP initialize handshake."
+                    "Run the curl command below from any computer (via HTTPS tunnel) or same Wi-Fi network.",
+                    "Verify the live MCP tools/list JSON-RPC response."
                 ),
                 snippetLabel = "curl JSON-RPC Test",
                 snippetContent = buildString {
                     append("curl -X POST \"$endpoint\" \\\n")
                     append("  -H \"Content-Type: application/json\" \\\n")
+                    if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                        append("  -H \"bypass-tunnel-reminder: true\" \\\n")
+                    }
                     if (config.authMode != AuthMode.OPEN_LAN) {
                         append("  -H \"Authorization: Bearer ${config.bearerToken}\" \\\n")
                     }
@@ -124,6 +157,7 @@ object ClientConfigGenerator {
     }
 
     fun tunnelCommandHint(mode: TunnelMode, port: Int): String = when (mode) {
+        TunnelMode.BUILT_IN_HTTPS -> "Runs directly on-device via built-in HTTPS reverse tunnel -> 127.0.0.1:$port"
         TunnelMode.LOCAL_LAN -> "adb forward tcp:$port tcp:$port"
         TunnelMode.CLOUDFLARE -> "cloudflared tunnel --url http://127.0.0.1:$port"
         TunnelMode.NGROK -> "ngrok http $port"

@@ -53,6 +53,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -83,7 +84,10 @@ import com.example.data.OAuthPendingApproval
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
 import com.example.data.TokenOptimizationLevel
+import com.example.data.TunnelMode
+import com.example.data.TunnelStatus
 import com.example.ui.theme.MonoFontFamily
+import com.example.update.UpdateCheckState
 
 @Composable
 fun ControlDashboardScreen(
@@ -91,12 +95,18 @@ fun ControlDashboardScreen(
     stats: ServerRuntimeStats,
     readiness: DeviceReadiness,
     pendingApprovals: List<OAuthPendingApproval>,
+    isSignedIn: Boolean,
+    isSigningIn: Boolean,
     userDisplayName: String,
     userEmail: String,
     cloudSyncError: String?,
+    authError: String?,
     onDismissCloudError: () -> Unit,
+    onDismissAuthError: () -> Unit,
+    onSignInWithGoogle: () -> Unit,
     onSignOut: () -> Unit,
     onToggleServer: () -> Unit,
+    onStartTunnel: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -107,10 +117,13 @@ fun ControlDashboardScreen(
     onTogglePrivacy: (Boolean) -> Unit,
     onSelectTokenOptimization: (TokenOptimizationLevel) -> Unit,
     onOpenConnectTab: () -> Unit,
+    updateState: UpdateCheckState,
+    onCheckForUpdates: () -> Unit,
+    onOpenUpdatesSection: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val endpoint = config.mcpEndpoint(stats.localIp)
+    val endpoint = config.mcpEndpoint(stats.localIp, stats.liveTunnelUrl)
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -121,11 +134,16 @@ fun ControlDashboardScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                SignedInAccountBar(
+                AccountStatusBar(
+                    isSignedIn = isSignedIn,
+                    isSigningIn = isSigningIn,
                     displayName = userDisplayName,
                     email = userEmail,
                     cloudSyncError = cloudSyncError,
+                    authError = authError,
                     onDismissCloudError = onDismissCloudError,
+                    onDismissAuthError = onDismissAuthError,
+                    onSignInWithGoogle = onSignInWithGoogle,
                     onSignOut = onSignOut
                 )
             }
@@ -136,7 +154,8 @@ fun ControlDashboardScreen(
                     stats = stats,
                     endpoint = endpoint,
                     onToggleServer = onToggleServer,
-                    onCopyEndpoint = { copyText(context, "MCP Endpoint", endpoint) },
+                    onStartTunnel = onStartTunnel,
+                    onCopyEndpoint = { copyText(context, "MCP Tunnel URL", endpoint) },
                     onOpenConnectTab = onOpenConnectTab
                 )
             }
@@ -182,6 +201,15 @@ fun ControlDashboardScreen(
                 )
             }
 
+            item {
+                DashboardAppUpdateCard(
+                    config = config,
+                    updateState = updateState,
+                    onCheckForUpdates = onCheckForUpdates,
+                    onOpenUpdatesSection = onOpenUpdatesSection
+                )
+            }
+
             item { Spacer(Modifier.height(12.dp)) }
         }
     }
@@ -193,6 +221,7 @@ private fun ServerPowerHeroCard(
     stats: ServerRuntimeStats,
     endpoint: String,
     onToggleServer: () -> Unit,
+    onStartTunnel: () -> Unit,
     onCopyEndpoint: () -> Unit,
     onOpenConnectTab: () -> Unit
 ) {
@@ -282,12 +311,24 @@ private fun ServerPowerHeroCard(
 
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceVariant
+                    color = if (config.hasPublicHttpsUrl(stats.liveTunnelUrl)) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    }
                 ) {
                     Text(
-                        text = config.authMode.label,
+                        text = when {
+                            config.hasPublicHttpsUrl(stats.liveTunnelUrl) -> "HTTPS TUNNEL LIVE"
+                            stats.tunnelStatus == TunnelStatus.CONNECTING -> "TUNNELING..."
+                            else -> config.authMode.label
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = if (config.hasPublicHttpsUrl(stats.liveTunnelUrl)) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
@@ -300,12 +341,13 @@ private fun ServerPowerHeroCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Standalone on-device MCP server for Claude, ChatGPT & Gemini — no PC, USB cable, or root required.",
+                    text = "Standalone on-device MCP server with built-in HTTPS tunnel for Claude, ChatGPT & Gemini.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
+            val isHttpsLive = config.hasPublicHttpsUrl(stats.liveTunnelUrl)
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -313,7 +355,11 @@ private fun ServerPowerHeroCard(
                     .clickable(onClick = onCopyEndpoint),
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                border = BorderStroke(
+                    1.dp,
+                    if (isHttpsLive) MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                    else MaterialTheme.colorScheme.outlineVariant
+                )
             ) {
                 Row(
                     modifier = Modifier
@@ -324,19 +370,42 @@ private fun ServerPowerHeroCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "MCP ENDPOINT (${config.tunnelMode.label.uppercase()})",
+                            text = when {
+                                isHttpsLive -> "PUBLIC HTTPS TUNNEL URL (CLAUDE / GEMINI / CHATGPT)"
+                                stats.tunnelStatus == TunnelStatus.CONNECTING -> "CREATING PUBLIC HTTPS TUNNEL URL..."
+                                config.tunnelMode == TunnelMode.BUILT_IN_HTTPS -> "LOCAL URL (START SERVER FOR HTTPS TUNNEL)"
+                                else -> "MCP ENDPOINT (${config.tunnelMode.label.uppercase()})"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isHttpsLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = endpoint,
-                            fontFamily = MonoFontFamily,
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (stats.tunnelStatus == TunnelStatus.CONNECTING) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    text = "Negotiating https://*.loca.lt/mcp...",
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 12.5.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = endpoint,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 13.sp,
+                                color = if (isHttpsLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     IconButton(
                         onClick = onCopyEndpoint,
@@ -344,9 +413,37 @@ private fun ServerPowerHeroCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.ContentCopy,
-                            contentDescription = "Copy MCP endpoint URL",
-                            tint = MaterialTheme.colorScheme.primary
+                            contentDescription = "Copy MCP tunnel URL",
+                            tint = if (isHttpsLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
                         )
+                    }
+                }
+            }
+
+            if (stats.tunnelStatus == TunnelStatus.ERROR && !stats.tunnelError.isNullOrBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.errorContainer
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Tunnel error: ${stats.tunnelError}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = onStartTunnel,
+                            modifier = Modifier.padding(start = 8.dp)
+                        ) {
+                            Text("Retry")
+                        }
                     }
                 }
             }
@@ -843,11 +940,16 @@ private fun QuickGuardrailsCard(
 }
 
 @Composable
-private fun SignedInAccountBar(
+private fun AccountStatusBar(
+    isSignedIn: Boolean,
+    isSigningIn: Boolean,
     displayName: String,
     email: String,
     cloudSyncError: String?,
+    authError: String?,
     onDismissCloudError: () -> Unit,
+    onDismissAuthError: () -> Unit,
+    onSignInWithGoogle: () -> Unit,
     onSignOut: () -> Unit
 ) {
     Surface(
@@ -871,45 +973,83 @@ private fun SignedInAccountBar(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = displayName.ifBlank { "Google Operator" },
+                            text = if (isSignedIn) {
+                                displayName.ifBlank { "Google Operator" }
+                            } else {
+                                "Local Mode"
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.secondaryContainer
+                            color = if (isSignedIn) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
                         ) {
                             Text(
-                                text = "CLOUD SYNC",
+                                text = if (isSignedIn) "CLOUD SYNC" else "DEVICE ONLY",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = if (isSignedIn) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
                     }
-                    if (email.isNotBlank()) {
-                        Text(
-                            text = email,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = if (isSignedIn) {
+                            email.ifBlank { "Synced with Firebase Firestore" }
+                        } else {
+                            "Sign in anytime to sync macros & audit logs"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                OutlinedButton(
-                    onClick = onSignOut,
-                    modifier = Modifier
-                        .height(40.dp)
-                        .testTag("sign_out_button"),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    Text("Sign out", style = MaterialTheme.typography.labelMedium)
+
+                Spacer(Modifier.width(8.dp))
+
+                if (isSignedIn) {
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("sign_out_button"),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text("Sign out", style = MaterialTheme.typography.labelMedium)
+                    }
+                } else {
+                    Button(
+                        onClick = onSignInWithGoogle,
+                        enabled = !isSigningIn,
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("dashboard_sign_in_button"),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        if (isSigningIn) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Text("Sign in", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                 }
             }
 
-            if (!cloudSyncError.isNullOrBlank()) {
+            if (isSignedIn && !cloudSyncError.isNullOrBlank()) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
                     color = MaterialTheme.colorScheme.errorContainer,
@@ -919,6 +1059,23 @@ private fun SignedInAccountBar(
                 ) {
                     Text(
                         text = "Cloud Sync: $cloudSyncError (tap to dismiss)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
+
+            if (!isSignedIn && !authError.isNullOrBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onDismissAuthError)
+                ) {
+                    Text(
+                        text = "Sign-in: $authError (tap to dismiss)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(8.dp)

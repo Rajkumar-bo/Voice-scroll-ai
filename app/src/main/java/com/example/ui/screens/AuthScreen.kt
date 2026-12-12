@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudSync
@@ -26,6 +28,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,6 +56,7 @@ import com.example.auth.onGoogleSignInClicked
 @Composable
 fun AuthScreen(
     onAuthSuccess: () -> Unit,
+    onContinueWithoutSignIn: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -106,6 +110,7 @@ fun AuthScreen(
                         radius = size.width * 0.65f
                     )
                 }
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -149,7 +154,7 @@ fun AuthScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Sign in with Google to sync your saved AI automation macros, Privacy Shield rules, and cloud MCP audit logs securely across devices.",
+                            text = "Sign in with Google to sync saved AI automation macros, Privacy Shield rules, and cloud audit logs — or continue locally without an account.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -172,8 +177,8 @@ fun AuthScreen(
                         )
                         FeatureBullet(
                             icon = Icons.Rounded.CloudSync,
-                            title = "Private Cloud Sync",
-                            subtitle = "Encrypted per-user macros, preferences & audit history in Firestore"
+                            title = "Optional Cloud Sync",
+                            subtitle = "Sign in anytime to back up macros, preferences & audit history"
                         )
                     }
 
@@ -192,52 +197,80 @@ fun AuthScreen(
                         }
                     }
 
-                    Button(
-                        onClick = {
-                            errorMessage = null
-                            isSigningIn = true
-                            onGoogleSignInClicked(
-                                context = context,
-                                credentialManager = credentialManager,
-                                onAuthSuccess = {
-                                    isSigningIn = false
-                                    onAuthSuccess()
-                                },
-                                onAuthError = { err ->
-                                    isSigningIn = false
-                                    errorMessage = err
-                                },
-                                scope = scope,
-                                onAuthCancelled = {
-                                    isSigningIn = false
-                                }
-                            )
-                        },
-                        enabled = !isSigningIn && !isCheckingSession,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("google_sign_in_button"),
-                        shape = MaterialTheme.shapes.medium,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        if (isSigningIn || isCheckingSession) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
+                        Button(
+                            onClick = {
+                                errorMessage = null
+                                isSigningIn = true
+                                onGoogleSignInClicked(
+                                    context = context,
+                                    credentialManager = credentialManager,
+                                    onAuthSuccess = {
+                                        isSigningIn = false
+                                        onAuthSuccess()
+                                    },
+                                    onAuthError = { err ->
+                                        isSigningIn = false
+                                        errorMessage = err
+                                    },
+                                    scope = scope,
+                                    onAuthCancelled = {
+                                        isSigningIn = false
+                                    }
+                                )
+                            },
+                            enabled = !isSigningIn && !isCheckingSession,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("google_sign_in_button"),
+                            shape = MaterialTheme.shapes.medium,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
                             )
-                            Spacer(Modifier.width(10.dp))
-                            Text(if (isCheckingSession) "Checking session..." else "Signing in...")
-                        } else {
+                        ) {
+                            if (isSigningIn || isCheckingSession) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(if (isCheckingSession) "Checking session..." else "Signing in...")
+                            } else {
+                                Text(
+                                    text = "Sign in with Google",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onContinueWithoutSignIn,
+                            enabled = !isSigningIn,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("continue_without_sign_in_button"),
+                            shape = MaterialTheme.shapes.medium
+                        ) {
                             Text(
-                                text = "Sign in with Google",
+                                text = "Continue without signing in",
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
+
+                        Text(
+                            text = "All on-device MCP server, Privacy Shield & Gemini Agent features work locally. You can sign in later from the Control tab.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
             }

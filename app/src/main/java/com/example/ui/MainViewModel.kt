@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.ai.AgentStepCallbacks
 import com.example.ai.AiAgentOrchestrator
 import com.example.data.AiProvider
@@ -37,6 +38,8 @@ import com.example.security.PiiPrivacyEngine
 import com.example.service.McpServerService
 import com.example.service.RemoteControlAccessibilityService
 import com.example.service.RemoteNotificationListenerService
+import com.example.update.AppUpdateChecker
+import com.example.update.UpdateCheckState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -71,11 +74,13 @@ data class PrivacySandboxState(
 
 class MainViewModel(
     private val appContext: Context,
-    private val cloudRepository: CloudSyncRepository,
-    val currentUserId: String,
+    private val cloudRepository: CloudSyncRepository?,
+    val currentUserId: String?,
     val currentUserDisplayName: String,
     val currentUserEmail: String
 ) : ViewModel() {
+
+    val isSignedIn: Boolean = cloudRepository != null && !currentUserId.isNullOrBlank()
 
     private val settingsRepo = SettingsRepository(appContext)
     private val toolExecutor = McpToolExecutor(appContext)
@@ -87,48 +92,63 @@ class MainViewModel(
     val pendingApprovals = AppStateRegistry.pendingApprovals
     val authorizedClients = AppStateRegistry.authorizedClients
 
-    // Two-tier Flow error handling unwrapping FirebaseFirestoreException from CancellationException
+    // Two-tier Flow error handling unwrapping FirebaseFirestoreException from CancellationException.
+    // Strictly gated behind non-blank authenticated UID — zero Firestore listeners in Local Mode.
     val savedMacrosState: StateFlow<CloudUiState<List<AutomationMacroDoc>>> =
-        cloudRepository.observeMacros(currentUserId)
-            .map<List<AutomationMacroDoc>, CloudUiState<List<AutomationMacroDoc>>> { CloudUiState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing saved macros", rootError)
-                emit(CloudUiState.Error(rootError.message ?: "Failed to sync macros"))
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
-                initialValue = CloudUiState.Loading
-            )
+        if (cloudRepository != null && !currentUserId.isNullOrBlank()) {
+            cloudRepository.observeMacros(currentUserId)
+                .map<List<AutomationMacroDoc>, CloudUiState<List<AutomationMacroDoc>>> { CloudUiState.Success(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing saved macros", rootError)
+                    emit(CloudUiState.Error(rootError.message ?: "Failed to sync macros"))
+                }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                    initialValue = CloudUiState.Loading
+                )
+        } else {
+            MutableStateFlow<CloudUiState<List<AutomationMacroDoc>>>(CloudUiState.Success(emptyList())).asStateFlow()
+        }
 
     val cloudAuditLogsState: StateFlow<CloudUiState<List<CloudAuditLogDoc>>> =
-        cloudRepository.observeAuditLogs(currentUserId)
-            .map<List<CloudAuditLogDoc>, CloudUiState<List<CloudAuditLogDoc>>> { CloudUiState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing cloud audit logs", rootError)
-                emit(CloudUiState.Error(rootError.message ?: "Failed to sync audit logs"))
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
-                initialValue = CloudUiState.Loading
-            )
+        if (cloudRepository != null && !currentUserId.isNullOrBlank()) {
+            cloudRepository.observeAuditLogs(currentUserId)
+                .map<List<CloudAuditLogDoc>, CloudUiState<List<CloudAuditLogDoc>>> { CloudUiState.Success(it) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing cloud audit logs", rootError)
+                    emit(CloudUiState.Error(rootError.message ?: "Failed to sync audit logs"))
+                }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                    initialValue = CloudUiState.Loading
+                )
+        } else {
+            MutableStateFlow<CloudUiState<List<CloudAuditLogDoc>>>(CloudUiState.Success(emptyList())).asStateFlow()
+        }
 
     private val _cloudSyncError = MutableStateFlow<String?>(null)
     val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
 
     private val _selectedDestination = MutableStateFlow(AppDestination.CONTROL)
     val selectedDestination: StateFlow<AppDestination> = _selectedDestination.asStateFlow()
+
+    private val _selectedConnectSubTab = MutableStateFlow(0)
+    val selectedConnectSubTab: StateFlow<Int> = _selectedConnectSubTab.asStateFlow()
+
+    private val _updateState = MutableStateFlow<UpdateCheckState>(UpdateCheckState.Idle)
+    val updateState: StateFlow<UpdateCheckState> = _updateState.asStateFlow()
 
     private val _readiness = MutableStateFlow(DeviceReadiness())
     val readiness: StateFlow<DeviceReadiness> = _readiness.asStateFlow()
@@ -150,7 +170,11 @@ class MainViewModel(
             ChatMessage(
                 isUser = false,
                 providerLabel = "Remote MCP",
-                text = "Signed in and ready to inspect or control your Android device via MCP tools. Ask me to check device info, list installed apps, read the screen, or save reusable automation macros to your cloud account."
+                text = if (isSignedIn) {
+                    "Signed in and ready to inspect or control your Android device via MCP tools. Ask me to check device info, list installed apps, read the screen, or save reusable automation macros to your cloud account."
+                } else {
+                    "Running in Local Mode — ready to inspect or control your Android device via MCP tools with Gemini, Claude, or ChatGPT. Sign in with Google anytime from the Control tab if you want to sync macros and audit logs to the cloud."
+                }
             )
         )
     )
@@ -166,7 +190,14 @@ class MainViewModel(
             val loaded = settingsRepo.ensureInitialized()
             AppStateRegistry.updateRuntimeStats { it.copy(localIp = McpServerService.discoverLocalIpv4()) }
             runPrivacySandbox(_privacySandbox.value.sampleInput, loaded)
-            syncProfileToCloud(loaded)
+            if (isSignedIn) {
+                syncProfileToCloud(loaded)
+            }
+            if (loaded.autoCheckUpdatesOnLaunch &&
+                (loaded.githubUpdateRepo.isNotBlank() || BuildConfig.DEFAULT_GITHUB_REPO.isNotBlank())
+            ) {
+                checkForAppUpdates(loaded.githubUpdateRepo, loaded.githubUpdateToken)
+            }
 
             settingsRepo.configFlow.collect { latest ->
                 AppStateRegistry.updateConfig(latest)
@@ -174,43 +205,47 @@ class MainViewModel(
             }
         }
 
-        // Pull cloud preferences when profile updates on another device
-        viewModelScope.launch {
-            cloudRepository.observeProfile(currentUserId)
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    _cloudSyncError.value = (firestoreError ?: error).message
-                }
-                .collect { profile ->
-                    if (profile != null) {
-                        val parsedOpt = TokenOptimizationLevel.entries
-                            .firstOrNull { it.name == profile.tokenOptimization }
-                            ?: TokenOptimizationLevel.BALANCED
-                        settingsRepo.saveConfig { current ->
-                            current.copy(
-                                readOnlyMode = profile.readOnlyMode,
-                                tokenOptimization = parsedOpt,
-                                privacy = current.privacy.copy(
-                                    enabled = profile.privacyEnabled,
-                                    restoreOnType = profile.restoreOnType,
-                                    customKeywords = profile.customKeywords
+        val repo = cloudRepository
+        val uid = currentUserId?.takeIf { it.isNotBlank() }
+        if (repo != null && uid != null) {
+            // Pull cloud preferences when profile updates on another device
+            viewModelScope.launch {
+                repo.observeProfile(uid)
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        _cloudSyncError.value = (firestoreError ?: error).message
+                    }
+                    .collect { profile ->
+                        if (profile != null) {
+                            val parsedOpt = TokenOptimizationLevel.entries
+                                .firstOrNull { it.name == profile.tokenOptimization }
+                                ?: TokenOptimizationLevel.BALANCED
+                            settingsRepo.saveConfig { current ->
+                                current.copy(
+                                    readOnlyMode = profile.readOnlyMode,
+                                    tokenOptimization = parsedOpt,
+                                    privacy = current.privacy.copy(
+                                        enabled = profile.privacyEnabled,
+                                        restoreOnType = profile.restoreOnType,
+                                        customKeywords = profile.customKeywords
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
-                }
-        }
+            }
 
-        // Mirror newly recorded local MCP audit entries into the user's private cloud log
-        viewModelScope.launch {
-            AppStateRegistry.auditLogs.collect { entries ->
-                val newest = entries.firstOrNull() ?: return@collect
-                if (syncedAuditLogIds.add(newest.id)) {
-                    cloudRepository.appendAuditLog(currentUserId, newest).onFailure { err ->
-                        _cloudSyncError.value = err.localizedMessage
+            // Mirror newly recorded local MCP audit entries into the user's private cloud log
+            viewModelScope.launch {
+                AppStateRegistry.auditLogs.collect { entries ->
+                    val newest = entries.firstOrNull() ?: return@collect
+                    if (syncedAuditLogIds.add(newest.id)) {
+                        repo.appendAuditLog(uid, newest).onFailure { err ->
+                            _cloudSyncError.value = err.localizedMessage
+                        }
                     }
                 }
             }
@@ -220,11 +255,13 @@ class MainViewModel(
     }
 
     private fun syncProfileToCloud(cfg: ServerConfig) {
+        val repo = cloudRepository ?: return
+        val uid = currentUserId?.takeIf { it.isNotBlank() } ?: return
         viewModelScope.launch {
             val name = currentUserDisplayName.ifBlank {
                 currentUserEmail.substringBefore("@").ifBlank { "Remote MCP Operator" }
             }
-            cloudRepository.syncUserPreferences(currentUserId, name, cfg)
+            repo.syncUserPreferences(uid, name, cfg)
                 .onSuccess { _cloudSyncError.value = null }
                 .onFailure { err -> _cloudSyncError.value = err.localizedMessage }
         }
@@ -235,9 +272,11 @@ class MainViewModel(
     }
 
     fun saveAutomationMacro(title: String, prompt: String, category: String = "automation") {
+        val repo = cloudRepository ?: return
+        val uid = currentUserId?.takeIf { it.isNotBlank() } ?: return
         viewModelScope.launch {
-            cloudRepository.createMacro(
-                userId = currentUserId,
+            repo.createMacro(
+                userId = uid,
                 title = title,
                 prompt = prompt,
                 provider = config.value.activeAiProvider,
@@ -249,8 +288,10 @@ class MainViewModel(
     }
 
     fun deleteAutomationMacro(macroId: String) {
+        val repo = cloudRepository ?: return
+        val uid = currentUserId?.takeIf { it.isNotBlank() } ?: return
         viewModelScope.launch {
-            cloudRepository.deleteMacro(currentUserId, macroId).onFailure { err ->
+            repo.deleteMacro(uid, macroId).onFailure { err ->
                 _cloudSyncError.value = err.localizedMessage ?: "Failed to delete macro"
             }
         }
@@ -260,6 +301,48 @@ class MainViewModel(
         _selectedDestination.value = dest
         if (dest == AppDestination.CONTROL) {
             refreshReadiness()
+        }
+    }
+
+    fun selectConnectSubTab(index: Int) {
+        _selectedConnectSubTab.value = index.coerceIn(0, 2)
+    }
+
+    fun openUpdatesSection() {
+        _selectedConnectSubTab.value = 2
+        _selectedDestination.value = AppDestination.CONNECT
+        if (_updateState.value is UpdateCheckState.Idle) {
+            checkForAppUpdates()
+        }
+    }
+
+    fun checkForAppUpdates(
+        repoOverride: String? = null,
+        tokenOverride: String? = null
+    ) {
+        if (_updateState.value is UpdateCheckState.Checking) return
+        val cfg = config.value
+        val repo = (repoOverride ?: cfg.githubUpdateRepo).ifBlank { BuildConfig.DEFAULT_GITHUB_REPO }
+        val token = tokenOverride ?: cfg.githubUpdateToken
+        viewModelScope.launch {
+            _updateState.value = UpdateCheckState.Checking
+            _updateState.value = AppUpdateChecker.checkForUpdates(repo, token)
+        }
+    }
+
+    fun saveUpdateSettings(repoInput: String, tokenInput: String, autoCheck: Boolean) {
+        val normalized = AppUpdateChecker.normalizeRepoSlug(repoInput) ?: repoInput.trim()
+        val cleanToken = tokenInput.trim()
+        viewModelScope.launch {
+            settingsRepo.saveConfig {
+                it.copy(
+                    githubUpdateRepo = normalized,
+                    githubUpdateToken = cleanToken,
+                    autoCheckUpdatesOnLaunch = autoCheck
+                )
+            }
+            _updateState.value = UpdateCheckState.Checking
+            _updateState.value = AppUpdateChecker.checkForUpdates(normalized, cleanToken)
         }
     }
 
@@ -362,9 +445,40 @@ class MainViewModel(
         }
     }
 
-    fun updateTunnelConfig(mode: TunnelMode, publicUrl: String) {
+    fun startBuiltInTunnel(subdomain: String? = null) {
         viewModelScope.launch {
-            settingsRepo.saveConfig { it.copy(tunnelMode = mode, customPublicUrl = publicUrl.trim()) }
+            settingsRepo.saveConfig { current ->
+                current.copy(
+                    tunnelMode = TunnelMode.BUILT_IN_HTTPS,
+                    tunnelSubdomain = subdomain?.trim()?.lowercase() ?: current.tunnelSubdomain
+                )
+            }
+            McpServerService.startTunnel(appContext)
+        }
+    }
+
+    fun stopBuiltInTunnel() {
+        McpServerService.stopTunnel(appContext)
+    }
+
+    fun updateTunnelConfig(mode: TunnelMode, publicUrl: String, subdomain: String = config.value.tunnelSubdomain) {
+        viewModelScope.launch {
+            val cleanUrl = publicUrl.trim()
+            val cleanSub = subdomain.trim().lowercase()
+            settingsRepo.saveConfig {
+                it.copy(
+                    tunnelMode = mode,
+                    customPublicUrl = cleanUrl,
+                    tunnelSubdomain = cleanSub
+                )
+            }
+            if (runtimeStats.value.isRunning) {
+                if (mode == TunnelMode.BUILT_IN_HTTPS) {
+                    McpServerService.startTunnel(appContext)
+                } else {
+                    McpServerService.stopTunnel(appContext)
+                }
+            }
         }
     }
 
@@ -460,10 +574,12 @@ class MainViewModel(
 
     fun clearAuditLogs() {
         AppStateRegistry.clearAuditLogs()
+        val repo = cloudRepository ?: return
+        val uid = currentUserId?.takeIf { it.isNotBlank() } ?: return
         val cloudState = cloudAuditLogsState.value
         if (cloudState is CloudUiState.Success && cloudState.data.isNotEmpty()) {
             viewModelScope.launch {
-                cloudRepository.clearAuditLogs(currentUserId, cloudState.data.map { it.id })
+                repo.clearAuditLogs(uid, cloudState.data.map { it.id })
                     .onFailure { err -> _cloudSyncError.value = err.localizedMessage }
             }
         }

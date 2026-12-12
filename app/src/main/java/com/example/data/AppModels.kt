@@ -9,10 +9,18 @@ enum class AuthMode(val label: String, val description: String) {
 }
 
 enum class TunnelMode(val label: String, val hint: String) {
+    BUILT_IN_HTTPS("Built-in HTTPS Tunnel", "Instant free public https://*.loca.lt URL on-device — no PC or account"),
     LOCAL_LAN("Local Wi-Fi / ADB", "Direct http://<LAN-IP>:<port>/mcp or adb forward"),
     CLOUDFLARE("Cloudflare Tunnel", "Expose via cloudflared quick or named HTTPS tunnel"),
     NGROK("ngrok HTTPS", "Expose via ngrok http <port> with HTTPS termination"),
     CUSTOM_E2E("Custom HTTPS / E2E Relay", "Use your own E2E TLS reverse proxy or Tailscale Funnel URL")
+}
+
+enum class TunnelStatus(val label: String) {
+    IDLE("STANDBY"),
+    CONNECTING("CONNECTING..."),
+    CONNECTED("TUNNEL LIVE"),
+    ERROR("TUNNEL ERROR")
 }
 
 enum class TokenOptimizationLevel(val label: String, val summary: String) {
@@ -56,8 +64,9 @@ data class ServerConfig(
     val bindAllInterfaces: Boolean = true,
     val authMode: AuthMode = AuthMode.OAUTH_2_1,
     val bearerToken: String = "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}",
-    val tunnelMode: TunnelMode = TunnelMode.LOCAL_LAN,
+    val tunnelMode: TunnelMode = TunnelMode.BUILT_IN_HTTPS,
     val customPublicUrl: String = "",
+    val tunnelSubdomain: String = "",
     val tokenOptimization: TokenOptimizationLevel = TokenOptimizationLevel.BALANCED,
     val readOnlyMode: Boolean = false,
     val disabledTools: Set<String> = emptySet(),
@@ -66,20 +75,37 @@ data class ServerConfig(
     val claudeApiKey: String = "",
     val claudeModel: String = "claude-sonnet-4-20250514",
     val openAiApiKey: String = "",
-    val openAiModel: String = "gpt-4o-mini"
+    val openAiModel: String = "gpt-4o-mini",
+    val githubUpdateRepo: String = "",
+    val githubUpdateToken: String = "",
+    val autoCheckUpdatesOnLaunch: Boolean = true
 ) {
-    fun effectiveBaseUrl(localIp: String): String {
+    fun effectiveBaseUrl(localIp: String, liveTunnelUrl: String = ""): String {
+        val activeBuiltIn = liveTunnelUrl.trim().trimEnd('/')
+        if (tunnelMode == TunnelMode.BUILT_IN_HTTPS && activeBuiltIn.startsWith("http")) {
+            return activeBuiltIn
+        }
         val trimmed = customPublicUrl.trim().trimEnd('/')
-        return if (tunnelMode != TunnelMode.LOCAL_LAN && trimmed.startsWith("http")) {
-            trimmed
-        } else {
-            val host = if (bindAllInterfaces && localIp.isNotBlank()) localIp else "127.0.0.1"
-            "http://$host:$port"
+        if (tunnelMode != TunnelMode.LOCAL_LAN && tunnelMode != TunnelMode.BUILT_IN_HTTPS && trimmed.startsWith("http")) {
+            return trimmed
+        }
+        val host = if (bindAllInterfaces && localIp.isNotBlank()) localIp else "127.0.0.1"
+        return "http://$host:$port"
+    }
+
+    fun hasPublicHttpsUrl(liveTunnelUrl: String = ""): Boolean {
+        return when (tunnelMode) {
+            TunnelMode.BUILT_IN_HTTPS -> liveTunnelUrl.trim().startsWith("https://")
+            TunnelMode.LOCAL_LAN -> false
+            else -> customPublicUrl.trim().startsWith("https://")
         }
     }
 
-    fun mcpEndpoint(localIp: String): String = "${effectiveBaseUrl(localIp)}/mcp"
-    fun sseEndpoint(localIp: String): String = "${effectiveBaseUrl(localIp)}/sse"
+    fun mcpEndpoint(localIp: String, liveTunnelUrl: String = ""): String =
+        "${effectiveBaseUrl(localIp, liveTunnelUrl)}/mcp"
+
+    fun sseEndpoint(localIp: String, liveTunnelUrl: String = ""): String =
+        "${effectiveBaseUrl(localIp, liveTunnelUrl)}/sse"
 }
 
 data class McpToolDescriptor(
@@ -136,7 +162,11 @@ data class ServerRuntimeStats(
     val totalPiiRedactions: Int = 0,
     val totalTokensSaved: Int = 0,
     val activeSseClients: Int = 0,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val liveTunnelUrl: String = "",
+    val tunnelStatus: TunnelStatus = TunnelStatus.IDLE,
+    val tunnelError: String? = null,
+    val tunnelActiveConnections: Int = 0
 )
 
 data class DeviceReadiness(

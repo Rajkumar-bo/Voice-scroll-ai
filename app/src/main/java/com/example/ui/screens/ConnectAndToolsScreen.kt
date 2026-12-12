@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.AlertDialog
@@ -80,11 +82,13 @@ import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
 import com.example.data.ToolCategory
 import com.example.data.TunnelMode
+import com.example.data.TunnelStatus
 import com.example.mcp.ClientConfigGenerator
 import com.example.mcp.ClientGuideSnippet
 import com.example.mcp.LoopbackTestResult
 import com.example.mcp.McpToolRegistry
 import com.example.ui.theme.MonoFontFamily
+import com.example.update.UpdateCheckState
 
 @Composable
 fun ConnectAndToolsScreen(
@@ -94,12 +98,19 @@ fun ConnectAndToolsScreen(
     loopbackTest: LoopbackTestResult?,
     isRunningSelfTest: Boolean,
     toolTestOutput: Pair<String, String>?,
+    selectedSubTab: Int,
+    updateState: UpdateCheckState,
+    onSelectSubTab: (Int) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onSaveUpdateSettings: (String, String, Boolean) -> Unit,
     onRunSelfTest: () -> Unit,
     onUpdatePort: (Int) -> Unit,
     onUpdateBindAll: (Boolean) -> Unit,
     onUpdateAuthMode: (AuthMode) -> Unit,
     onRegenerateToken: () -> Unit,
-    onUpdateTunnel: (TunnelMode, String) -> Unit,
+    onStartTunnel: (String?) -> Unit,
+    onStopTunnel: () -> Unit,
+    onUpdateTunnel: (TunnelMode, String, String) -> Unit,
     onRevokeClient: (String) -> Unit,
     onTriggerOAuthDemo: () -> Unit,
     onUpdateApiKeys: (String, String, String, String) -> Unit,
@@ -108,7 +119,6 @@ fun ConnectAndToolsScreen(
     onDismissToolOutput: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
     val context = LocalContext.current
 
     if (toolTestOutput != null) {
@@ -161,24 +171,45 @@ fun ConnectAndToolsScreen(
             ) {
                 SegmentedButton(
                     selected = selectedSubTab == 0,
-                    onClick = { selectedSubTab = 0 },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                    onClick = { onSelectSubTab(0) },
+                    shape = SegmentedButtonDefaults.itemShape(0, 3),
                     modifier = Modifier.testTag("subtab_clients")
                 ) {
-                    Text(stringResource(R.string.tab_clients))
+                    Text(
+                        text = stringResource(R.string.tab_clients),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 SegmentedButton(
                     selected = selectedSubTab == 1,
-                    onClick = { selectedSubTab = 1 },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                    onClick = { onSelectSubTab(1) },
+                    shape = SegmentedButtonDefaults.itemShape(1, 3),
                     modifier = Modifier.testTag("subtab_tools")
                 ) {
-                    Text("${stringResource(R.string.tab_tools)} (${McpToolRegistry.allTools.size})")
+                    Text(
+                        text = "${stringResource(R.string.tab_tools)} (${McpToolRegistry.allTools.size})",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                SegmentedButton(
+                    selected = selectedSubTab == 2,
+                    onClick = { onSelectSubTab(2) },
+                    shape = SegmentedButtonDefaults.itemShape(2, 3),
+                    modifier = Modifier.testTag("subtab_updates")
+                ) {
+                    val hasUpdate = updateState is UpdateCheckState.UpdateAvailable
+                    Text(
+                        text = if (hasUpdate) "${stringResource(R.string.tab_updates)} •" else stringResource(R.string.tab_updates),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
-            if (selectedSubTab == 0) {
-                ClientsAndTunnelTab(
+            when (selectedSubTab) {
+                0 -> ClientsAndTunnelTab(
                     config = config,
                     stats = stats,
                     authorizedClients = authorizedClients,
@@ -189,16 +220,23 @@ fun ConnectAndToolsScreen(
                     onUpdateBindAll = onUpdateBindAll,
                     onUpdateAuthMode = onUpdateAuthMode,
                     onRegenerateToken = onRegenerateToken,
+                    onStartTunnel = onStartTunnel,
+                    onStopTunnel = onStopTunnel,
                     onUpdateTunnel = onUpdateTunnel,
                     onRevokeClient = onRevokeClient,
                     onTriggerOAuthDemo = onTriggerOAuthDemo,
                     onUpdateApiKeys = onUpdateApiKeys
                 )
-            } else {
-                McpToolsTab(
+                1 -> McpToolsTab(
                     config = config,
                     onToggleTool = onToggleTool,
                     onRunToolNow = onRunToolNow
+                )
+                else -> AppUpdatesTab(
+                    config = config,
+                    updateState = updateState,
+                    onCheckForUpdates = onCheckForUpdates,
+                    onSaveUpdateSettings = onSaveUpdateSettings
                 )
             }
         }
@@ -217,18 +255,23 @@ private fun ClientsAndTunnelTab(
     onUpdateBindAll: (Boolean) -> Unit,
     onUpdateAuthMode: (AuthMode) -> Unit,
     onRegenerateToken: () -> Unit,
-    onUpdateTunnel: (TunnelMode, String) -> Unit,
+    onStartTunnel: (String?) -> Unit,
+    onStopTunnel: () -> Unit,
+    onUpdateTunnel: (TunnelMode, String, String) -> Unit,
     onRevokeClient: (String) -> Unit,
     onTriggerOAuthDemo: () -> Unit,
     onUpdateApiKeys: (String, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
-    val guides = remember(config, stats.localIp) {
-        ClientConfigGenerator.buildClientGuides(config, stats.localIp)
+    val guides = remember(config, stats.localIp, stats.liveTunnelUrl) {
+        ClientConfigGenerator.buildClientGuides(config, stats.localIp, stats.liveTunnelUrl)
     }
+    val activeEndpoint = config.mcpEndpoint(stats.localIp, stats.liveTunnelUrl)
+    val isHttpsLive = config.hasPublicHttpsUrl(stats.liveTunnelUrl)
 
     var portInput by remember(config.port) { mutableStateOf(config.port.toString()) }
     var publicUrlInput by remember(config.customPublicUrl) { mutableStateOf(config.customPublicUrl) }
+    var subdomainInput by remember(config.tunnelSubdomain) { mutableStateOf(config.tunnelSubdomain) }
     var claudeKeyInput by remember(config.claudeApiKey) { mutableStateOf(config.claudeApiKey) }
     var claudeModelInput by remember(config.claudeModel) { mutableStateOf(config.claudeModel) }
     var openAiKeyInput by remember(config.openAiApiKey) { mutableStateOf(config.openAiApiKey) }
@@ -239,6 +282,233 @@ private fun ClientsAndTunnelTab(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Public HTTPS Tunnel URL Card (Top priority for linking Claude, ChatGPT & Gemini)
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(
+                    1.dp,
+                    if (isHttpsLive) MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                    else MaterialTheme.colorScheme.outlineVariant
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Public HTTPS Tunnel URL", style = MaterialTheme.typography.titleLarge)
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = when {
+                                isHttpsLive -> MaterialTheme.colorScheme.secondaryContainer
+                                stats.tunnelStatus == TunnelStatus.ERROR -> MaterialTheme.colorScheme.errorContainer
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ) {
+                            Text(
+                                text = when {
+                                    isHttpsLive -> "HTTPS LIVE"
+                                    config.tunnelMode == TunnelMode.BUILT_IN_HTTPS -> stats.tunnelStatus.label
+                                    else -> config.tunnelMode.label.uppercase()
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when {
+                                    isHttpsLive -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    stats.tunnelStatus == TunnelStatus.ERROR -> MaterialTheme.colorScheme.onErrorContainer
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Claude.ai, ChatGPT, and remote Gemini clients require a public HTTPS tunnel URL ending in /mcp. Use the built-in one-tap HTTPS tunnel below (no account or PC needed) or connect Cloudflare/ngrok.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    // Active Tunnel / MCP URL Box
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
+                            .clickable { copyText(context, "Tunnel MCP URL", activeEndpoint) },
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isHttpsLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isHttpsLive) "READY TO PASTE INTO CLAUDE / CHATGPT / GEMINI" else "CURRENT MCP URL",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isHttpsLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = if (stats.tunnelStatus == TunnelStatus.CONNECTING) {
+                                        "Allocating public https://*.loca.lt/mcp..."
+                                    } else {
+                                        activeEndpoint
+                                    },
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 12.5.sp,
+                                    color = if (isHttpsLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { copyText(context, "Tunnel MCP URL", activeEndpoint) },
+                                modifier = Modifier.testTag("copy_tunnel_url_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy tunnel URL",
+                                    tint = if (isHttpsLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TunnelMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = config.tunnelMode == mode,
+                                onClick = { onUpdateTunnel(mode, publicUrlInput, subdomainInput) },
+                                label = { Text(mode.label) }
+                            )
+                        }
+                    }
+
+                    if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                        OutlinedTextField(
+                            value = subdomainInput,
+                            onValueChange = { raw ->
+                                subdomainInput = raw.lowercase().filter { it.isLetterOrDigit() || it == '-' }.take(32)
+                            },
+                            label = { Text("Preferred Subdomain (optional)") },
+                            placeholder = { Text("e.g. my-android-mcp (leave blank for random)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (stats.tunnelStatus == TunnelStatus.ERROR && !stats.tunnelError.isNullOrBlank()) {
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.errorContainer
+                            ) {
+                                Text(
+                                    text = "Tunnel relay error: ${stats.tunnelError}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = { onStartTunnel(subdomainInput) },
+                                enabled = stats.tunnelStatus != TunnelStatus.CONNECTING,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("toggle_tunnel_button")
+                            ) {
+                                if (stats.tunnelStatus == TunnelStatus.CONNECTING) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Connecting Tunnel...")
+                                } else {
+                                    Text(if (isHttpsLive) "Reconnect Tunnel" else "Start HTTPS Tunnel")
+                                }
+                            }
+                            if (isHttpsLive || stats.tunnelStatus == TunnelStatus.CONNECTING) {
+                                OutlinedButton(
+                                    onClick = onStopTunnel,
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text("Stop")
+                                }
+                            }
+                        }
+                    } else {
+                        val cmd = ClientConfigGenerator.tunnelCommandHint(config.tunnelMode, config.port)
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = cmd,
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { copyText(context, "Tunnel Command", cmd) }) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy tunnel command")
+                                }
+                            }
+                        }
+
+                        if (config.tunnelMode != TunnelMode.LOCAL_LAN) {
+                            OutlinedTextField(
+                                value = publicUrlInput,
+                                onValueChange = { publicUrlInput = it },
+                                label = { Text("Public HTTPS Base URL") },
+                                placeholder = { Text("https://my-phone.trycloudflare.com") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = { onUpdateTunnel(config.tunnelMode, publicUrlInput, subdomainInput) },
+                                modifier = Modifier.align(Alignment.End)
+                            ) {
+                                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Save Tunnel URL")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Loopback Self-Test Card
         item {
             Card(
@@ -512,85 +782,6 @@ private fun ClientsAndTunnelTab(
             }
         }
 
-        // Tunneling Card (Cloudflare, ngrok, E2E HTTPS Relay)
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("Remote HTTPS Tunneling", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        text = "Cloud clients (Claude.ai & ChatGPT) require a public HTTPS URL. Run a tunnel pointing to port ${config.port} and paste its HTTPS base URL below so OAuth metadata & connector URLs update automatically.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        TunnelMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = config.tunnelMode == mode,
-                                onClick = { onUpdateTunnel(mode, publicUrlInput) },
-                                label = { Text(mode.label) }
-                            )
-                        }
-                    }
-
-                    val cmd = ClientConfigGenerator.tunnelCommandHint(config.tunnelMode, config.port)
-                    Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = cmd,
-                                fontFamily = MonoFontFamily,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(onClick = { copyText(context, "Tunnel Command", cmd) }) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy tunnel command")
-                            }
-                        }
-                    }
-
-                    if (config.tunnelMode != TunnelMode.LOCAL_LAN) {
-                        OutlinedTextField(
-                            value = publicUrlInput,
-                            onValueChange = { publicUrlInput = it },
-                            label = { Text("Public HTTPS Base URL") },
-                            placeholder = { Text("https://my-phone.trycloudflare.com") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(
-                            onClick = { onUpdateTunnel(config.tunnelMode, publicUrlInput) },
-                            modifier = Modifier.align(Alignment.End)
-                        ) {
-                            Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Save Tunnel URL")
-                        }
-                    }
-                }
-            }
-        }
-
         // Optional Direct AI Keys for Built-in Agent Tab (Claude & ChatGPT BYOK)
         item {
             Card(
@@ -757,38 +948,148 @@ private fun McpToolsTab(
     onToggleTool: (String, Boolean) -> Unit,
     onRunToolNow: (String, String) -> Unit
 ) {
-    val grouped = remember { McpToolRegistry.allTools.groupBy { it.category } }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedCategory = remember(selectedCategoryName) {
+        selectedCategoryName?.let { name -> ToolCategory.entries.firstOrNull { it.name == name } }
+    }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        ToolCategory.entries.forEach { category ->
-            val tools = grouped[category].orEmpty()
-            if (tools.isNotEmpty()) {
-                item(key = "header_${category.name}") {
-                    Text(
-                        text = category.label,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 6.dp)
+    val allTools = McpToolRegistry.allTools
+    val enabledCount = remember(config.disabledTools, config.readOnlyMode) {
+        allTools.count { tool ->
+            tool.name !in config.disabledTools && !(config.readOnlyMode && tool.isWriteAction)
+        }
+    }
+
+    val filteredTools = remember(searchQuery, selectedCategory) {
+        val q = searchQuery.trim().lowercase()
+        allTools.filter { tool ->
+            val matchesCategory = selectedCategory == null || tool.category == selectedCategory
+            val matchesQuery = q.isEmpty() ||
+                tool.name.lowercase().contains(q) ||
+                tool.title.lowercase().contains(q) ||
+                tool.description.lowercase().contains(q)
+            matchesCategory && matchesQuery
+        }
+    }
+    val grouped = remember(filteredTools) { filteredTools.groupBy { it.category } }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("mcp_tools_search_input"),
+                singleLine = true,
+                placeholder = { Text("Search ${allTools.size} MCP tools (tap, volume, alarm, settings...)") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "Search MCP tools"
                     )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Clear search"
+                            )
+                        }
+                    }
                 }
-                items(tools, key = { it.name }) { tool ->
-                    val enabled = tool.name !in config.disabledTools
-                    val blockedByReadOnly = config.readOnlyMode && tool.isWriteAction
-                    McpToolCard(
-                        tool = tool,
-                        enabled = enabled && !blockedByReadOnly,
-                        blockedByReadOnly = blockedByReadOnly,
-                        onToggle = { onToggleTool(tool.name, it) },
-                        onRun = { onRunToolNow(tool.name, tool.sampleArgsJson) }
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = selectedCategory == null,
+                    onClick = { selectedCategoryName = null },
+                    label = { Text("All (${allTools.size})") },
+                    modifier = Modifier.testTag("filter_tools_all")
+                )
+                ToolCategory.entries.forEach { category ->
+                    val count = remember(category) { allTools.count { it.category == category } }
+                    FilterChip(
+                        selected = selectedCategory == category,
+                        onClick = {
+                            selectedCategoryName = if (selectedCategory == category) null else category.name
+                        },
+                        label = { Text("${category.label} ($count)") },
+                        modifier = Modifier.testTag("filter_tools_${category.name.lowercase()}")
                     )
                 }
             }
+
+            Text(
+                text = "$enabledCount of ${allTools.size} tools active" +
+                    if (config.readOnlyMode) " (Read-Only Mode locks write actions)" else "",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
-        item { Spacer(Modifier.height(16.dp)) }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (filteredTools.isEmpty()) {
+                item(key = "empty_tools_state") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Text(
+                            text = "No MCP tools match \"$searchQuery\".",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                }
+            } else {
+                ToolCategory.entries.forEach { category ->
+                    val tools = grouped[category].orEmpty()
+                    if (tools.isNotEmpty()) {
+                        item(key = "header_${category.name}") {
+                            Text(
+                                text = "${category.label} (${tools.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                        items(tools, key = { it.name }) { tool ->
+                            val enabled = tool.name !in config.disabledTools
+                            val blockedByReadOnly = config.readOnlyMode && tool.isWriteAction
+                            McpToolCard(
+                                tool = tool,
+                                enabled = enabled && !blockedByReadOnly,
+                                blockedByReadOnly = blockedByReadOnly,
+                                onToggle = { onToggleTool(tool.name, it) },
+                                onRun = { onRunToolNow(tool.name, tool.sampleArgsJson) }
+                            )
+                        }
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(16.dp)) }
+        }
     }
 }
 

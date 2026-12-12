@@ -3,6 +3,7 @@ package com.example.mcp
 import android.util.Log
 import com.example.data.AppStateRegistry
 import com.example.data.AuthMode
+import com.example.data.TunnelMode
 import com.example.security.OAuthManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -110,18 +111,23 @@ class McpHttpServer(
                 }
             }
 
-            val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
-            val bodyBytes = if (contentLength > 0) {
-                val buf = ByteArray(contentLength)
-                var offset = 0
-                while (offset < contentLength) {
-                    val read = input.read(buf, offset, contentLength - offset)
-                    if (read <= 0) break
-                    offset += read
-                }
-                buf
+            val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+            val bodyBytes = if (isChunked) {
+                readChunkedBody(input)
             } else {
-                ByteArray(0)
+                val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
+                if (contentLength > 0) {
+                    val buf = ByteArray(contentLength)
+                    var offset = 0
+                    while (offset < contentLength) {
+                        val read = input.read(buf, offset, contentLength - offset)
+                        if (read <= 0) break
+                        offset += read
+                    }
+                    buf
+                } else {
+                    ByteArray(0)
+                }
             }
             val body = bodyBytes.toString(Charsets.UTF_8)
 
@@ -425,11 +431,16 @@ class McpHttpServer(
     private fun resolveBaseUrl(headers: Map<String, String>): String {
         val config = AppStateRegistry.config.value
         val stats = AppStateRegistry.runtimeStats.value
+        if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS && stats.liveTunnelUrl.startsWith("http")) {
+            return stats.liveTunnelUrl.trimEnd('/')
+        }
         val configured = config.customPublicUrl.trim().trimEnd('/')
-        if (configured.startsWith("http")) return configured
+        if (config.tunnelMode != TunnelMode.LOCAL_LAN && config.tunnelMode != TunnelMode.BUILT_IN_HTTPS && configured.startsWith("http")) {
+            return configured
+        }
         val proto = headers["x-forwarded-proto"] ?: "http"
         val host = headers["x-forwarded-host"] ?: headers["host"]
-        return if (!host.isNullOrBlank()) "$proto://$host" else config.effectiveBaseUrl(stats.localIp)
+        return if (!host.isNullOrBlank()) "$proto://$host" else config.effectiveBaseUrl(stats.localIp, stats.liveTunnelUrl)
     }
 
     private fun writeUnauthorized(output: OutputStream, baseUrl: String) {
@@ -467,6 +478,30 @@ class McpHttpServer(
         output.write(headersText.toByteArray(Charsets.UTF_8))
         if (bytes.isNotEmpty()) output.write(bytes)
         output.flush()
+    }
+
+    private fun readChunkedBody(input: BufferedInputStream): ByteArray {
+        val out = ByteArrayOutputStream()
+        while (out.size() < MAX_BODY_BYTES) {
+            val sizeLine = readLineCrlf(input) ?: break
+            val chunkSize = sizeLine.substringBefore(';').trim().toIntOrNull(16) ?: break
+            if (chunkSize <= 0) {
+                // Consume trailing CRLF / optional trailers
+                readLineCrlf(input)
+                break
+            }
+            val toRead = chunkSize.coerceAtMost(MAX_BODY_BYTES - out.size())
+            val buf = ByteArray(toRead)
+            var offset = 0
+            while (offset < toRead) {
+                val r = input.read(buf, offset, toRead - offset)
+                if (r <= 0) break
+                offset += r
+            }
+            out.write(buf, 0, offset)
+            readLineCrlf(input) // consume CRLF after chunk
+        }
+        return out.toByteArray()
     }
 
     private fun readLineCrlf(input: BufferedInputStream): String? {

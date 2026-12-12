@@ -42,8 +42,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -61,6 +64,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.configureAppCheck
 import com.example.auth.authStateFlow
+import com.example.auth.onGoogleSignInClicked
 import com.example.auth.signOutUser
 import com.example.data.AuditLogEntry
 import com.example.data.CloudSyncRepository
@@ -73,6 +77,7 @@ import com.example.ui.screens.ConnectAndToolsScreen
 import com.example.ui.screens.ControlDashboardScreen
 import com.example.ui.screens.PrivacyAndLogsScreen
 import com.example.ui.theme.RemoteMcpTheme
+import com.example.update.UpdateCheckState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -104,33 +109,46 @@ class MainActivity : ComponentActivity() {
 private fun AppNavigationRoot() {
     val auth = remember { Firebase.auth }
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    var continueWithoutSignIn by rememberSaveable { mutableStateOf(false) }
     val user = currentUser
 
-    if (user == null) {
-        AuthScreen(onAuthSuccess = { /* AuthStateListener updates currentUser reactively */ })
+    if (user == null && !continueWithoutSignIn) {
+        AuthScreen(
+            onAuthSuccess = { /* AuthStateListener updates currentUser reactively */ },
+            onContinueWithoutSignIn = { continueWithoutSignIn = true }
+        )
     } else {
-        // Key composition & ViewModel by uid so sign-out or account switching tears down listeners cleanly
-        key(user.uid) {
+        // Key composition & ViewModel by uid (or local_guest) so signing in/out or switching accounts
+        // cleanly creates/destroys Firestore listeners and never queries Firestore while signed out.
+        val sessionKey = user?.uid ?: "local_guest"
+        key(sessionKey) {
             val vm: MainViewModel = viewModel(
-                key = user.uid,
+                key = sessionKey,
                 factory = viewModelFactory {
                     initializer {
                         val app = checkNotNull(this[APPLICATION_KEY]) {
                             "APPLICATION_KEY missing from CreationExtras"
                         }
-                        val databaseId = app.getString(R.string.firestore_database_id)
-                        val db = FirebaseFirestore.getInstance(databaseId)
+                        val cloudRepo = if (user != null) {
+                            val databaseId = app.getString(R.string.firestore_database_id)
+                            CloudSyncRepository(FirebaseFirestore.getInstance(databaseId))
+                        } else {
+                            null
+                        }
                         MainViewModel(
                             appContext = app.applicationContext,
-                            cloudRepository = CloudSyncRepository(db),
-                            currentUserId = user.uid,
-                            currentUserDisplayName = user.displayName.orEmpty(),
-                            currentUserEmail = user.email.orEmpty()
+                            cloudRepository = cloudRepo,
+                            currentUserId = user?.uid,
+                            currentUserDisplayName = user?.displayName.orEmpty(),
+                            currentUserEmail = user?.email.orEmpty()
                         )
                     }
                 }
             )
-            RemoteMcpAppShell(vm = vm)
+            RemoteMcpAppShell(
+                vm = vm,
+                onSignOutToAuth = { continueWithoutSignIn = false }
+            )
         }
     }
 }
@@ -150,11 +168,38 @@ private val NAV_ITEMS = listOf(
 )
 
 @Composable
-private fun RemoteMcpAppShell(vm: MainViewModel) {
+private fun RemoteMcpAppShell(
+    vm: MainViewModel,
+    onSignOutToAuth: () -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    var isSigningIn by remember { mutableStateOf(false) }
+    var authError by remember { mutableStateOf<String?>(null) }
+
+    fun triggerGoogleSignIn() {
+        if (isSigningIn) return
+        authError = null
+        isSigningIn = true
+        onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {
+                isSigningIn = false
+            },
+            onAuthError = { err ->
+                isSigningIn = false
+                authError = err
+            },
+            scope = scope,
+            onAuthCancelled = {
+                isSigningIn = false
+            }
+        )
+    }
 
     val selectedDest by vm.selectedDestination.collectAsStateWithLifecycle()
     val config by vm.config.collectAsStateWithLifecycle()
@@ -172,6 +217,9 @@ private fun RemoteMcpAppShell(vm: MainViewModel) {
     val privacySandbox by vm.privacySandbox.collectAsStateWithLifecycle()
     val chatMessages by vm.chatMessages.collectAsStateWithLifecycle()
     val isAgentBusy by vm.isAgentBusy.collectAsStateWithLifecycle()
+    val updateState by vm.updateState.collectAsStateWithLifecycle()
+    val selectedConnectSubTab by vm.selectedConnectSubTab.collectAsStateWithLifecycle()
+    val hasAppUpdate = updateState is UpdateCheckState.UpdateAvailable
 
     val mergedAuditLogs = remember(localAuditLogs, cloudAuditLogsState) {
         val cloudEntries = (cloudAuditLogsState as? CloudUiState.Success)?.data.orEmpty().map { doc ->
@@ -238,7 +286,11 @@ private fun RemoteMcpAppShell(vm: MainViewModel) {
                                     NavIconWithBadge(
                                         item = item,
                                         selected = selected,
-                                        pendingCount = if (item.destination == AppDestination.CONTROL) pendingApprovals.size else 0
+                                        pendingCount = when (item.destination) {
+                                            AppDestination.CONTROL -> pendingApprovals.size
+                                            AppDestination.CONNECT -> if (hasAppUpdate) 1 else 0
+                                            else -> 0
+                                        }
                                     )
                                 },
                                 label = { Text(stringResource(item.labelRes)) }
@@ -265,7 +317,11 @@ private fun RemoteMcpAppShell(vm: MainViewModel) {
                                     NavIconWithBadge(
                                         item = item,
                                         selected = selected,
-                                        pendingCount = if (item.destination == AppDestination.CONTROL) pendingApprovals.size else 0
+                                        pendingCount = when (item.destination) {
+                                            AppDestination.CONTROL -> pendingApprovals.size
+                                            AppDestination.CONNECT -> if (hasAppUpdate) 1 else 0
+                                            else -> 0
+                                        }
                                     )
                                 },
                                 label = { Text(stringResource(item.labelRes)) }
@@ -281,12 +337,21 @@ private fun RemoteMcpAppShell(vm: MainViewModel) {
                             stats = stats,
                             readiness = readiness,
                             pendingApprovals = pendingApprovals,
+                            isSignedIn = vm.isSignedIn,
+                            isSigningIn = isSigningIn,
                             userDisplayName = vm.currentUserDisplayName,
                             userEmail = vm.currentUserEmail,
                             cloudSyncError = cloudSyncError,
+                            authError = authError,
                             onDismissCloudError = vm::dismissCloudSyncError,
-                            onSignOut = { signOutUser(credentialManager, scope) },
+                            onDismissAuthError = { authError = null },
+                            onSignInWithGoogle = ::triggerGoogleSignIn,
+                            onSignOut = {
+                                onSignOutToAuth()
+                                signOutUser(credentialManager, scope)
+                            },
                             onToggleServer = vm::toggleServer,
+                            onStartTunnel = { vm.startBuiltInTunnel() },
                             onOpenAccessibilitySettings = { launchSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
                             onOpenNotificationSettings = { launchSystemSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) },
                             onOpenBatterySettings = { launchSystemSettings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) },
@@ -300,18 +365,23 @@ private fun RemoteMcpAppShell(vm: MainViewModel) {
                             onToggleReadOnly = vm::toggleReadOnlyMode,
                             onTogglePrivacy = vm::togglePrivacyEnabled,
                             onSelectTokenOptimization = vm::updateTokenOptimization,
-                            onOpenConnectTab = { vm.selectDestination(AppDestination.CONNECT) }
+                            onOpenConnectTab = { vm.selectDestination(AppDestination.CONNECT) },
+                            updateState = updateState,
+                            onCheckForUpdates = { vm.checkForAppUpdates() },
+                            onOpenUpdatesSection = vm::openUpdatesSection
                         )
 
                         AppDestination.AGENT -> AiAgentScreen(
                             config = config,
                             messages = chatMessages,
                             savedMacrosState = savedMacrosState,
+                            isSignedIn = vm.isSignedIn,
                             isBusy = isAgentBusy,
                             onSelectProvider = vm::selectAiProvider,
                             onSendPrompt = vm::sendAgentMessage,
                             onSaveMacro = { title, prompt -> vm.saveAutomationMacro(title, prompt) },
                             onDeleteMacro = vm::deleteAutomationMacro,
+                            onSignInWithGoogle = ::triggerGoogleSignIn,
                             onClearChat = vm::clearChat,
                             onOpenApiKeys = { vm.selectDestination(AppDestination.CONNECT) }
                         )
@@ -323,11 +393,18 @@ private fun RemoteMcpAppShell(vm: MainViewModel) {
                             loopbackTest = loopbackTest,
                             isRunningSelfTest = isRunningSelfTest,
                             toolTestOutput = toolTestOutput,
+                            selectedSubTab = selectedConnectSubTab,
+                            updateState = updateState,
+                            onSelectSubTab = vm::selectConnectSubTab,
+                            onCheckForUpdates = { vm.checkForAppUpdates() },
+                            onSaveUpdateSettings = vm::saveUpdateSettings,
                             onRunSelfTest = vm::runLoopbackSelfTest,
                             onUpdatePort = vm::updatePort,
                             onUpdateBindAll = vm::updateBindAllInterfaces,
                             onUpdateAuthMode = vm::updateAuthMode,
                             onRegenerateToken = vm::regenerateBearerToken,
+                            onStartTunnel = vm::startBuiltInTunnel,
+                            onStopTunnel = vm::stopBuiltInTunnel,
                             onUpdateTunnel = vm::updateTunnelConfig,
                             onRevokeClient = vm::revokeAuthorizedClient,
                             onTriggerOAuthDemo = {

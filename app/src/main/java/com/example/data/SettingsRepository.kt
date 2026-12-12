@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -27,6 +28,7 @@ class SettingsRepository(private val context: Context) {
         val BEARER_TOKEN = stringPreferencesKey("bearer_token")
         val TUNNEL_MODE = stringPreferencesKey("tunnel_mode")
         val CUSTOM_PUBLIC_URL = stringPreferencesKey("custom_public_url")
+        val TUNNEL_SUBDOMAIN = stringPreferencesKey("tunnel_subdomain")
         val TOKEN_OPTIMIZATION = stringPreferencesKey("token_optimization")
         val READ_ONLY_MODE = booleanPreferencesKey("read_only_mode")
         val DISABLED_TOOLS = stringSetPreferencesKey("disabled_tools")
@@ -41,6 +43,10 @@ class SettingsRepository(private val context: Context) {
         val CLAUDE_MODEL = stringPreferencesKey("claude_model")
         val OPENAI_API_KEY = stringPreferencesKey("openai_api_key")
         val OPENAI_MODEL = stringPreferencesKey("openai_model")
+
+        val GITHUB_UPDATE_REPO = stringPreferencesKey("github_update_repo")
+        val GITHUB_UPDATE_TOKEN = stringPreferencesKey("github_update_token")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
     }
 
     val configFlow: Flow<ServerConfig> = context.remoteMcpDataStore.data.map { prefs ->
@@ -49,7 +55,7 @@ class SettingsRepository(private val context: Context) {
         val authMode = prefs[Keys.AUTH_MODE]?.let { runCatching { AuthMode.valueOf(it) }.getOrNull() }
             ?: AuthMode.OAUTH_2_1
         val tunnelMode = prefs[Keys.TUNNEL_MODE]?.let { runCatching { TunnelMode.valueOf(it) }.getOrNull() }
-            ?: TunnelMode.LOCAL_LAN
+            ?: TunnelMode.BUILT_IN_HTTPS
         val tokenOpt = prefs[Keys.TOKEN_OPTIMIZATION]
             ?.let { runCatching { TokenOptimizationLevel.valueOf(it) }.getOrNull() }
             ?: TokenOptimizationLevel.BALANCED
@@ -72,6 +78,7 @@ class SettingsRepository(private val context: Context) {
             bearerToken = defaultToken,
             tunnelMode = tunnelMode,
             customPublicUrl = prefs[Keys.CUSTOM_PUBLIC_URL] ?: "",
+            tunnelSubdomain = prefs[Keys.TUNNEL_SUBDOMAIN] ?: "",
             tokenOptimization = tokenOpt,
             readOnlyMode = prefs[Keys.READ_ONLY_MODE] ?: false,
             disabledTools = prefs[Keys.DISABLED_TOOLS] ?: emptySet(),
@@ -85,7 +92,10 @@ class SettingsRepository(private val context: Context) {
             claudeApiKey = prefs[Keys.CLAUDE_API_KEY] ?: "",
             claudeModel = prefs[Keys.CLAUDE_MODEL] ?: "claude-sonnet-4-20250514",
             openAiApiKey = prefs[Keys.OPENAI_API_KEY] ?: "",
-            openAiModel = prefs[Keys.OPENAI_MODEL] ?: "gpt-4o-mini"
+            openAiModel = prefs[Keys.OPENAI_MODEL] ?: "gpt-4o-mini",
+            githubUpdateRepo = (prefs[Keys.GITHUB_UPDATE_REPO] ?: "").ifBlank { BuildConfig.DEFAULT_GITHUB_REPO },
+            githubUpdateToken = prefs[Keys.GITHUB_UPDATE_TOKEN] ?: "",
+            autoCheckUpdatesOnLaunch = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
         )
     }
 
@@ -110,6 +120,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.BEARER_TOKEN] = updated.bearerToken
             prefs[Keys.TUNNEL_MODE] = updated.tunnelMode.name
             prefs[Keys.CUSTOM_PUBLIC_URL] = updated.customPublicUrl
+            prefs[Keys.TUNNEL_SUBDOMAIN] = updated.tunnelSubdomain
             prefs[Keys.TOKEN_OPTIMIZATION] = updated.tokenOptimization.name
             prefs[Keys.READ_ONLY_MODE] = updated.readOnlyMode
             prefs[Keys.DISABLED_TOOLS] = updated.disabledTools
@@ -122,6 +133,9 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.CLAUDE_MODEL] = updated.claudeModel
             prefs[Keys.OPENAI_API_KEY] = updated.openAiApiKey
             prefs[Keys.OPENAI_MODEL] = updated.openAiModel
+            prefs[Keys.GITHUB_UPDATE_REPO] = updated.githubUpdateRepo
+            prefs[Keys.GITHUB_UPDATE_TOKEN] = updated.githubUpdateToken
+            prefs[Keys.AUTO_CHECK_UPDATES] = updated.autoCheckUpdatesOnLaunch
         }
         AppStateRegistry.updateConfig(updated)
     }
