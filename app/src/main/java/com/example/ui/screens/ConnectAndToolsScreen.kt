@@ -104,6 +104,8 @@ fun ConnectAndToolsScreen(
     onSelectSubTab: (Int) -> Unit,
     onCheckForUpdates: () -> Unit,
     onSaveUpdateSettings: (String, String, Boolean) -> Unit,
+    onOpenUpdatePrompt: () -> Unit,
+    onClearSkippedVersion: () -> Unit,
     onRunSelfTest: () -> Unit,
     onUpdatePort: (Int) -> Unit,
     onUpdateBindAll: (Boolean) -> Unit,
@@ -241,7 +243,9 @@ fun ConnectAndToolsScreen(
                     config = config,
                     updateState = updateState,
                     onCheckForUpdates = onCheckForUpdates,
-                    onSaveUpdateSettings = onSaveUpdateSettings
+                    onSaveUpdateSettings = onSaveUpdateSettings,
+                    onOpenUpdatePrompt = onOpenUpdatePrompt,
+                    onClearSkippedVersion = onClearSkippedVersion
                 )
             }
         }

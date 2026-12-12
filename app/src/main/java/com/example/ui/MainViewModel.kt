@@ -197,6 +197,11 @@ class MainViewModel(
     private val _updateState = MutableStateFlow<UpdateCheckState>(UpdateCheckState.Idle)
     val updateState: StateFlow<UpdateCheckState> = _updateState.asStateFlow()
 
+    private val _showUpdatePromptDialog = MutableStateFlow(false)
+    val showUpdatePromptDialog: StateFlow<Boolean> = _showUpdatePromptDialog.asStateFlow()
+
+    private var dismissedUpdateTagThisSession: String? = null
+
     private val _tunnelProbeState = MutableStateFlow(TunnelProbeState())
     val tunnelProbeState: StateFlow<TunnelProbeState> = _tunnelProbeState.asStateFlow()
 
@@ -267,7 +272,11 @@ class MainViewModel(
             if (loaded.autoCheckUpdatesOnLaunch &&
                 (loaded.githubUpdateRepo.isNotBlank() || BuildConfig.DEFAULT_GITHUB_REPO.isNotBlank())
             ) {
-                checkForAppUpdates(loaded.githubUpdateRepo, loaded.githubUpdateToken)
+                checkForAppUpdates(
+                    repoOverride = loaded.githubUpdateRepo,
+                    tokenOverride = loaded.githubUpdateToken,
+                    isManualCheck = false
+                )
             }
 
             settingsRepo.configFlow.collect { latest ->
@@ -545,7 +554,8 @@ class MainViewModel(
 
     fun checkForAppUpdates(
         repoOverride: String? = null,
-        tokenOverride: String? = null
+        tokenOverride: String? = null,
+        isManualCheck: Boolean = true
     ) {
         if (_updateState.value is UpdateCheckState.Checking) return
         val cfg = config.value
@@ -553,7 +563,9 @@ class MainViewModel(
         val token = tokenOverride ?: cfg.githubUpdateToken
         viewModelScope.launch {
             _updateState.value = UpdateCheckState.Checking
-            _updateState.value = AppUpdateChecker.checkForUpdates(repo, token)
+            val result = AppUpdateChecker.checkForUpdates(repo, token)
+            _updateState.value = result
+            maybeTriggerUpdatePrompt(result, isManualCheck)
         }
     }
 
@@ -569,7 +581,49 @@ class MainViewModel(
                 )
             }
             _updateState.value = UpdateCheckState.Checking
-            _updateState.value = AppUpdateChecker.checkForUpdates(normalized, cleanToken)
+            val result = AppUpdateChecker.checkForUpdates(normalized, cleanToken)
+            _updateState.value = result
+            maybeTriggerUpdatePrompt(result, isManualCheck = true)
+        }
+    }
+
+    private fun maybeTriggerUpdatePrompt(result: UpdateCheckState, isManualCheck: Boolean) {
+        if (result !is UpdateCheckState.UpdateAvailable) return
+        val tag = result.release.tagName
+        val isSkipped = tag.isNotBlank() && tag.equals(config.value.skippedUpdateTag, ignoreCase = true)
+        val isDismissedThisSession = tag.isNotBlank() && tag.equals(dismissedUpdateTagThisSession, ignoreCase = true)
+        if (isManualCheck || (!isSkipped && !isDismissedThisSession)) {
+            _showUpdatePromptDialog.value = true
+        }
+    }
+
+    fun openUpdatePromptNow() {
+        if (_updateState.value is UpdateCheckState.UpdateAvailable) {
+            _showUpdatePromptDialog.value = true
+        }
+    }
+
+    fun dismissUpdatePrompt() {
+        val currentTag = (_updateState.value as? UpdateCheckState.UpdateAvailable)?.release?.tagName
+        if (!currentTag.isNullOrBlank()) {
+            dismissedUpdateTagThisSession = currentTag
+        }
+        _showUpdatePromptDialog.value = false
+    }
+
+    fun skipUpdateVersion(tagName: String) {
+        val cleanTag = tagName.trim()
+        dismissedUpdateTagThisSession = cleanTag
+        _showUpdatePromptDialog.value = false
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(skippedUpdateTag = cleanTag) }
+        }
+    }
+
+    fun clearSkippedUpdateVersion() {
+        dismissedUpdateTagThisSession = null
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(skippedUpdateTag = "") }
         }
     }
 

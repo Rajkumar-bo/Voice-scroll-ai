@@ -49,6 +49,7 @@ class SettingsRepository(private val context: Context) {
         val GITHUB_UPDATE_REPO = stringPreferencesKey("github_update_repo")
         val GITHUB_UPDATE_TOKEN = stringPreferencesKey("github_update_token")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val SKIPPED_UPDATE_TAG = stringPreferencesKey("skipped_update_tag")
 
         val OAUTH_DEFAULT_SCOPES = stringSetPreferencesKey("oauth_default_scopes")
         val OAUTH_REQUIRE_PKCE = booleanPreferencesKey("oauth_require_pkce_s256")
@@ -121,6 +122,7 @@ class SettingsRepository(private val context: Context) {
             githubUpdateRepo = (prefs[Keys.GITHUB_UPDATE_REPO] ?: "").ifBlank { BuildConfig.DEFAULT_GITHUB_REPO },
             githubUpdateToken = prefs[Keys.GITHUB_UPDATE_TOKEN] ?: "",
             autoCheckUpdatesOnLaunch = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            skippedUpdateTag = prefs[Keys.SKIPPED_UPDATE_TAG] ?: "",
             oauthSecurity = oauthPolicy
         )
     }
@@ -162,6 +164,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.GITHUB_UPDATE_REPO] = updated.githubUpdateRepo
             prefs[Keys.GITHUB_UPDATE_TOKEN] = updated.githubUpdateToken
             prefs[Keys.AUTO_CHECK_UPDATES] = updated.autoCheckUpdatesOnLaunch
+            prefs[Keys.SKIPPED_UPDATE_TAG] = updated.skippedUpdateTag
             prefs[Keys.OAUTH_DEFAULT_SCOPES] = updated.oauthSecurity.defaultScopes.map { it.id }.toSet()
             prefs[Keys.OAUTH_REQUIRE_PKCE] = updated.oauthSecurity.requirePkceS256
             prefs[Keys.OAUTH_ALLOW_DCR] = updated.oauthSecurity.allowDynamicRegistration

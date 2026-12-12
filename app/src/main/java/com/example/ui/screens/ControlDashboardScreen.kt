@@ -120,6 +120,7 @@ fun ControlDashboardScreen(
     updateState: UpdateCheckState,
     onCheckForUpdates: () -> Unit,
     onOpenUpdatesSection: () -> Unit,
+    onOpenUpdatePrompt: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -206,7 +207,8 @@ fun ControlDashboardScreen(
                     config = config,
                     updateState = updateState,
                     onCheckForUpdates = onCheckForUpdates,
-                    onOpenUpdatesSection = onOpenUpdatesSection
+                    onOpenUpdatesSection = onOpenUpdatesSection,
+                    onOpenUpdatePrompt = onOpenUpdatePrompt
                 )
             }
 

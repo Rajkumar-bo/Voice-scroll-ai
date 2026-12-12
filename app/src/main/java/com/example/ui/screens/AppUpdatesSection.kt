@@ -1,9 +1,14 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,22 +24,29 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,14 +67,15 @@ import com.example.ui.theme.MonoFontFamily
 import com.example.update.AppUpdateChecker
 import com.example.update.GitHubReleaseInfo
 import com.example.update.UpdateCheckState
-import java.util.Locale
 
 @Composable
 fun AppUpdatesTab(
     config: ServerConfig,
     updateState: UpdateCheckState,
     onCheckForUpdates: () -> Unit,
-    onSaveUpdateSettings: (repo: String, token: String, autoCheck: Boolean) -> Unit
+    onSaveUpdateSettings: (repo: String, token: String, autoCheck: Boolean) -> Unit,
+    onOpenUpdatePrompt: () -> Unit = {},
+    onClearSkippedVersion: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var repoInput by remember(config.githubUpdateRepo) { mutableStateOf(config.githubUpdateRepo) }
@@ -70,6 +83,14 @@ fun AppUpdatesTab(
     var autoCheck by remember(config.autoCheckUpdatesOnLaunch) { mutableStateOf(config.autoCheckUpdatesOnLaunch) }
 
     val normalizedPreview = remember(repoInput) { AppUpdateChecker.normalizeRepoSlug(repoInput) }
+    val recentReleases = remember(updateState) {
+        when (updateState) {
+            is UpdateCheckState.UpdateAvailable -> updateState.recentReleases
+            is UpdateCheckState.UpToDate -> updateState.recentReleases
+            is UpdateCheckState.BuildInProgress -> updateState.recentReleases
+            else -> emptyList()
+        }
+    }
 
     fun openGitHubUrl(url: String, fallbackError: String) {
         val opened = AppUpdateChecker.openTrustedGitHubUrl(context, url)
@@ -86,13 +107,26 @@ fun AppUpdatesTab(
         // 1. Live Update Status Hero Card
         item {
             UpdateStatusHeroCard(
+                config = config,
                 updateState = updateState,
                 onCheckNow = onCheckForUpdates,
+                onOpenUpdatePrompt = onOpenUpdatePrompt,
+                onClearSkippedVersion = onClearSkippedVersion,
                 onOpenUrl = { url -> openGitHubUrl(url, "Could not open GitHub link.") }
             )
         }
 
-        // 2. GitHub Repository Configuration Card
+        // 2. Recent GitHub Releases History (when metadata fetched)
+        if (recentReleases.isNotEmpty()) {
+            item {
+                RecentReleasesCard(
+                    releases = recentReleases,
+                    onOpenUrl = { url -> openGitHubUrl(url, "Could not open GitHub release link.") }
+                )
+            }
+        }
+
+        // 3. GitHub Repository Configuration Card
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -172,11 +206,11 @@ fun AppUpdatesTab(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Auto-check on app launch",
+                                text = "Auto-check & prompt on launch",
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Text(
-                                text = "Check GitHub Releases automatically whenever you open Remote MCP",
+                                text = "Fetch latest GitHub Releases automatically and prompt when a newer APK is ready",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -207,7 +241,7 @@ fun AppUpdatesTab(
             }
         }
 
-        // 3. Push-to-GitHub One-Click Pipeline Guide
+        // 4. Push-to-GitHub One-Click Pipeline Guide
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -233,12 +267,12 @@ fun AppUpdatesTab(
                     PipelineStepRow(
                         number = "2",
                         title = "GitHub Actions Builds & Publishes APK",
-                        detail = "Every push auto-increments the version, builds the signed APK, and publishes a new GitHub Release (~2–4 min)."
+                        detail = "Every push auto-increments the version, builds the signed APK with SHA-256 verification, and publishes a new GitHub Release (~2–4 min)."
                     )
                     PipelineStepRow(
                         number = "3",
-                        title = "Tap Update on Your Phone",
-                        detail = "Open this Updates tab (or the Dashboard banner) and tap Update App to download and install the latest APK."
+                        title = "Prompted Automatically on Your Phone",
+                        detail = "Remote MCP checks the latest release metadata on launch and prompts you to download and install the new APK directly."
                     )
                 }
             }
@@ -248,12 +282,17 @@ fun AppUpdatesTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UpdateStatusHeroCard(
+    config: ServerConfig,
     updateState: UpdateCheckState,
     onCheckNow: () -> Unit,
+    onOpenUpdatePrompt: () -> Unit,
+    onClearSkippedVersion: () -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val borderColor = when (updateState) {
         is UpdateCheckState.UpdateAvailable -> MaterialTheme.colorScheme.secondary
         is UpdateCheckState.BuildInProgress -> MaterialTheme.colorScheme.primary
@@ -298,7 +337,7 @@ private fun UpdateStatusHeroCard(
                     )
                     Column {
                         Text(
-                            text = "App Updates",
+                            text = "GitHub Releases Checker",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -315,7 +354,7 @@ private fun UpdateStatusHeroCard(
                     onClick = onCheckNow,
                     enabled = updateState !is UpdateCheckState.Checking,
                     modifier = Modifier
-                        .height(44.dp)
+                        .height(48.dp)
                         .testTag("check_updates_now_button"),
                     contentPadding = PaddingValues(horizontal = 12.dp)
                 ) {
@@ -332,10 +371,41 @@ private fun UpdateStatusHeroCard(
                 }
             }
 
+            if (config.skippedUpdateTag.isNotBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Launch prompt muted for ${config.skippedUpdateTag}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onClearSkippedVersion,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("clear_skipped_update_button")
+                        ) {
+                            Text("Unmute")
+                        }
+                    }
+                }
+            }
+
             when (updateState) {
                 UpdateCheckState.Idle -> {
                     Text(
-                        text = "Tap Check to query your GitHub Releases and live GitHub Actions workflow status.",
+                        text = "Tap Check to fetch the latest GitHub Release APK metadata and live GitHub Actions workflow status.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -347,7 +417,7 @@ private fun UpdateStatusHeroCard(
                         color = MaterialTheme.colorScheme.surfaceContainerLow
                     ) {
                         Text(
-                            text = "No GitHub repository linked yet. Push this project to GitHub from Google AI Studio, then enter your owner/repo below to enable one-tap updates.",
+                            text = "No GitHub repository linked yet. Push this project to GitHub from Google AI Studio, then enter your owner/repo below to enable automatic release checks.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(12.dp)
@@ -362,7 +432,7 @@ private fun UpdateStatusHeroCard(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Text(
-                            text = "Checking GitHub Actions & latest APK release...",
+                            text = "Fetching GitHub Releases APK metadata & build status...",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -408,7 +478,7 @@ private fun UpdateStatusHeroCard(
                             )
                             OutlinedButton(
                                 onClick = { onOpenUrl(updateState.latestRun.htmlUrl) },
-                                modifier = Modifier.height(44.dp)
+                                modifier = Modifier.height(48.dp)
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -438,7 +508,7 @@ private fun UpdateStatusHeroCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -461,17 +531,9 @@ private fun UpdateStatusHeroCard(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                            val sizeLabel = formatBytesMb(rel.apkSizeBytes)
-                            Text(
-                                text = buildString {
-                                    append("Version ${rel.versionName}")
-                                    rel.remoteVersionCode?.let { append(" (Build $it)") }
-                                    if (sizeLabel != null) append(" • $sizeLabel")
-                                },
-                                fontFamily = MonoFontFamily,
-                                fontSize = 11.5.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+
+                            ReleaseMetadataPanel(release = rel, context = context)
+
                             if (rel.releaseNotes.isNotBlank()) {
                                 Text(
                                     text = rel.releaseNotes.take(360),
@@ -486,9 +548,10 @@ private fun UpdateStatusHeroCard(
 
                     ReleaseActionButtons(
                         release = rel,
-                        primaryLabel = "Update to v${rel.versionName} (Download APK)",
+                        primaryLabel = "Download & Install v${rel.versionName}",
                         isPrimaryHighlight = true,
-                        onOpenUrl = onOpenUrl
+                        onOpenUrl = onOpenUrl,
+                        onOpenPrompt = onOpenUpdatePrompt
                     )
                 }
 
@@ -502,7 +565,7 @@ private fun UpdateStatusHeroCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
                                 text = if (rel != null) {
@@ -513,6 +576,9 @@ private fun UpdateStatusHeroCard(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (rel != null) {
+                                ReleaseMetadataPanel(release = rel, context = context)
+                            }
                             updateState.latestRun?.let { run ->
                                 Text(
                                     text = "Last GitHub Action: ${run.name} (${run.conclusion ?: run.status})",
@@ -534,7 +600,7 @@ private fun UpdateStatusHeroCard(
                     } else {
                         OutlinedButton(
                             onClick = { onOpenUrl("https://github.com/${updateState.repoSlug}/actions") },
-                            modifier = Modifier.height(44.dp)
+                            modifier = Modifier.height(48.dp)
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
@@ -562,7 +628,7 @@ private fun UpdateStatusHeroCard(
                             updateState.actionsUrl?.let { url ->
                                 OutlinedButton(
                                     onClick = { onOpenUrl(url) },
-                                    modifier = Modifier.height(44.dp)
+                                    modifier = Modifier.height(48.dp)
                                 ) {
                                     Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -577,12 +643,243 @@ private fun UpdateStatusHeroCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReleaseMetadataPanel(
+    release: GitHubReleaseInfo,
+    context: Context
+) {
+    val sizeLabel = AppUpdateChecker.formatBytesMb(release.apkSizeBytes)
+    val dateLabel = AppUpdateChecker.formatPublishedDate(release.publishedAt)
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (!release.apkAssetName.isNullOrBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Inventory2,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = release.apkAssetName,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = buildString {
+                    append("v${release.versionName}")
+                    release.remoteVersionCode?.let { append(" (#$it)") }
+                },
+                fontFamily = MonoFontFamily,
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (sizeLabel != null) {
+                Text(
+                    text = "• $sizeLabel",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (dateLabel.isNotBlank()) {
+                Text(
+                    text = "• $dateLabel",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (release.apkDownloadCount > 0) {
+                Text(
+                    text = "• ${release.apkDownloadCount} downloads",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        if (!release.apkSha256.isNullOrBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.VerifiedUser,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "SHA-256: ${release.apkSha256.take(14)}…${release.apkSha256.takeLast(10)}",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 10.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("APK SHA-256", release.apkSha256))
+                        Toast.makeText(context, "SHA-256 hash copied", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("copy_release_sha256_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy SHA-256 checksum",
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentReleasesCard(
+    releases: List<GitHubReleaseInfo>,
+    onOpenUrl: (String) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Recent GitHub Releases (${releases.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            releases.forEachIndexed { idx, rel ->
+                if (idx > 0) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                }
+                val sizeLabel = AppUpdateChecker.formatBytesMb(rel.apkSizeBytes)
+                val dateLabel = AppUpdateChecker.formatPublishedDate(rel.publishedAt)
+                val downloadTarget = rel.apkDownloadUrl ?: rel.htmlUrl
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = rel.tagName.ifBlank { rel.releaseName },
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.5.sp
+                            )
+                            rel.remoteVersionCode?.let { code ->
+                                Text(
+                                    text = "#$code",
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (rel.isPrerelease) {
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = MaterialTheme.colorScheme.tertiaryContainer
+                                ) {
+                                    Text(
+                                        text = "PRE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 9.sp,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = buildList {
+                                if (sizeLabel != null) add(sizeLabel)
+                                if (dateLabel.isNotBlank()) add(dateLabel)
+                                if (rel.apkDownloadCount > 0) add("${rel.apkDownloadCount} dl")
+                            }.joinToString(" • ").ifBlank { rel.releaseName },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (downloadTarget.isNotBlank()) {
+                        IconButton(
+                            onClick = { onOpenUrl(downloadTarget) },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("recent_release_download_${rel.tagName}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudDownload,
+                                contentDescription = "Download ${rel.tagName} APK",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ReleaseActionButtons(
     release: GitHubReleaseInfo,
     primaryLabel: String,
     isPrimaryHighlight: Boolean,
-    onOpenUrl: (String) -> Unit
+    onOpenUrl: (String) -> Unit,
+    onOpenPrompt: (() -> Unit)? = null
 ) {
     val targetUrl = release.apkDownloadUrl ?: release.htmlUrl
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -612,16 +909,35 @@ private fun ReleaseActionButtons(
             }
         }
 
-        if (release.htmlUrl.isNotBlank() && release.htmlUrl != targetUrl) {
-            OutlinedButton(
-                onClick = { onOpenUrl(release.htmlUrl) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("View GitHub Release Page")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (onOpenPrompt != null) {
+                OutlinedButton(
+                    onClick = onOpenPrompt,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("open_update_prompt_button")
+                ) {
+                    Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Install Prompt", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            if (release.htmlUrl.isNotBlank() && release.htmlUrl != targetUrl) {
+                OutlinedButton(
+                    onClick = { onOpenUrl(release.htmlUrl) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Release Page", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
@@ -671,9 +987,9 @@ fun DashboardAppUpdateCard(
     config: ServerConfig,
     updateState: UpdateCheckState,
     onCheckForUpdates: () -> Unit,
-    onOpenUpdatesSection: () -> Unit
+    onOpenUpdatesSection: () -> Unit,
+    onOpenUpdatePrompt: () -> Unit = {}
 ) {
-    val context = LocalContext.current
     val isAvailable = updateState is UpdateCheckState.UpdateAvailable
     val isBuilding = updateState is UpdateCheckState.BuildInProgress
 
@@ -728,7 +1044,11 @@ fun DashboardAppUpdateCard(
                         )
                         Text(
                             text = when (updateState) {
-                                is UpdateCheckState.UpdateAvailable -> "Tap Update Now to download the latest APK built from GitHub."
+                                is UpdateCheckState.UpdateAvailable -> {
+                                    val sz = AppUpdateChecker.formatBytesMb(updateState.release.apkSizeBytes)
+                                    val extra = if (sz != null) " ($sz)" else ""
+                                    "New GitHub Release APK ready$extra. Tap Review & Update to install."
+                                }
                                 is UpdateCheckState.BuildInProgress -> "GitHub Actions is building your latest push right now."
                                 is UpdateCheckState.UpToDate -> updateState.repoSlug
                                 is UpdateCheckState.Checking -> "Checking GitHub Releases..."
@@ -749,21 +1069,16 @@ fun DashboardAppUpdateCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (updateState is UpdateCheckState.UpdateAvailable) {
-                    val targetUrl = updateState.release.apkDownloadUrl ?: updateState.release.htmlUrl
                     Button(
-                        onClick = {
-                            if (!AppUpdateChecker.openTrustedGitHubUrl(context, targetUrl)) {
-                                Toast.makeText(context, "Unable to open GitHub APK link.", Toast.LENGTH_SHORT).show()
-                            }
-                        },
+                        onClick = onOpenUpdatePrompt,
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp)
+                            .height(48.dp)
                             .testTag("dashboard_update_now_button")
                     ) {
                         Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Update Now")
+                        Text("Review & Update")
                     }
                 } else {
                     OutlinedButton(
@@ -777,7 +1092,7 @@ fun DashboardAppUpdateCard(
                         enabled = updateState !is UpdateCheckState.Checking,
                         modifier = Modifier
                             .weight(1f)
-                            .height(44.dp)
+                            .height(48.dp)
                             .testTag("dashboard_check_updates_button")
                     ) {
                         if (updateState is UpdateCheckState.Checking) {
@@ -793,7 +1108,7 @@ fun DashboardAppUpdateCard(
                 OutlinedButton(
                     onClick = onOpenUpdatesSection,
                     modifier = Modifier
-                        .height(44.dp)
+                        .height(48.dp)
                         .testTag("dashboard_open_updates_section_button")
                 ) {
                     Text("Updates")
@@ -801,10 +1116,4 @@ fun DashboardAppUpdateCard(
             }
         }
     }
-}
-
-private fun formatBytesMb(bytes: Long): String? {
-    if (bytes <= 0L) return null
-    val mb = bytes / (1024.0 * 1024.0)
-    return String.format(Locale.US, "%.1f MB", mb)
 }

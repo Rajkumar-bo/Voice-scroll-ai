@@ -74,6 +74,7 @@ import com.example.data.CloudUiState
 import com.example.ui.AppDestination
 import com.example.ui.MainViewModel
 import com.example.ui.components.TunnelStatusHeaderBar
+import com.example.ui.components.UpdatePromptDialog
 import com.example.ui.screens.AiAgentScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ConnectAndToolsScreen
@@ -224,6 +225,7 @@ private fun RemoteMcpAppShell(
     val chatMessages by vm.chatMessages.collectAsStateWithLifecycle()
     val isAgentBusy by vm.isAgentBusy.collectAsStateWithLifecycle()
     val updateState by vm.updateState.collectAsStateWithLifecycle()
+    val showUpdatePrompt by vm.showUpdatePromptDialog.collectAsStateWithLifecycle()
     val selectedConnectSubTab by vm.selectedConnectSubTab.collectAsStateWithLifecycle()
     val hasAppUpdate = updateState is UpdateCheckState.UpdateAvailable
     val selectedPlaygroundTool by vm.selectedPlaygroundToolName.collectAsStateWithLifecycle()
@@ -283,6 +285,16 @@ private fun RemoteMcpAppShell(
         runCatching {
             context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
+    }
+
+    val availableUpdate = updateState as? UpdateCheckState.UpdateAvailable
+    if (showUpdatePrompt && availableUpdate != null) {
+        UpdatePromptDialog(
+            updateAvailable = availableUpdate,
+            onDismissLater = vm::dismissUpdatePrompt,
+            onSkipVersion = vm::skipUpdateVersion,
+            onViewAllUpdates = vm::openUpdatesSection
+        )
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -406,7 +418,8 @@ private fun RemoteMcpAppShell(
                             onOpenConnectTab = { vm.selectDestination(AppDestination.CONNECT) },
                             updateState = updateState,
                             onCheckForUpdates = { vm.checkForAppUpdates() },
-                            onOpenUpdatesSection = vm::openUpdatesSection
+                            onOpenUpdatesSection = vm::openUpdatesSection,
+                            onOpenUpdatePrompt = vm::openUpdatePromptNow
                         )
 
                         AppDestination.AGENT -> AiAgentScreen(
@@ -449,6 +462,8 @@ private fun RemoteMcpAppShell(
                             onSelectSubTab = vm::selectConnectSubTab,
                             onCheckForUpdates = { vm.checkForAppUpdates() },
                             onSaveUpdateSettings = vm::saveUpdateSettings,
+                            onOpenUpdatePrompt = vm::openUpdatePromptNow,
+                            onClearSkippedVersion = vm::clearSkippedUpdateVersion,
                             onRunSelfTest = vm::runLoopbackSelfTest,
                             onUpdatePort = vm::updatePort,
                             onUpdateBindAll = vm::updateBindAllInterfaces,

@@ -12,6 +12,9 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "AppUpdateChecker"
@@ -26,7 +29,10 @@ data class GitHubReleaseInfo(
     val htmlUrl: String,
     val apkAssetName: String?,
     val apkDownloadUrl: String?,
-    val apkSizeBytes: Long
+    val apkSizeBytes: Long,
+    val apkSha256: String? = null,
+    val apkDownloadCount: Int = 0,
+    val isPrerelease: Boolean = false
 )
 
 data class GitHubWorkflowRun(
@@ -52,19 +58,22 @@ sealed class UpdateCheckState {
     data class BuildInProgress(
         val repoSlug: String,
         val latestRun: GitHubWorkflowRun,
-        val previousRelease: GitHubReleaseInfo?
+        val previousRelease: GitHubReleaseInfo?,
+        val recentReleases: List<GitHubReleaseInfo> = emptyList()
     ) : UpdateCheckState()
 
     data class UpdateAvailable(
         val repoSlug: String,
         val release: GitHubReleaseInfo,
-        val latestRun: GitHubWorkflowRun?
+        val latestRun: GitHubWorkflowRun?,
+        val recentReleases: List<GitHubReleaseInfo> = emptyList()
     ) : UpdateCheckState()
 
     data class UpToDate(
         val repoSlug: String,
         val release: GitHubReleaseInfo?,
-        val latestRun: GitHubWorkflowRun?
+        val latestRun: GitHubWorkflowRun?,
+        val recentReleases: List<GitHubReleaseInfo> = emptyList()
     ) : UpdateCheckState()
 
     data class Error(
@@ -86,6 +95,7 @@ object AppUpdateChecker {
 
     private val REPO_SLUG_REGEX = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
     private val VERSION_CODE_REGEX = Regex("""Version Code:\*\*\s*(\d+)|Version Code:\s*(\d+)""", RegexOption.IGNORE_CASE)
+    private val SHA256_REGEX = Regex("""SHA-?256:\*\*\s*`?([a-fA-F0-9]{64})`?|SHA-?256:\s*`?([a-fA-F0-9]{64})`?""", RegexOption.IGNORE_CASE)
     private val TRUSTED_GITHUB_HOSTS = setOf(
         "github.com",
         "www.github.com",
@@ -153,6 +163,27 @@ object AppUpdateChecker {
         }
     }
 
+    fun formatBytesMb(bytes: Long): String? {
+        if (bytes <= 0L) return null
+        val mb = bytes / (1024.0 * 1024.0)
+        return String.format(Locale.US, "%.1f MB", mb)
+    }
+
+    fun formatPublishedDate(isoTimestamp: String): String {
+        val clean = isoTimestamp.trim()
+        if (clean.isEmpty()) return ""
+        return runCatching {
+            val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            val parsed = parser.parse(clean) ?: return clean.substringBefore('T')
+            val formatter = SimpleDateFormat("MMM d, yyyy • HH:mm", Locale.US)
+            formatter.format(parsed)
+        }.getOrElse {
+            clean.substringBefore('T')
+        }
+    }
+
     suspend fun checkForUpdates(
         repoInput: String,
         githubToken: String = ""
@@ -173,14 +204,15 @@ object AppUpdateChecker {
         val cleanToken = githubToken.trim()
 
         val latestRun = fetchLatestWorkflowRun(slug, cleanToken)
-        val releaseResult = fetchLatestRelease(slug, cleanToken)
+        val releasesResult = fetchRecentReleases(slug, cleanToken)
 
-        val release = releaseResult.getOrElse { err ->
+        val recentReleases = releasesResult.getOrElse { err ->
             if (latestRun != null && latestRun.isInProgress) {
                 return@withContext UpdateCheckState.BuildInProgress(
                     repoSlug = slug,
                     latestRun = latestRun,
-                    previousRelease = null
+                    previousRelease = null,
+                    recentReleases = emptyList()
                 )
             }
             return@withContext UpdateCheckState.Error(
@@ -190,11 +222,17 @@ object AppUpdateChecker {
             )
         }
 
+        // Prefer the newest stable release with an APK asset, then newest stable release, then newest prerelease.
+        val release = recentReleases.firstOrNull { !it.isPrerelease && it.apkDownloadUrl != null }
+            ?: recentReleases.firstOrNull { !it.isPrerelease }
+            ?: recentReleases.firstOrNull()
+
         if (latestRun != null && latestRun.isInProgress) {
             return@withContext UpdateCheckState.BuildInProgress(
                 repoSlug = slug,
                 latestRun = latestRun,
-                previousRelease = release
+                previousRelease = release,
+                recentReleases = recentReleases
             )
         }
 
@@ -202,7 +240,8 @@ object AppUpdateChecker {
             return@withContext UpdateCheckState.UpToDate(
                 repoSlug = slug,
                 release = null,
-                latestRun = latestRun
+                latestRun = latestRun,
+                recentReleases = emptyList()
             )
         }
 
@@ -217,13 +256,15 @@ object AppUpdateChecker {
             UpdateCheckState.UpdateAvailable(
                 repoSlug = slug,
                 release = release,
-                latestRun = latestRun
+                latestRun = latestRun,
+                recentReleases = recentReleases
             )
         } else {
             UpdateCheckState.UpToDate(
                 repoSlug = slug,
                 release = release,
-                latestRun = latestRun
+                latestRun = latestRun,
+                recentReleases = recentReleases
             )
         }
     }
@@ -243,39 +284,28 @@ object AppUpdateChecker {
             .build()
     }
 
-    private fun fetchLatestRelease(slug: String, token: String): Result<GitHubReleaseInfo?> {
+    private fun fetchRecentReleases(slug: String, token: String): Result<List<GitHubReleaseInfo>> {
         return runCatching {
-            val latestUrl = "https://api.github.com/repos/$slug/releases/latest"
-            httpClient.newCall(buildApiRequest(latestUrl, token)).execute().use { resp ->
+            val listUrl = "https://api.github.com/repos/$slug/releases?per_page=5"
+            httpClient.newCall(buildApiRequest(listUrl, token)).execute().use { resp ->
                 when (resp.code) {
                     200 -> {
-                        val body = resp.body?.string().orEmpty()
-                        parseReleaseJson(JSONObject(body))
+                        val arr = JSONArray(resp.body?.string().orEmpty())
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.optJSONObject(i) ?: continue
+                                if (obj.optBoolean("draft", false)) continue
+                                add(parseReleaseJson(obj))
+                            }
+                        }
                     }
-                    404 -> {
-                        // Either no releases exist yet, or only pre-releases exist, or repo is private.
-                        fetchFirstReleaseFallback(slug, token)
-                    }
+                    404 -> throw IllegalStateException(
+                        "Repository '$slug' was not found (or is private). Push from AI Studio first, or add a GitHub token for private repos."
+                    )
                     401 -> throw IllegalStateException("GitHub authentication failed. Check your optional GitHub token.")
                     403 -> throw IllegalStateException("GitHub API rate limit or permission denied. Wait a minute or add a GitHub token.")
                     else -> throw IllegalStateException("GitHub returned HTTP ${resp.code} while checking releases.")
                 }
-            }
-        }
-    }
-
-    private fun fetchFirstReleaseFallback(slug: String, token: String): GitHubReleaseInfo? {
-        val listUrl = "https://api.github.com/repos/$slug/releases?per_page=1"
-        return httpClient.newCall(buildApiRequest(listUrl, token)).execute().use { resp ->
-            when (resp.code) {
-                200 -> {
-                    val arr = JSONArray(resp.body?.string().orEmpty())
-                    if (arr.length() > 0) parseReleaseJson(arr.getJSONObject(0)) else null
-                }
-                404 -> throw IllegalStateException(
-                    "Repository '$slug' was not found (or is private). Push from AI Studio first, or add a GitHub token for private repos."
-                )
-                else -> null
             }
         }
     }
@@ -314,15 +344,20 @@ object AppUpdateChecker {
         val notes = obj.optString("body", "").trim()
         val htmlUrl = obj.optString("html_url", "").trim()
         val publishedAt = obj.optString("published_at", "").trim()
+        val isPrerelease = obj.optBoolean("prerelease", false)
         val versionName = tag.removePrefix("v").removePrefix("V").ifBlank { releaseName }
 
         val parsedCode = VERSION_CODE_REGEX.find(notes)?.let { match ->
             (match.groupValues[1].ifBlank { match.groupValues[2] }).toIntOrNull()
         }
+        val parsedSha256 = SHA256_REGEX.find(notes)?.let { match ->
+            (match.groupValues[1].ifBlank { match.groupValues[2] }).lowercase(Locale.US)
+        }
 
         var apkName: String? = null
         var apkUrl: String? = null
         var apkSize = 0L
+        var apkDownloads = 0
 
         val assets = obj.optJSONArray("assets")
         if (assets != null) {
@@ -334,6 +369,7 @@ object AppUpdateChecker {
                     apkName = name
                     apkUrl = downloadUrl
                     apkSize = asset.optLong("size", 0L)
+                    apkDownloads = asset.optInt("download_count", 0)
                     break
                 }
             }
@@ -349,7 +385,10 @@ object AppUpdateChecker {
             htmlUrl = htmlUrl,
             apkAssetName = apkName,
             apkDownloadUrl = apkUrl,
-            apkSizeBytes = apkSize
+            apkSizeBytes = apkSize,
+            apkSha256 = parsedSha256,
+            apkDownloadCount = apkDownloads,
+            isPrerelease = isPrerelease
         )
     }
 
