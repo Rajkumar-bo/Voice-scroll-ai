@@ -2,8 +2,8 @@ name: Build & Release Android APK
 
 on:
   push:
-    tags-ignore:
-      - "v*"
+    branches:
+      - "**"
   workflow_dispatch:
 
 permissions:
@@ -34,8 +34,9 @@ jobs:
           if [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT" ]; then
             SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
             if [ -n "$SDKMANAGER" ]; then
+              echo "Using sdkmanager: $SDKMANAGER"
               yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-              yes | "$SDKMANAGER" --install "platform-tools" "platforms;android-36.1" >/dev/null 2>&1 || true
+              yes | "$SDKMANAGER" --install "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" >/dev/null 2>&1 || true
               yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
             fi
           fi
@@ -109,13 +110,13 @@ jobs:
           fi
 
           if [ "$BUILD_TYPE" = "release" ]; then
-            $GRADLE_CMD :app:assembleRelease --no-daemon --stacktrace \
+            $GRADLE_CMD :app:assembleRelease --no-daemon --no-configuration-cache --stacktrace \
               -PappVersionCode="$APP_VERSION_CODE" \
               -PappVersionName="$APP_VERSION_NAME" \
               -PgithubRepo="$REPO_SLUG"
             APK_SOURCE=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1 || true)
           else
-            $GRADLE_CMD :app:assembleDebug --no-daemon --stacktrace \
+            $GRADLE_CMD :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace \
               -PappVersionCode="$APP_VERSION_CODE" \
               -PappVersionName="$APP_VERSION_NAME" \
               -PgithubRepo="$REPO_SLUG"
