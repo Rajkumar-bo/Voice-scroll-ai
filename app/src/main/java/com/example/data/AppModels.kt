@@ -137,6 +137,7 @@ enum class PiiCategory(val id: String, val label: String, val placeholderPrefix:
 
 enum class ToolCategory(val label: String) {
     SCREEN("Screen & Gestures"),
+    BROWSER("Browser Control"),
     SYSTEM("System & Navigation"),
     APPS("Apps & Intents"),
     DEVICE("Device & Utilities"),

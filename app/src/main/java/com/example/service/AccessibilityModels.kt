@@ -25,7 +25,8 @@ data class IndexedUiNode(
     val stateDescription: String = "",
     val windowId: Int = -1,
     val depth: Int = 0,
-    val supportedActions: List<String> = emptyList()
+    val supportedActions: List<String> = emptyList(),
+    val roleDescription: String = ""
 )
 
 data class WindowSummary(

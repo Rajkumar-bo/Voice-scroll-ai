@@ -4,7 +4,7 @@ import com.example.data.McpToolDescriptor
 import com.example.data.ToolCategory
 
 /**
- * Complete 78-tool Android Remote Control MCP catalog.
+ * Complete 84-tool Android Remote Control MCP catalog.
  * Exposes standard JSON Schema input definitions for Claude, ChatGPT, Gemini, and Cursor.
  */
 object McpToolRegistry {
@@ -147,11 +147,11 @@ object McpToolRegistry {
         McpToolDescriptor(
             name = "type_text",
             title = "Type Text (Privacy-Aware)",
-            description = "Enters text into the focused input or specified @nodeId/label. Privacy Mode placeholders like [EMAIL_1] are locally restored before typing.",
+            description = "Enters text into the focused input or specified @nodeId/label (supports Chrome/WebView inputs via clipboard-paste fallback). Privacy Mode placeholders like [EMAIL_1] are locally restored before typing.",
             category = ToolCategory.SCREEN,
             isWriteAction = true,
-            inputSchemaJson = """{"type":"object","properties":{"text":{"type":"string","description":"Text to enter"},"target":{"type":"string","description":"Optional @nodeId or label of target input"},"clear_first":{"type":"boolean","default":true}},"required":["text"],"additionalProperties":false}""",
-            sampleArgsJson = """{"text":"Hello from Remote MCP","clear_first":true}"""
+            inputSchemaJson = """{"type":"object","properties":{"text":{"type":"string","description":"Text to enter"},"target":{"type":"string","description":"Optional @nodeId or label of target input"},"clear_first":{"type":"boolean","default":true},"submit":{"type":"boolean","default":false,"description":"Automatically press Enter/Search/Go after typing"}},"required":["text"],"additionalProperties":false}""",
+            sampleArgsJson = """{"text":"Hello from Remote MCP","clear_first":true,"submit":false}"""
         ),
         McpToolDescriptor(
             name = "clear_text",
@@ -177,6 +177,62 @@ object McpToolRegistry {
             category = ToolCategory.SCREEN,
             isWriteAction = false,
             inputSchemaJson = """{"type":"object","properties":{"quality":{"type":"integer","minimum":25,"maximum":90,"default":55}},"additionalProperties":false}"""
+        ),
+
+        // ==================== BROWSER CONTROL (6 tools) ====================
+        McpToolDescriptor(
+            name = "browser_list_browsers",
+            title = "List Installed Browsers & Active Tab App",
+            description = "Lists all installed Android web browsers (Chrome, Firefox, Edge, Brave, Samsung Internet, Opera, DuckDuckGo, etc.), which one is the system default, and whether a browser is currently open in the foreground.",
+            category = ToolCategory.BROWSER,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}""",
+            sampleArgsJson = """{}"""
+        ),
+        McpToolDescriptor(
+            name = "browser_open",
+            title = "Open URL in Browser (or Current Tab)",
+            description = "Opens a website URL or search query in Chrome, Firefox, Edge, Brave, Samsung Internet, or default browser. Set in_current_tab=true to navigate directly inside the currently open browser tab.",
+            category = ToolCategory.BROWSER,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"url":{"type":"string","description":"Website URL (e.g. https://github.com or github.com) or search terms"},"browser":{"type":"string","default":"default","description":"Optional browser choice: default, chrome, firefox, edge, brave, samsung, opera, duckduckgo"},"in_current_tab":{"type":"boolean","default":false,"description":"When true and a browser is active, navigates inside the current tab's address bar"}},"required":["url"],"additionalProperties":false}""",
+            sampleArgsJson = """{"url":"https://developer.android.com","browser":"default","in_current_tab":false}"""
+        ),
+        McpToolDescriptor(
+            name = "browser_read_page",
+            title = "Read Active Browser Page & Controls",
+            description = "Inspects the currently open Android browser across all windows: extracts the active URL from the address bar, browser toolbar controls (back, tabs, menu, refresh), and structured web page elements (links, buttons, inputs, headings, text) with @nodeIds.",
+            category = ToolCategory.BROWSER,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"max_elements":{"type":"integer","minimum":30,"maximum":600,"default":260,"description":"Maximum web page elements to return"},"include_links_only":{"type":"boolean","default":false,"description":"Return only clickable links, buttons, and form inputs"}},"additionalProperties":false}""",
+            sampleArgsJson = """{"max_elements":260,"include_links_only":false}"""
+        ),
+        McpToolDescriptor(
+            name = "browser_navigate_bar",
+            title = "Type & Navigate in Browser Address Bar",
+            description = "Focuses the active browser's address bar (Chrome Omnibox / Firefox / Samsung Internet), enters a URL or search query, and submits Go/Enter in the current tab.",
+            category = ToolCategory.BROWSER,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"query_or_url":{"type":"string","description":"URL (e.g. wikipedia.org) or search query"},"submit":{"type":"boolean","default":true,"description":"Press Go/Enter automatically after entering text"}},"required":["query_or_url"],"additionalProperties":false}""",
+            sampleArgsJson = """{"query_or_url":"https://news.ycombinator.com","submit":true}"""
+        ),
+        McpToolDescriptor(
+            name = "browser_action",
+            title = "Browser Toolbar, Tabs & Page Actions",
+            description = "Controls browser navigation, tabs, menus, and scrolling: back, forward, refresh, new_tab, switch_tabs, close_tab, find_in_page, desktop_site, bookmarks, history, downloads, scroll_down, scroll_up, scroll_top, scroll_bottom.",
+            category = ToolCategory.BROWSER,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"action":{"type":"string","enum":["back","forward","refresh","new_tab","switch_tabs","close_tab","find_in_page","desktop_site","bookmarks","history","downloads","scroll_down","scroll_up","scroll_top","scroll_bottom"],"description":"Browser action to execute"},"find_text":{"type":"string","description":"Text to search when action=find_in_page"}},"required":["action"],"additionalProperties":false}""",
+            sampleArgsJson = """{"action":"scroll_down"}"""
+        ),
+        McpToolDescriptor(
+            name = "browser_interact",
+            title = "Click Links or Fill Web Form Inputs",
+            description = "Interacts reliably with web links, buttons, and HTML form inputs inside Chrome/WebView: click, scroll_to_and_click, long_click, fill (with clipboard-paste fallback + optional submit), clear, or submit.",
+            category = ToolCategory.BROWSER,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"action":{"type":"string","enum":["click","scroll_to_and_click","long_click","fill","clear","submit"],"default":"click"},"target":{"type":"string","description":"@nodeId from browser_read_page or visible link/button/input text"},"text":{"type":"string","description":"Text to enter when action=fill"},"clear_first":{"type":"boolean","default":true},"submit":{"type":"boolean","default":false,"description":"Press Enter/Search after action=fill"},"x":{"type":"number"},"y":{"type":"number"}},"required":["action"],"additionalProperties":false}""",
+            sampleArgsJson = """{"action":"click","target":"@1"}"""
         ),
 
         // ==================== SYSTEM & NAVIGATION (10 tools) ====================

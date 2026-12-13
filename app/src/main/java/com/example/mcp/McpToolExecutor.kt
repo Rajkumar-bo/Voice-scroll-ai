@@ -38,6 +38,7 @@ data class ToolExecutionResult(
 class McpToolExecutor(private val context: Context) {
 
     private val deviceHandlers = DeviceActionHandlers(context)
+    private val browserControl = BrowserControlManager(context)
     private val workspaceFiles = WorkspaceFileManager(context)
     private val workspaceShell = WorkspaceShellExecutor(context, workspaceFiles)
     private val deviceSearch = DeviceSearchManager(context, workspaceFiles)
@@ -111,6 +112,14 @@ class McpToolExecutor(private val context: Context) {
                 "press_key_action" -> handlePressKeyAction(args)
                 "take_screenshot" -> handleTakeScreenshot(args)
 
+                // Browser Control
+                "browser_list_browsers" -> browserControl.listBrowsers()
+                "browser_open" -> browserControl.openUrl(args)
+                "browser_read_page" -> browserControl.readPage(args)
+                "browser_navigate_bar" -> browserControl.navigateAddressBar(args)
+                "browser_action" -> browserControl.performBrowserAction(args)
+                "browser_interact" -> browserControl.interactWebElement(args)
+
                 // System & Navigation
                 "press_back" -> handleGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK, "Back")
                 "press_home" -> handleGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME, "Home")
@@ -149,7 +158,7 @@ class McpToolExecutor(private val context: Context) {
                 "launch_app" -> handleLaunchApp(args)
                 "get_current_app" -> deviceHandlers.getCurrentApp()
                 "open_app_info" -> deviceHandlers.openAppInfo(args.optString("app", ""))
-                "open_url" -> handleOpenUrl(args)
+                "open_url" -> browserControl.openUrl(args)
                 "web_search" -> deviceHandlers.webSearch(args.optString("query", ""))
                 "open_maps" -> deviceHandlers.openMaps(args.optString("query", ""))
                 "dial_number" -> deviceHandlers.dialNumber(args.optString("phone", ""))
@@ -498,7 +507,7 @@ class McpToolExecutor(private val context: Context) {
         )
     }
 
-    private fun handlePerformNodeAction(args: JSONObject): ToolExecutionResult {
+    private suspend fun handlePerformNodeAction(args: JSONObject): ToolExecutionResult {
         val svc = requireA11y() ?: return missingA11yResult()
         val action = args.optString("action", "").trim()
         if (action.isEmpty()) {
@@ -508,7 +517,17 @@ class McpToolExecutor(private val context: Context) {
         val x = if (args.has("x")) args.optInt("x") else null
         val y = if (args.has("y")) args.optInt("y") else null
         val progress = if (args.has("progress")) args.optDouble("progress").toFloat() else null
-        val ok = svc.performNodeAction(action, target, x, y, progress)
+        var ok = svc.performNodeAction(action, target, x, y, progress)
+        if (!ok && (action.equals("click", ignoreCase = true) || action.equals("tap", ignoreCase = true))) {
+            val coords = when {
+                target != null -> svc.resolveNodeCenter(target)
+                x != null && y != null -> x to y
+                else -> null
+            }
+            if (coords != null) {
+                ok = svc.performTap(coords.first.toFloat(), coords.second.toFloat(), 75L)
+            }
+        }
         return ToolExecutionResult(
             success = ok,
             text = if (ok) {
@@ -519,7 +538,7 @@ class McpToolExecutor(private val context: Context) {
         )
     }
 
-    private fun handleScroll(args: JSONObject): ToolExecutionResult {
+    private suspend fun handleScroll(args: JSONObject): ToolExecutionResult {
         val svc = requireA11y() ?: return missingA11yResult()
         val dir = args.optString("direction", "down")
         val ok = svc.performScroll(dir)
@@ -543,7 +562,7 @@ class McpToolExecutor(private val context: Context) {
         )
     }
 
-    private fun handleTypeText(args: JSONObject): ToolExecutionResult {
+    private suspend fun handleTypeText(args: JSONObject): ToolExecutionResult {
         val svc = requireA11y() ?: return missingA11yResult()
         val rawInput = args.optString("text", "")
         if (rawInput.isEmpty()) return ToolExecutionResult(false, "Parameter 'text' is required.")
@@ -552,12 +571,14 @@ class McpToolExecutor(private val context: Context) {
         val restoredCount = if (resolvedText != rawInput) 1 else 0
         val target = args.optString("target", "").ifBlank { null }
         val clearFirst = args.optBoolean("clear_first", true)
+        val submit = args.optBoolean("submit", false)
 
-        val ok = svc.performTextInput(resolvedText, target, clearFirst)
+        val ok = svc.performTextInput(resolvedText, target, clearFirst, submit)
         return ToolExecutionResult(
             success = ok,
             text = if (ok) {
                 "Entered text into ${target ?: "focused input"}" +
+                    (if (submit) " and submitted" else "") +
                     if (restoredCount > 0) " (Privacy Mode locally restored placeholder values)." else "."
             } else {
                 "No editable input field found. Tap an input box first or specify 'target'."
@@ -572,7 +593,7 @@ class McpToolExecutor(private val context: Context) {
         return ToolExecutionResult(ok, if (ok) "Cleared text field." else "No editable text field found to clear.")
     }
 
-    private fun handlePressKeyAction(args: JSONObject): ToolExecutionResult {
+    private suspend fun handlePressKeyAction(args: JSONObject): ToolExecutionResult {
         val svc = requireA11y() ?: return missingA11yResult()
         val action = args.optString("action", "enter")
         val target = args.optString("target", "").ifBlank { null }
@@ -648,20 +669,8 @@ class McpToolExecutor(private val context: Context) {
         }
 
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(launchIntent)
+        (RemoteControlAccessibilityService.instance ?: context).startActivity(launchIntent)
         return ToolExecutionResult(true, "Launched $resolvedName")
-    }
-
-    private fun handleOpenUrl(args: JSONObject): ToolExecutionResult {
-        val url = args.optString("url", "").trim()
-        val parsed = runCatching { Uri.parse(url) }.getOrNull()
-        val scheme = parsed?.scheme?.lowercase()
-        if (parsed == null || (scheme != "http" && scheme != "https")) {
-            return ToolExecutionResult(false, "Invalid URL. Only http:// and https:// URLs are permitted.")
-        }
-        val intent = Intent(Intent.ACTION_VIEW, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
-        return ToolExecutionResult(true, "Opened URL: $url")
     }
 
     private suspend fun handleRunAutonomousWorkflow(args: JSONObject, source: String): ToolExecutionResult {

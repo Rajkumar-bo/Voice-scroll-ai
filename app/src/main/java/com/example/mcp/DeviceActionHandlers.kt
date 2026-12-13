@@ -42,6 +42,11 @@ import kotlin.coroutines.resume
  */
 class DeviceActionHandlers(private val context: Context) {
 
+    private fun launchActivitySafely(intent: Intent) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        (RemoteControlAccessibilityService.instance ?: context).startActivity(intent)
+    }
+
     fun openSystemSettings(section: String): ToolExecutionResult {
         val action = when (section.lowercase().trim()) {
             "wifi", "wi-fi" -> Settings.ACTION_WIFI_SETTINGS
@@ -60,8 +65,7 @@ class DeviceActionHandlers(private val context: Context) {
             "storage" -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
             else -> Settings.ACTION_SETTINGS
         }
-        val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        launchActivitySafely(Intent(action))
         return ToolExecutionResult(true, "Opened Android Settings ($section -> $action).")
     }
 
@@ -85,18 +89,17 @@ class DeviceActionHandlers(private val context: Context) {
             ?: return ToolExecutionResult(false, "App '$appQuery' not found. Use list_installed_apps first.")
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.fromParts("package", pkg, null)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        launchActivitySafely(intent)
         return ToolExecutionResult(true, "Opened App Info settings for $pkg.")
     }
 
     fun webSearch(query: String): ToolExecutionResult {
-        val clean = query.trim()
+        val clean = PiiPrivacyEngine.restore(query.trim(), AppStateRegistry.config.value.privacy)
         if (clean.isEmpty()) return ToolExecutionResult(false, "Parameter 'query' is required.")
         val url = "https://www.google.com/search?q=${Uri.encode(clean)}"
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+        launchActivitySafely(intent)
         return ToolExecutionResult(true, "Opened web search for: $clean")
     }
 
@@ -104,13 +107,13 @@ class DeviceActionHandlers(private val context: Context) {
         val clean = query.trim()
         if (clean.isEmpty()) return ToolExecutionResult(false, "Parameter 'query' (address, place, or lat,lng) is required.")
         val uri = Uri.parse("geo:0,0?q=${Uri.encode(clean)}")
-        val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val intent = Intent(Intent.ACTION_VIEW, uri)
         return runCatching {
-            context.startActivity(intent)
+            launchActivitySafely(intent)
             ToolExecutionResult(true, "Opened Maps for: $clean")
         }.getOrElse {
             val webUri = Uri.parse("https://maps.google.com/?q=${Uri.encode(clean)}")
-            context.startActivity(Intent(Intent.ACTION_VIEW, webUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            launchActivitySafely(Intent(Intent.ACTION_VIEW, webUri).addCategory(Intent.CATEGORY_BROWSABLE))
             ToolExecutionResult(true, "Opened Google Maps in browser for: $clean")
         }
     }

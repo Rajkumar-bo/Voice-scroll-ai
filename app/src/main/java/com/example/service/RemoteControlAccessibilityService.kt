@@ -2,6 +2,9 @@ package com.example.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
@@ -16,12 +19,15 @@ import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.example.data.AppStateRegistry
 import com.example.data.TokenOptimizationLevel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.util.UUID
@@ -135,6 +141,28 @@ class RemoteControlAccessibilityService : AccessibilityService() {
 
     private fun safeWindows() = runCatching { windows ?: emptyList() }.getOrDefault(emptyList())
 
+    fun allRoots(): List<AccessibilityNodeInfo> {
+        val list = mutableListOf<AccessibilityNodeInfo>()
+        val seenIds = mutableSetOf<Int>()
+        rootInActiveWindow?.let { root ->
+            seenIds.add(root.windowId)
+            list.add(root)
+        }
+        safeWindows().forEach { w ->
+            if (w.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) return@forEach
+            val wRoot = runCatching { w.root }.getOrNull() ?: return@forEach
+            if (seenIds.add(wRoot.windowId)) {
+                list.add(wRoot)
+            }
+        }
+        return list
+    }
+
+    fun findInCachePublic(target: String): IndexedUiNode? = findInCache(target.trim())
+
+    fun getLatestCachedNodes(): List<IndexedUiNode> =
+        lastIndexedNodes.values.sortedBy { it.refId.removePrefix("@").toIntOrNull() ?: Int.MAX_VALUE }
+
     private fun clampX(x: Float): Float {
         val (w, _) = getDisplayDimensions()
         return x.coerceIn(1f, (w - 1).coerceAtLeast(1).toFloat())
@@ -149,7 +177,8 @@ class RemoteControlAccessibilityService : AccessibilityService() {
 
     fun readScreenTree(
         level: TokenOptimizationLevel,
-        includeAllWindows: Boolean = false
+        includeAllWindows: Boolean = false,
+        maxNodes: Int = 480
     ): ScreenSnapshot {
         val (w, h) = getDisplayDimensions()
         val interactiveWindows = safeWindows()
@@ -161,7 +190,8 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             screenWidth = w,
             screenHeight = h,
             fallbackPackage = currentForegroundPackage,
-            targetCache = lastIndexedNodes
+            targetCache = lastIndexedNodes,
+            maxNodes = maxNodes
         )
 
         AppStateRegistry.updateAccessibilityTelemetry {
@@ -203,14 +233,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             null
         }
 
-        val roots = buildList {
-            rootInActiveWindow?.let { add(it) }
-            safeWindows().forEach { w ->
-                runCatching { w.root }.getOrNull()?.let { r ->
-                    if (none { it.windowId == r.windowId }) add(r)
-                }
-            }
-        }
+        val roots = allRoots()
         if (roots.isEmpty()) return null
 
         val effectiveText = if (textQuery.isNotBlank()) textQuery else if (indexed == null && !trimmedTarget.startsWith("@")) trimmedTarget else ""
@@ -544,8 +567,9 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         y: Int? = null,
         progress: Float? = null
     ): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val matched = resolveTargetNode(root, target, x, y) ?: return false
+        val roots = allRoots()
+        if (roots.isEmpty()) return false
+        val matched = resolveTargetNodeInRoots(roots, target, x, y) ?: return false
 
         val normalized = actionName.trim().lowercase()
         val bounds = Rect()
@@ -572,8 +596,12 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             null
         }
         val ok = when (normalized) {
-            "click", "tap" -> performOnSelfOrAncestor(matched, AccessibilityNodeInfo.ACTION_CLICK) { it.isClickable }
-            "long_click", "long_press" -> performOnSelfOrAncestor(matched, AccessibilityNodeInfo.ACTION_LONG_CLICK) { it.isLongClickable }
+            "click", "tap" -> performOnSelfOrAncestor(matched, AccessibilityNodeInfo.ACTION_CLICK) {
+                it.isClickable || it.actionList.any { a -> a.id == AccessibilityNodeInfo.ACTION_CLICK }
+            }
+            "long_click", "long_press" -> performOnSelfOrAncestor(matched, AccessibilityNodeInfo.ACTION_LONG_CLICK) {
+                it.isLongClickable || it.actionList.any { a -> a.id == AccessibilityNodeInfo.ACTION_LONG_CLICK }
+            }
             "focus" -> matched.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             "clear_focus" -> matched.performAction(AccessibilityNodeInfo.ACTION_CLEAR_FOCUS)
             "scroll_forward" -> performOnSelfOrAncestor(matched, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) { it.isScrollable }
@@ -581,6 +609,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             "expand" -> matched.performAction(AccessibilityNodeInfo.ACTION_EXPAND)
             "collapse" -> matched.performAction(AccessibilityNodeInfo.ACTION_COLLAPSE)
             "dismiss" -> matched.performAction(AccessibilityNodeInfo.ACTION_DISMISS)
+            "show_on_screen" -> matched.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
             "set_progress" -> {
                 if (progress != null) {
                     val args = Bundle().apply {
@@ -605,7 +634,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
     ): Boolean {
         var current: AccessibilityNodeInfo? = node
         var hops = 0
-        while (current != null && hops < 6) {
+        while (current != null && hops < 8) {
             if (capabilityCheck(current) && current.performAction(actionId)) {
                 return true
             }
@@ -615,11 +644,49 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         return node.performAction(actionId)
     }
 
-    fun performTextInput(text: String, target: String?, clearFirst: Boolean): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val editable = resolveEditableNode(root, target) ?: return false
+    suspend fun performTextInput(
+        text: String,
+        target: String?,
+        clearFirst: Boolean,
+        submit: Boolean = false
+    ): Boolean {
+        var roots = allRoots()
+        if (roots.isEmpty()) return false
+
+        var candidate = resolveEditableNodeInRoots(roots, target)
+        // Chrome New Tab Page search bar & collapsed Omnibox are TextViews until tapped!
+        if (candidate != null && !isNodeActuallyEditable(candidate)) {
+            val rect = Rect()
+            candidate.getBoundsInScreen(rect)
+            val clicked = candidate.performAction(AccessibilityNodeInfo.ACTION_CLICK) ||
+                candidate.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            if (!clicked && rect.width() > 0 && rect.height() > 0) {
+                performTap(rect.centerX().toFloat(), rect.centerY().toFloat(), 70L)
+            }
+            delay(280L)
+            roots = allRoots()
+            candidate = findFocusedOrEditableNode(roots) ?: resolveEditableNodeInRoots(roots, target)
+        } else if (candidate == null && !target.isNullOrBlank()) {
+            // Try tapping the target text/label first in case it triggers an overlay input box
+            resolveNodeCenter(target)?.let { (cx, cy) ->
+                performTap(cx.toFloat(), cy.toFloat(), 70L)
+                delay(280L)
+                roots = allRoots()
+                candidate = findFocusedOrEditableNode(roots)
+            }
+        }
+
+        val editable = candidate ?: return false
+        val rect = Rect()
+        editable.getBoundsInScreen(rect)
         editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        editable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (!editable.isFocused) {
+            val clicked = editable.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (!clicked && rect.width() > 0 && rect.height() > 0) {
+                performTap(rect.centerX().toFloat(), rect.centerY().toFloat(), 60L)
+            }
+            delay(100L)
+        }
 
         val finalText = if (clearFirst) {
             text
@@ -631,12 +698,63 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText)
         }
-        return editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        var entered = editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+
+        // WebView / Chrome <input> / contenteditable fallback via temporary Clipboard + ACTION_PASTE
+        if (!entered) {
+            entered = pasteViaClipboardFallback(editable, finalText, clearFirst)
+        }
+
+        if (entered && submit) {
+            delay(140L)
+            performNodeKeyAction("enter", target)
+        }
+        return entered
+    }
+
+    private fun isNodeActuallyEditable(node: AccessibilityNodeInfo): Boolean {
+        return node.isEditable ||
+            node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SET_TEXT } ||
+            node.className?.toString()?.contains("EditText", ignoreCase = true) == true
+    }
+
+    private suspend fun pasteViaClipboardFallback(
+        node: AccessibilityNodeInfo,
+        text: String,
+        clearFirst: Boolean
+    ): Boolean {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        val previousClip = withContext(Dispatchers.Main) {
+            runCatching { cm.primaryClip }.getOrNull()
+        }
+        withContext(Dispatchers.Main) {
+            cm.setPrimaryClip(ClipData.newPlainText("Remote MCP", text))
+        }
+        delay(40L)
+        if (clearFirst) {
+            val existingLen = node.text?.length ?: 0
+            if (existingLen > 0) {
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existingLen)
+                }
+                node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+            }
+        }
+        val pasted = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        delay(80L)
+        if (previousClip != null) {
+            withContext(Dispatchers.Main) {
+                runCatching { cm.setPrimaryClip(previousClip) }
+            }
+        }
+        return pasted
     }
 
     fun performClearText(target: String?): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val editable = resolveEditableNode(root, target) ?: return false
+        val roots = allRoots()
+        if (roots.isEmpty()) return false
+        val editable = resolveEditableNodeInRoots(roots, target) ?: return false
         editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
@@ -644,18 +762,45 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         return editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
-    fun performNodeKeyAction(actionName: String, target: String?): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val node = resolveEditableNode(root, target)
-            ?: root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?: root
+    suspend fun performNodeKeyAction(actionName: String, target: String?): Boolean {
+        val roots = allRoots()
+        if (roots.isEmpty()) return false
+        val node = resolveEditableNodeInRoots(roots, target)
+            ?: findFocusedOrEditableNode(roots)
+            ?: roots.first()
         return when (actionName.lowercase()) {
             "enter", "submit", "search", "ime_enter" -> {
+                var ok = false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-                } else {
-                    node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    ok = node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
                 }
+                if (!ok) {
+                    ok = tapImeActionButtonIfVisible()
+                }
+                if (!ok) {
+                    // Fallback: look for visible Search/Go/Submit action button in active browser/app window
+                    val submitBtn = roots.firstNotNullOfOrNull { r ->
+                        findMatchingNode(r) { n ->
+                            if (!n.isVisibleToUser || (!n.isClickable && n.actionList.none { it.id == AccessibilityNodeInfo.ACTION_CLICK })) {
+                                return@findMatchingNode false
+                            }
+                            val label = (n.text?.toString().orEmpty() + " " + n.contentDescription?.toString().orEmpty()).lowercase()
+                            val vid = n.viewIdResourceName?.lowercase().orEmpty()
+                            vid.contains("go_btn") || vid.contains("search_btn") || vid.contains("submit") ||
+                                label.trim() in setOf("go", "search", "submit", "enter", "done")
+                        }
+                    }
+                    if (submitBtn != null) {
+                        val b = Rect()
+                        submitBtn.getBoundsInScreen(b)
+                        ok = submitBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK) ||
+                            (b.width() > 0 && b.height() > 0 && performTap(b.centerX().toFloat(), b.centerY().toFloat(), 60L))
+                    }
+                }
+                if (!ok) {
+                    ok = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }
+                ok
             }
             "paste" -> node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
             "copy" -> node.performAction(AccessibilityNodeInfo.ACTION_COPY)
@@ -673,14 +818,91 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun performScroll(direction: String): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val scrollable = findMatchingNode(root) { it.isScrollable && it.isVisibleToUser } ?: return false
-        val action = when (direction.lowercase()) {
-            "up", "backward", "prev", "left" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-            else -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+    private suspend fun tapImeActionButtonIfVisible(): Boolean {
+        val imeRoot = safeWindows()
+            .firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            ?.let { runCatching { it.root }.getOrNull() }
+            ?: return false
+
+        val imeActionKeys = setOf("search", "go", "done", "enter", "send", "next", "return")
+        val candidates = mutableListOf<AccessibilityNodeInfo>()
+        collectMatchingNodes(imeRoot, 0, candidates) { n ->
+            if (!n.isVisibleToUser) return@collectMatchingNodes false
+            val vid = n.viewIdResourceName?.lowercase().orEmpty()
+            val t = n.text?.toString()?.trim()?.lowercase().orEmpty()
+            val d = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            vid.contains("ime_action") || vid.contains("key_pos_ime") ||
+                t in imeActionKeys || d in imeActionKeys ||
+                d.startsWith("search") || d.startsWith("go ") || d == "enter" || d == "done"
         }
-        return scrollable.performAction(action)
+        val keyNode = candidates.lastOrNull() ?: return false
+        val rect = Rect()
+        keyNode.getBoundsInScreen(rect)
+        if (keyNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+        if (rect.width() > 0 && rect.height() > 0) {
+            return performTap(rect.centerX().toFloat(), rect.centerY().toFloat(), 65L)
+        }
+        return false
+    }
+
+    suspend fun performScroll(direction: String): Boolean {
+        val roots = allRoots()
+        if (roots.isEmpty()) return false
+        val dir = direction.lowercase().trim()
+        val isBackward = dir in listOf("up", "backward", "prev", "left")
+        val isHorizontal = dir == "left" || dir == "right"
+        val action = if (isBackward) AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+
+        val scrollables = mutableListOf<AccessibilityNodeInfo>()
+        for (root in roots) {
+            collectMatchingNodes(root, 0, scrollables) { it.isScrollable && it.isVisibleToUser }
+        }
+
+        // Prefer WebView or largest-area scrollable matching orientation (avoids picking browser horizontal tab strip!)
+        val bestScrollable = scrollables
+            .mapNotNull { n ->
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                if (r.width() <= 0 || r.height() <= 0) return@mapNotNull null
+                val area = r.width().toLong() * r.height().toLong()
+                val cls = n.className?.toString().orEmpty()
+                val isWeb = cls.contains("WebView", ignoreCase = true)
+                val orientationMatch = if (isHorizontal) {
+                    r.width() >= r.height() || cls.contains("Horizontal", ignoreCase = true)
+                } else {
+                    r.height() >= 200
+                }
+                val score = area + (if (isWeb) 5_000_000L else 0L) + (if (orientationMatch) 2_000_000L else 0L)
+                Triple(n, r, score)
+            }
+            .maxByOrNull { it.third }
+
+        if (bestScrollable != null) {
+            val (node, bounds, _) = bestScrollable
+            if (node.performAction(action)) return true
+            // Many Chrome WebViews reject ACTION_SCROLL_FORWARD; fall back to real touch swipe inside its bounds
+            val cx = bounds.centerX().toFloat()
+            val cy = bounds.centerY().toFloat()
+            val padY = (bounds.height() * 0.22f).coerceAtLeast(40f)
+            val padX = (bounds.width() * 0.22f).coerceAtLeast(40f)
+            return when (dir) {
+                "up", "backward" -> performSwipe(cx, bounds.top + padY, cx, bounds.bottom - padY, 340L)
+                "left" -> performSwipe(bounds.right - padX, cy, bounds.left + padX, cy, 320L)
+                "right" -> performSwipe(bounds.left + padX, cy, bounds.right - padX, cy, 320L)
+                else -> performSwipe(cx, bounds.bottom - padY, cx, bounds.top + padY, 340L)
+            }
+        }
+
+        // No explicit scrollable flagged (common in Chrome Custom Tabs / WebView): swipe the main viewport
+        val (dw, dh) = getDisplayDimensions()
+        val w = dw.toFloat()
+        val h = dh.toFloat()
+        return when (dir) {
+            "up", "backward" -> performSwipe(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.78f, 340L)
+            "left" -> performSwipe(w * 0.85f, h * 0.5f, w * 0.15f, h * 0.5f, 320L)
+            "right" -> performSwipe(w * 0.15f, h * 0.5f, w * 0.85f, h * 0.5f, 320L)
+            else -> performSwipe(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.30f, 340L)
+        }
     }
 
     suspend fun performScrollToText(
@@ -693,16 +915,8 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             val found = findNodes(textQuery = query).firstOrNull()
             if (found != null) return found
             if (attempt < limit) {
-                val scrolled = performScroll(direction)
-                if (!scrolled) {
-                    val (w, h) = getDisplayDimensions()
-                    if (direction.lowercase() in listOf("up", "backward")) {
-                        performSwipe(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.75f, 340L)
-                    } else {
-                        performSwipe(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.30f, 340L)
-                    }
-                }
-                delay(400L)
+                performScroll(direction)
+                delay(420L)
             }
         }
         return null
@@ -863,8 +1077,8 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun resolveTargetNode(
-        root: AccessibilityNodeInfo,
+    private fun resolveTargetNodeInRoots(
+        roots: List<AccessibilityNodeInfo>,
         target: String?,
         x: Int?,
         y: Int?
@@ -872,26 +1086,48 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         val trimmed = target?.trim().orEmpty()
         if (trimmed.isNotEmpty()) {
             val indexed = findInCache(trimmed)
-            findMatchingNode(root) { node ->
-                if (indexed != null) {
-                    val r = Rect()
-                    node.getBoundsInScreen(r)
-                    r == indexed.bounds
-                } else {
-                    val t = node.text?.toString().orEmpty()
-                    val d = node.contentDescription?.toString().orEmpty()
-                    val id = node.viewIdResourceName.orEmpty()
-                    t.contains(trimmed, ignoreCase = true) ||
-                        d.contains(trimmed, ignoreCase = true) ||
-                        id.contains(trimmed, ignoreCase = true)
+            if (indexed != null) {
+                for (root in roots) {
+                    findMatchingNode(root) { node ->
+                        val r = Rect()
+                        node.getBoundsInScreen(r)
+                        r == indexed.bounds
+                    }?.let { return it }
                 }
-            }?.let { return it }
+                // Fallback if view scrolled slightly since snapshot: match by viewId + text/desc
+                for (root in roots) {
+                    findMatchingNode(root) { node ->
+                        if (!node.isVisibleToUser) return@findMatchingNode false
+                        val idMatch = indexed.viewId.isNotEmpty() &&
+                            node.viewIdResourceName?.substringAfterLast("/") == indexed.viewId
+                        val label = indexed.text.ifBlank { indexed.contentDesc }
+                        val t = node.text?.toString().orEmpty()
+                        val d = node.contentDescription?.toString().orEmpty()
+                        val textMatch = label.isNotEmpty() && (t == label || d == label)
+                        (idMatch && (label.isEmpty() || textMatch)) || (label.isNotEmpty() && textMatch && node.className?.toString() == indexed.fullClassName)
+                    }?.let { return it }
+                }
+            } else {
+                for (root in roots) {
+                    findMatchingNode(root) { node ->
+                        if (!node.isVisibleToUser) return@findMatchingNode false
+                        val t = node.text?.toString().orEmpty()
+                        val d = node.contentDescription?.toString().orEmpty()
+                        val id = node.viewIdResourceName.orEmpty()
+                        val h = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString().orEmpty() else ""
+                        t.contains(trimmed, ignoreCase = true) ||
+                            d.contains(trimmed, ignoreCase = true) ||
+                            h.contains(trimmed, ignoreCase = true) ||
+                            id.contains(trimmed, ignoreCase = true)
+                    }?.let { return it }
+                }
+            }
         }
         if (x != null && y != null) {
             var best: AccessibilityNodeInfo? = null
             var bestArea = Long.MAX_VALUE
             fun hitTest(node: AccessibilityNodeInfo, depth: Int) {
-                if (depth > 48 || !node.isVisibleToUser) return
+                if (depth > 85 || !node.isVisibleToUser) return
                 val r = Rect()
                 node.getBoundsInScreen(r)
                 if (r.width() > 0 && r.height() > 0 && r.contains(x, y)) {
@@ -906,18 +1142,30 @@ class RemoteControlAccessibilityService : AccessibilityService() {
                     hitTest(child, depth + 1)
                 }
             }
-            hitTest(root, 0)
+            roots.forEach { hitTest(it, 0) }
             if (best != null) return best
         }
-        return root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        return findFocusedOrEditableNode(roots)
     }
 
-    private fun resolveEditableNode(root: AccessibilityNodeInfo, target: String?): AccessibilityNodeInfo? {
+    private fun resolveEditableNodeInRoots(
+        roots: List<AccessibilityNodeInfo>,
+        target: String?
+    ): AccessibilityNodeInfo? {
         if (!target.isNullOrBlank()) {
-            resolveTargetNode(root, target, null, null)?.let { return it }
+            resolveTargetNodeInRoots(roots, target, null, null)?.let { return it }
         }
-        return root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?: findMatchingNode(root) { it.isEditable && it.isVisibleToUser }
+        return findFocusedOrEditableNode(roots)
+    }
+
+    private fun findFocusedOrEditableNode(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        for (root in roots) {
+            root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { return it }
+        }
+        for (root in roots) {
+            findMatchingNode(root) { isNodeActuallyEditable(it) && it.isVisibleToUser }?.let { return it }
+        }
+        return null
     }
 
     private fun findMatchingNode(
@@ -925,7 +1173,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         depth: Int = 0,
         predicate: (AccessibilityNodeInfo) -> Boolean
     ): AccessibilityNodeInfo? {
-        if (depth > 48) return null
+        if (depth > 85) return null
         if (predicate(root)) return root
         for (i in 0 until root.childCount) {
             val child = root.getChild(i) ?: continue
@@ -933,5 +1181,19 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             if (match != null) return match
         }
         return null
+    }
+
+    private fun collectMatchingNodes(
+        root: AccessibilityNodeInfo,
+        depth: Int,
+        out: MutableList<AccessibilityNodeInfo>,
+        predicate: (AccessibilityNodeInfo) -> Boolean
+    ) {
+        if (depth > 85) return
+        if (predicate(root)) out.add(root)
+        for (i in 0 until root.childCount) {
+            val child = root.getChild(i) ?: continue
+            collectMatchingNodes(child, depth + 1, out, predicate)
+        }
     }
 }

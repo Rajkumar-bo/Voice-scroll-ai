@@ -56,7 +56,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                     })
                     put(
                         "instructions",
-                        "On-device Android Remote Control MCP server with full Phone & APK Search, a dedicated Sandboxed Virtual File System (/projects, /scratch, /exports, /snapshots), sandboxed workspace shell (run_shell), UI automation, and optional on-device autonomous AI workflows. To search anything on the phone (installed apps & APKs, APK internal archive entries/assets/permissions, user-mounted phone storage folders like Downloads/Documents, VFS workspace files, notifications, clipboard, or live screen text), call search, fetch, search_phone, search_apks, inspect_apk, list_phone_folders, search_phone_storage, or read_phone_file directly."
+                        "On-device Android Remote Control MCP server with full Browser Automation (browser_list_browsers, browser_open, browser_read_page, browser_navigate_bar, browser_action, browser_interact), Phone & APK Search, Sandboxed VFS (/projects, /scratch, /exports, /snapshots), shell access (run_shell & run_termux_shell), UI automation, and autonomous workflows. To control Chrome, Firefox, Edge, Brave, Samsung Internet, or any open browser page, use browser_open, browser_read_page, browser_navigate_bar, browser_action, and browser_interact."
                     )
                 }
                 logProtocolCall(clientSource, method, "Client initialized", start)
@@ -135,6 +135,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                 } else {
                     val arr = JSONArray().apply {
                         put(resourceDesc("android://screen/tree", "Active Screen Tree", "Compact token-optimized UI hierarchy", "text/plain"))
+                        put(resourceDesc("android://browser/page", "Active Browser Page", "Current browser URL, chrome controls, links, and form inputs", "text/plain"))
                         put(resourceDesc("android://device/info", "Device Telemetry", "Battery, model, network, and status JSON", "application/json"))
                         put(resourceDesc("android://notifications/active", "Active Notifications", "Current status bar notifications (PII redacted)", "application/json"))
                         put(resourceDesc("android://workspace/files", "On-Device Project Workspace", "Saved app projects, files, and available sandboxed shell commands", "application/json"))
@@ -142,7 +143,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                         put(resourceDesc("android://device/search_sources", "Phone & APK Search Sources", "Mounted phone folders (SAF), visible installed APKs, and searchable phone scopes", "application/json"))
                         put(resourceDesc("android://agent/workflows", "Autonomous Gemini Workflows", "Live status and step traces of on-device Firebase AI automation runs", "application/json"))
                     }
-                    logProtocolCall(clientSource, method, "Returned 7 resources", start)
+                    logProtocolCall(clientSource, method, "Returned 8 resources", start)
                     successResponse(id, JSONObject().put("resources", arr))
                 }
             }
@@ -173,6 +174,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                     } else {
                         val tool = when (uri) {
                             "android://screen/tree" -> "read_screen"
+                            "android://browser/page" -> "browser_read_page"
                             "android://device/info" -> "get_device_info"
                             "android://notifications/active" -> "get_notifications"
                             "android://workspace/files" -> "get_workspace_info"
@@ -187,7 +189,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                             val contents = JSONArray().put(
                                 JSONObject().apply {
                                     put("uri", uri)
-                                    put("mimeType", if (uri.endsWith("tree")) "text/plain" else "application/json")
+                                    put("mimeType", if (uri.endsWith("tree") || uri.endsWith("page")) "text/plain" else "application/json")
                                     put("text", exec.text)
                                 }
                             )

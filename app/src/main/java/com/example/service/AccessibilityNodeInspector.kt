@@ -16,8 +16,8 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 internal object AccessibilityNodeInspector {
 
-    private const val MAX_TRAVERSAL_DEPTH = 48
-    private const val MAX_INDEXED_NODES = 350
+    private const val MAX_TRAVERSAL_DEPTH = 85
+    private const val DEFAULT_MAX_INDEXED_NODES = 480
 
     fun extractScreenSnapshot(
         activeRoot: AccessibilityNodeInfo?,
@@ -27,7 +27,8 @@ internal object AccessibilityNodeInspector {
         screenWidth: Int,
         screenHeight: Int,
         fallbackPackage: String,
-        targetCache: ConcurrentHashMap<String, IndexedUiNode>
+        targetCache: ConcurrentHashMap<String, IndexedUiNode>,
+        maxNodes: Int = DEFAULT_MAX_INDEXED_NODES
     ): ScreenSnapshot {
         val rootsWithMeta = collectInspectionRoots(activeRoot, interactiveWindows, includeAllWindows)
         if (rootsWithMeta.isEmpty()) {
@@ -67,6 +68,7 @@ internal object AccessibilityNodeInspector {
                 depth = 0,
                 windowId = entry.windowId,
                 level = level,
+                maxNodes = maxNodes.coerceIn(100, 800),
                 counter = counter,
                 rawNodesVisited = rawNodesVisited,
                 lines = lines,
@@ -305,13 +307,15 @@ internal object AccessibilityNodeInspector {
     fun simplifyClassName(full: String): String {
         val simple = full.substringAfterLast(".")
         return when {
+            simple.contains("WebView", ignoreCase = true) -> "web"
+            simple.contains("AutoComplete", ignoreCase = true) || simple.contains("EditText", ignoreCase = true) -> "input"
             simple.contains("Button", ignoreCase = true) -> "btn"
-            simple.contains("EditText", ignoreCase = true) -> "input"
             simple.contains("TextView", ignoreCase = true) -> "txt"
             simple.contains("Image", ignoreCase = true) -> "img"
-            simple.contains("Switch", ignoreCase = true) || simple.contains("CheckBox", ignoreCase = true) -> "toggle"
+            simple.contains("Switch", ignoreCase = true) || simple.contains("CheckBox", ignoreCase = true) || simple.contains("Radio", ignoreCase = true) -> "toggle"
             simple.contains("RecyclerView", ignoreCase = true) || simple.contains("ScrollView", ignoreCase = true) -> "list"
-            simple.contains("WebView", ignoreCase = true) -> "web"
+            simple.contains("Tab", ignoreCase = true) -> "tab"
+            simple.contains("Dialog", ignoreCase = true) -> "dialog"
             simple.isBlank() -> "view"
             else -> simple.lowercase().take(10)
         }
@@ -414,6 +418,7 @@ internal object AccessibilityNodeInspector {
         depth: Int,
         windowId: Int,
         level: TokenOptimizationLevel,
+        maxNodes: Int,
         counter: AtomicInteger,
         rawNodesVisited: AtomicInteger,
         lines: MutableList<String>,
@@ -429,11 +434,18 @@ internal object AccessibilityNodeInspector {
         val desc = node.contentDescription?.toString()?.trim().orEmpty()
         val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString()?.trim().orEmpty() else ""
         val stateDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) node.stateDescription?.toString()?.trim().orEmpty() else ""
+        val roleDesc = runCatching {
+            node.extras?.getCharSequence("AccessibilityNodeInfo.roleDescription")?.toString()?.trim().orEmpty()
+        }.getOrDefault("")
         val viewId = node.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
         val fullClass = node.className?.toString().orEmpty()
         val shortClass = simplifyClassName(fullClass)
+        val actions = extractActionLabels(node)
 
-        val isInteractive = node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable || node.isScrollable
+        val hasActionClick = "click" in actions
+        val hasActionSetText = "set_text" in actions
+        val isInteractive = node.isClickable || node.isLongClickable || node.isEditable ||
+            node.isCheckable || node.isScrollable || hasActionClick || hasActionSetText
         val hasContent = text.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty()
         val shouldInclude = when (level) {
             TokenOptimizationLevel.AGGRESSIVE -> isInteractive || hasContent
@@ -441,11 +453,13 @@ internal object AccessibilityNodeInspector {
             TokenOptimizationLevel.DETAILED -> isInteractive || hasContent || viewId.isNotEmpty() || depth <= 4
         }
 
-        if (shouldInclude && rect.width() > 0 && rect.height() > 0 && counter.get() < MAX_INDEXED_NODES) {
+        if (shouldInclude && rect.width() > 0 && rect.height() > 0 && counter.get() < maxNodes) {
             val idNum = counter.incrementAndGet()
             val refId = "@$idNum"
             val cx = rect.centerX()
             val cy = rect.centerY()
+            val effectiveClickable = node.isClickable || hasActionClick
+            val effectiveEditable = node.isEditable || hasActionSetText
             val indexed = IndexedUiNode(
                 refId = refId,
                 centerX = cx,
@@ -457,9 +471,9 @@ internal object AccessibilityNodeInspector {
                 className = shortClass,
                 fullClassName = fullClass,
                 packageName = node.packageName?.toString().orEmpty(),
-                clickable = node.isClickable,
+                clickable = effectiveClickable,
                 longClickable = node.isLongClickable,
-                editable = node.isEditable,
+                editable = effectiveEditable,
                 scrollable = node.isScrollable,
                 checked = if (node.isCheckable) node.isChecked else null,
                 focused = node.isFocused,
@@ -469,15 +483,16 @@ internal object AccessibilityNodeInspector {
                 stateDescription = stateDesc,
                 windowId = windowId,
                 depth = depth,
-                supportedActions = extractActionLabels(node)
+                supportedActions = actions,
+                roleDescription = roleDesc
             )
             targetCache[refId] = indexed
             collectedNodes.add(indexed)
 
             val flags = buildList {
-                if (node.isClickable) add("click")
+                if (effectiveClickable) add("click")
                 if (node.isLongClickable) add("long")
-                if (node.isEditable) add("edit")
+                if (effectiveEditable) add("edit")
                 if (node.isScrollable) add("scroll")
                 if (node.isCheckable) add(if (node.isChecked) "checked" else "unchecked")
                 if (node.isFocused) add("focus")
@@ -498,6 +513,9 @@ internal object AccessibilityNodeInspector {
                 append(indent)
                 append(refId).append(" ")
                 append(shortClass)
+                if (roleDesc.isNotEmpty() && !roleDesc.equals(shortClass, ignoreCase = true)) {
+                    append("<").append(roleDesc.lowercase().take(14)).append(">")
+                }
                 if (label.isNotEmpty()) append(" ").append(label)
                 if (stateDesc.isNotEmpty()) append(" [state:$stateDesc]")
                 append(" [").append(cx).append(",").append(cy).append("]")
@@ -517,6 +535,7 @@ internal object AccessibilityNodeInspector {
                 depth = depth + 1,
                 windowId = windowId,
                 level = level,
+                maxNodes = maxNodes,
                 counter = counter,
                 rawNodesVisited = rawNodesVisited,
                 lines = lines,

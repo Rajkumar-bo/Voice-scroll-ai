@@ -682,6 +682,7 @@ object AutonomousWorkflowEngine {
             
             Guidelines:
             - Prefer direct Android intent/system tools (launch_app, open_system_settings, web_search, open_maps, set_alarm_or_timer, volume_control, media_control, toggle_flashlight, get_device_info, get_notifications) when applicable.
+            - For web browser automation, use browser_open, browser_read_page, browser_navigate_bar, browser_action, and browser_interact.
             - For creating, editing, searching, or saving app projects and files on the phone, use scaffold_project, write_file, patch_file, read_file, list_files, create_directory, search_files, run_shell, and export_project_zip (which exports a .zip directly to Downloads/RemoteMCP).
             - For screen automation, inspect with read_screen or find_nodes first to get @nodeIds, then act with tap, perform_node_action, swipe, scroll_to_text, type_text, or simulate_gesture.
             - Verify transitions with wait_for_element or read_screen before finishing when state matters.
