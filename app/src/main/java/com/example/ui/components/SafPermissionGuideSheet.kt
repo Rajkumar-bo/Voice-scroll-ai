@@ -1053,15 +1053,15 @@ private fun SafStepMountSubfolder(
 
             SafNumberedInstruction(
                 number = "1",
-                text = "Tap 'Launch Subfolder Picker' below and navigate into Downloads or Documents."
+                text = "Tap 'Launch Subfolder Picker' below — Remote MCP auto-creates Download/RemoteMCP and opens directly inside it."
             )
             SafNumberedInstruction(
                 number = "2",
-                text = "Tap the + (New Folder) icon at the top, name it AI_Shared, and open it (or open any existing subfolder)."
+                text = "Just tap 'USE THIS FOLDER' at the bottom, then tap 'ALLOW' — zero security warning and saved permanently for Claude."
             )
             SafNumberedInstruction(
                 number = "3",
-                text = "Tap 'USE THIS FOLDER' at the bottom, then tap 'ALLOW' — zero security warnings."
+                text = "You can also Share any file from Chrome or Files -> Remote MCP to make it searchable by Claude instantly."
             )
 
             OutlinedButton(

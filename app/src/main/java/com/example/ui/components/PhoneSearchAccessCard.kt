@@ -212,22 +212,6 @@ fun PhoneSearchAccessCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
-                            onClick = onPickPhoneFiles,
-                            modifier = Modifier
-                                .weight(1f)
-                                .press3D()
-                                .testTag("pick_phone_files_button"),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FileOpen,
-                                contentDescription = "Pick files or APKs from Downloads",
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Pick Files / APKs", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                        }
-                        OutlinedButton(
                             onClick = onMountPhoneFolder,
                             modifier = Modifier
                                 .weight(1f)
@@ -237,11 +221,27 @@ fun PhoneSearchAccessCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.CreateNewFolder,
-                                contentDescription = "Mount a non-restricted phone subfolder",
+                                contentDescription = "Allow Downloads RemoteMCP subfolder for Claude",
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text("Mount Subfolder", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            Text("Allow Downloads", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onPickPhoneFiles,
+                            modifier = Modifier
+                                .weight(1f)
+                                .press3D()
+                                .testTag("pick_phone_files_button"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FileOpen,
+                                contentDescription = "Pick files or APKs directly inside Downloads",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Pick Files / APKs", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                     }
 
@@ -275,7 +275,7 @@ fun PhoneSearchAccessCard(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "Android blocks mounting the root Downloads folder directly. Tap 'Pick Files / APKs' for zero-warning Downloads access, or follow our interactive SAF walkthrough.",
+                                    text = "Tap 'Allow Downloads' to open Download/RemoteMCP directly (tap USE THIS FOLDER -> ALLOW with zero warning), 'Pick Files / APKs' to select items directly in Downloads, or Share any file -> Remote MCP for instant Claude access.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     fontSize = 11.5.sp,

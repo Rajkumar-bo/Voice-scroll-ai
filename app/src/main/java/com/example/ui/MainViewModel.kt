@@ -44,6 +44,7 @@ import com.example.data.TunnelMode
 import com.example.data.TunnelStatus
 import com.example.mcp.ClientConfigGenerator
 import com.example.mcp.ConnectionHealthState
+import com.example.mcp.DownloadsBridgeHelper
 import com.example.mcp.LoopbackTestResult
 import com.example.mcp.McpToolExecutor
 import com.example.mcp.McpToolRegistry
@@ -330,6 +331,10 @@ class MainViewModel(
             OAuthManager.loadPersistedClients(settingsRepo.loadOAuthClients())
             AppStateRegistry.updateRuntimeStats { it.copy(localIp = McpServerService.discoverLocalIpv4()) }
             runPrivacySandbox(_privacySandbox.value.sampleInput, loaded)
+            launch(Dispatchers.IO) {
+                DownloadsBridgeHelper.ensureSafeDownloadsSubfolder(appContext)
+                syncPersistedSafPermissions()
+            }
             if (isSignedIn) {
                 syncProfileToCloud(loaded)
             }
@@ -1054,6 +1059,95 @@ class MainViewModel(
         viewModelScope.launch {
             settingsRepo.saveConfig { cfg ->
                 cfg.copy(mountedPhoneFiles = cfg.mountedPhoneFiles.filterNot { it.uri == uriStr })
+            }
+        }
+    }
+
+    /**
+     * Automatically restores any already-granted Android SAF folder or file URI permissions
+     * persisted by the OS so Claude retains Downloads/folder access automatically across app launches.
+     */
+    private suspend fun syncPersistedSafPermissions() {
+        val persisted = runCatching {
+            appContext.contentResolver.persistedUriPermissions.filter { it.isReadPermission }
+        }.getOrDefault(emptyList())
+        if (persisted.isEmpty()) return
+
+        val restoredFolders = mutableListOf<MountedPhoneFolder>()
+        val restoredFiles = mutableListOf<MountedPhoneFile>()
+        for (perm in persisted) {
+            val uri = perm.uri
+            val uriStr = uri.toString()
+            val isTree = runCatching { DocumentsContract.isTreeUri(uri) }.getOrDefault(false)
+            if (isTree) {
+                val rawDocId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull().orEmpty()
+                val displayName = rawDocId.substringAfter(':', rawDocId)
+                    .trim('/')
+                    .ifBlank { "Downloads Folder" }
+                restoredFolders.add(MountedPhoneFolder(uri = uriStr, displayName = displayName))
+            } else {
+                var displayName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "Shared File" } ?: "Shared File"
+                var sizeBytes = 0L
+                val mime = appContext.contentResolver.getType(uri).orEmpty()
+                runCatching {
+                    appContext.contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                        null,
+                        null,
+                        null
+                    )?.use { c ->
+                        if (c.moveToFirst()) {
+                            val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                            if (nameIdx >= 0 && !c.isNull(nameIdx)) displayName = c.getString(nameIdx)
+                            if (sizeIdx >= 0 && !c.isNull(sizeIdx)) sizeBytes = c.getLong(sizeIdx)
+                        }
+                    }
+                }
+                restoredFiles.add(
+                    MountedPhoneFile(
+                        uri = uriStr,
+                        displayName = displayName,
+                        mimeType = mime,
+                        sizeBytes = sizeBytes
+                    )
+                )
+            }
+        }
+
+        if (restoredFolders.isEmpty() && restoredFiles.isEmpty()) return
+        settingsRepo.saveConfig { cfg ->
+            val existingFolderUris = cfg.mountedPhoneFolders.map { it.uri }.toSet()
+            val existingFileUris = cfg.mountedPhoneFiles.map { it.uri }.toSet()
+            val newFolders = restoredFolders.filterNot { it.uri in existingFolderUris }
+            val newFiles = restoredFiles.filterNot { it.uri in existingFileUris }
+            if (newFolders.isEmpty() && newFiles.isEmpty()) {
+                cfg
+            } else {
+                cfg.copy(
+                    mountedPhoneFolders = cfg.mountedPhoneFolders + newFolders,
+                    mountedPhoneFiles = cfg.mountedPhoneFiles + newFiles
+                )
+            }
+        }
+    }
+
+    /**
+     * Imports files/APKs shared from Downloads, Chrome, or Files via Android's Share Sheet
+     * ("Share -> Remote MCP") so Claude can automatically search, read, and inspect them.
+     */
+    fun importSharedFilesForClaude(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val importedNames = withContext(Dispatchers.IO) {
+                uris.mapNotNull { uri ->
+                    DownloadsBridgeHelper.importSharedUriToBridge(appContext, uri)?.name
+                }
+            }
+            if (importedNames.isNotEmpty()) {
+                _phoneSearchResult.value =
+                    "Auto-shared ${importedNames.size} file(s) from Downloads/Share for Claude: ${importedNames.joinToString(", ")}"
             }
         }
     }

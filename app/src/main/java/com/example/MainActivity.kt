@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -42,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -91,20 +93,33 @@ import com.example.ui.screens.McpPlaygroundScreen
 import com.example.ui.screens.PrivacyAndLogsScreen
 import com.example.ui.screens.SecurityAndTokensScreen
 import com.example.ui.theme.RemoteMcpTheme
+import com.example.mcp.DownloadsBridgeHelper
+import com.example.mcp.OpenDownloadsFilesContract
+import com.example.mcp.OpenSafeDownloadsFolderContract
 import com.example.update.UpdateCheckState
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+
+    private val _incomingSharedUris = MutableStateFlow<List<Uri>>(emptyList())
+    private val incomingSharedUris: StateFlow<List<Uri>> = _incomingSharedUris.asStateFlow()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         // STEP 1: Configure Firebase App Check with launch intent before any UI, ViewModels, or Firebase calls
         configureAppCheck(this, intent)
+        captureSharedIntent(intent)
 
         enableEdgeToEdge()
 
@@ -115,16 +130,56 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         color = MaterialTheme.colorScheme.background
                     ) {
-                        AppNavigationRoot()
+                        AppNavigationRoot(
+                            incomingSharedUris = incomingSharedUris,
+                            onConsumeSharedUris = { _incomingSharedUris.value = emptyList() }
+                        )
                     }
                 }
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureSharedIntent(intent)
+    }
+
+    private fun captureSharedIntent(intent: Intent?) {
+        if (intent == null) return
+        val extracted = mutableListOf<Uri>()
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                val singleUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                singleUri?.let { extracted.add(it) }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                @Suppress("DEPRECATION")
+                val multipleUris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                multipleUris?.let { extracted.addAll(it) }
+            }
+        }
+        if (extracted.isNotEmpty()) {
+            _incomingSharedUris.value = _incomingSharedUris.value + extracted
+        }
+    }
 }
 
 @Composable
-private fun AppNavigationRoot() {
+private fun AppNavigationRoot(
+    incomingSharedUris: StateFlow<List<Uri>>,
+    onConsumeSharedUris: () -> Unit
+) {
     val context = LocalContext.current
     val firebaseAvailable = remember(context) { FirebaseApp.getApps(context).isNotEmpty() }
     val auth = remember(firebaseAvailable) { if (firebaseAvailable) Firebase.auth else null }
@@ -171,6 +226,8 @@ private fun AppNavigationRoot() {
             )
             RemoteMcpAppShell(
                 vm = vm,
+                incomingSharedUris = incomingSharedUris,
+                onConsumeSharedUris = onConsumeSharedUris,
                 onSignOutToAuth = { continueWithoutSignIn = false }
             )
         }
@@ -195,6 +252,8 @@ private val NAV_ITEMS = listOf(
 @Composable
 private fun RemoteMcpAppShell(
     vm: MainViewModel,
+    incomingSharedUris: StateFlow<List<Uri>>,
+    onConsumeSharedUris: () -> Unit,
     onSignOutToAuth: () -> Unit
 ) {
     val context = LocalContext.current
@@ -291,6 +350,14 @@ private fun RemoteMcpAppShell(
         if (localAuditLogs.isNotEmpty()) localAuditLogs else cloudEntries
     }
 
+    val pendingShared by incomingSharedUris.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingShared) {
+        if (pendingShared.isNotEmpty()) {
+            vm.importSharedFilesForClaude(pendingShared)
+            onConsumeSharedUris()
+        }
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {
@@ -298,7 +365,7 @@ private fun RemoteMcpAppShell(
     }
 
     val mountPhoneFolderLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
+        contract = OpenSafeDownloadsFolderContract()
     ) { treeUri ->
         if (treeUri != null) {
             runCatching {
@@ -312,7 +379,7 @@ private fun RemoteMcpAppShell(
     }
 
     val pickPhoneFilesLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
+        contract = OpenDownloadsFilesContract()
     ) { uris ->
         if (uris.isNotEmpty()) {
             uris.forEach { uri ->
@@ -324,6 +391,15 @@ private fun RemoteMcpAppShell(
                 }
             }
             vm.mountPhoneFiles(uris)
+        }
+    }
+
+    fun launchSafeDownloadsFolderPicker() {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                DownloadsBridgeHelper.ensureSafeDownloadsSubfolder(context)
+            }
+            mountPhoneFolderLauncher.launch(DownloadsBridgeHelper.safeDownloadsSubfolderDocumentUri)
         }
     }
 
@@ -391,7 +467,7 @@ private fun RemoteMcpAppShell(
             mountedFolders = config.mountedPhoneFolders,
             mountedFiles = config.mountedPhoneFiles,
             onPickPhoneFiles = { pickPhoneFilesLauncher.launch(arrayOf("*/*")) },
-            onMountPhoneFolder = { mountPhoneFolderLauncher.launch(null) },
+            onMountPhoneFolder = ::launchSafeDownloadsFolderPicker,
             onDismiss = { showSafPermissionGuide = false }
         )
     }
@@ -574,7 +650,7 @@ private fun RemoteMcpAppShell(
                             phoneSearchResult = phoneSearchResult,
                             onPickPhoneFiles = { pickPhoneFilesLauncher.launch(arrayOf("*/*")) },
                             onRemovePhoneFile = vm::removePhoneFile,
-                            onMountPhoneFolder = { mountPhoneFolderLauncher.launch(null) },
+                            onMountPhoneFolder = ::launchSafeDownloadsFolderPicker,
                             onRemovePhoneFolder = vm::removePhoneFolder,
                             onOpenSafGuide = { showSafPermissionGuide = true },
                             onRunPhoneSearch = vm::runQuickPhoneSearch,

@@ -12,6 +12,7 @@ import com.example.service.RemoteControlAccessibilityService
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 /**
  * Play-Policy-compliant unified phone-wide search engine for Remote MCP clients
@@ -177,6 +178,9 @@ class DeviceSearchManager(
             id.startsWith("saf:") -> {
                 val uri = id.removePrefix("saf:")
                 readPhoneFile(JSONObject().put("content_uri", uri))
+            }
+            id.startsWith("bridge:") -> {
+                readPhoneFile(JSONObject().put("content_uri", id))
             }
             id.startsWith("vfs:") -> {
                 val path = id.removePrefix("vfs:")
@@ -466,15 +470,35 @@ class DeviceSearchManager(
                 }
             )
         }
+        val bridgeFiles = DownloadsBridgeHelper.getSharedBridgeDir(context)
+            .listFiles()
+            .orEmpty()
+            .filter { it.isFile }
+            .sortedByDescending { it.lastModified() }
+        val bridgeArr = JSONArray()
+        bridgeFiles.forEach { file ->
+            bridgeArr.put(
+                JSONObject().apply {
+                    put("id", "bridge:${file.name}")
+                    put("display_name", file.name)
+                    put("content_uri", "bridge:${file.name}")
+                    put("size_bytes", file.length())
+                    put("has_read_permission", true)
+                }
+            )
+        }
         val payload = JSONObject().apply {
             put("mounted_count", folderArr.length())
             put("mounted_files_count", fileArr.length())
+            put("shared_bridge_files_count", bridgeArr.length())
+            put("safe_downloads_subfolder", "Download/${DownloadsBridgeHelper.SAFE_DOWNLOADS_SUBFOLDER}")
             put("folders", folderArr)
             put("mounted_files", fileArr)
-            if (folderArr.length() == 0 && fileArr.length() == 0) {
+            put("shared_bridge_files", bridgeArr)
+            if (folderArr.length() == 0 && fileArr.length() == 0 && bridgeArr.length() == 0) {
                 put(
                     "setup_hint",
-                    "Android 11+ blocks mounting the root Downloads folder directly. Open Remote MCP -> Control Dashboard -> Phone & APK Search -> tap 'Pick Files / APKs' to select any files/APKs straight from Downloads, OR tap 'Mount Subfolder' to grant a subfolder inside Downloads or Documents."
+                    "Tap 'Allow Downloads (1-Tap)' on the Remote MCP Control Dashboard to mount Download/${DownloadsBridgeHelper.SAFE_DOWNLOADS_SUBFOLDER} with zero security warning, tap 'Pick Files / APKs' to select items inside Downloads, or use Android Share -> Remote MCP from any app."
                 )
             }
         }
@@ -517,6 +541,56 @@ class DeviceSearchManager(
     fun readPhoneFile(args: JSONObject): ToolExecutionResult {
         val uriStr = args.optString("content_uri", "").trim()
         if (uriStr.isEmpty()) return ToolExecutionResult(false, "Parameter 'content_uri' is required.")
+
+        // Support durable files imported via Android Share Sheet ("Share -> Remote MCP")
+        if (uriStr.startsWith("bridge:")) {
+            val fileName = uriStr.removePrefix("bridge:").trim()
+            val bridgeDir = DownloadsBridgeHelper.getSharedBridgeDir(context).canonicalFile
+            val target = File(bridgeDir, fileName).canonicalFile
+            if (!target.path.startsWith(bridgeDir.path + File.separator) || !target.isFile) {
+                return ToolExecutionResult(false, "Shared bridge file '$fileName' not found.")
+            }
+            if (target.name.lowercase().endsWith(".apk")) {
+                return apkInspector.inspectApk(
+                    JSONObject()
+                        .put("content_uri", Uri.fromFile(target).toString())
+                        .put("entry_query", args.optString("entry_query", ""))
+                        .put("max_entries", args.optInt("max_entries", 80))
+                )
+            }
+            val maxBytes = args.optInt("max_bytes", MAX_TEXT_READ_BYTES).coerceIn(1024, MAX_TEXT_READ_BYTES)
+            val rawBytes = runCatching {
+                target.inputStream().use { stream ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(4096)
+                    var total = 0
+                    while (total < maxBytes) {
+                        val r = stream.read(buf, 0, minOf(buf.size, maxBytes - total))
+                        if (r <= 0) break
+                        out.write(buf, 0, r)
+                        total += r
+                    }
+                    out.toByteArray()
+                }
+            }.getOrNull() ?: return ToolExecutionResult(false, "Unable to read shared file '${target.name}'.")
+            val isBinary = rawBytes.take(512).any { it == 0.toByte() }
+            val payload = JSONObject().apply {
+                put("id", "bridge:${target.name}")
+                put("content_uri", "bridge:${target.name}")
+                put("display_name", target.name)
+                put("size_bytes", target.length())
+                if (isBinary) {
+                    put("is_binary", true)
+                    put("content", "[Binary file (${rawBytes.size} bytes read). Metadata retrieved cleanly.]")
+                } else {
+                    put("is_binary", false)
+                    put("content", String(rawBytes, Charsets.UTF_8))
+                    if (target.length() > rawBytes.size) put("truncated", true)
+                }
+            }
+            return ToolExecutionResult(true, payload.toString(2))
+        }
+
         val uri = runCatching { Uri.parse(uriStr) }.getOrNull()
             ?: return ToolExecutionResult(false, "Invalid content_uri: $uriStr")
 
@@ -648,6 +722,53 @@ class DeviceSearchManager(
                             put("mime_type", file.mimeType)
                             put("size_bytes", file.sizeBytes)
                             put("content_uri", file.uri)
+                            if (snippet.isNotEmpty()) put("snippet", snippet)
+                        }
+                    )
+                }
+            }
+        }
+
+        // 1b. Search durable Share-to-Claude downloads_bridge files (Share -> Remote MCP)
+        if (folderFilter.isEmpty() || "downloads".contains(folderFilter.lowercase()) || "shared".contains(folderFilter.lowercase())) {
+            val bridgeFiles = DownloadsBridgeHelper.getSharedBridgeDir(context)
+                .listFiles()
+                .orEmpty()
+                .filter { it.isFile }
+                .sortedByDescending { it.lastModified() }
+            for (file in bridgeFiles) {
+                if (matches.length() >= maxResults || scanned >= MAX_SAF_NODES_SCANNED) break
+                val bridgeId = "bridge:${file.name}"
+                if (bridgeId in seenUris) continue
+                scanned++
+                if (nameRegex != null && !nameRegex.containsMatchIn(file.name)) continue
+                val nameHit = qLower.isEmpty() || file.name.lowercase().contains(qLower)
+                var snippet = ""
+                var contentHit = false
+                if (!nameHit && searchContents && qLower.isNotEmpty() && isSearchableTextFile(file.name, "", file.length())) {
+                    snippet = runCatching {
+                        file.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                            lines.forEachIndexed { idx, line ->
+                                if (line.lowercase().contains(qLower)) {
+                                    return@useLines "Line ${idx + 1}: ${line.trim().take(200)}"
+                                }
+                            }
+                            ""
+                        }
+                    }.getOrDefault("")
+                    contentHit = snippet.isNotEmpty()
+                }
+                if (nameHit || contentHit) {
+                    seenUris.add(bridgeId)
+                    matches.put(
+                        JSONObject().apply {
+                            put("id", bridgeId)
+                            put("folder", "Downloads (Shared to Claude)")
+                            put("name", file.name)
+                            put("relative_path", file.name)
+                            put("mime_type", "")
+                            put("size_bytes", file.length())
+                            put("content_uri", bridgeId)
                             if (snippet.isNotEmpty()) put("snippet", snippet)
                         }
                     )
