@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.data.ServerConfig
+import com.example.ui.components.ApkInstallDiagnosticsCard
 import com.example.ui.components.Floating3DDepthCard
 import com.example.ui.components.card3DDepth
 import com.example.ui.components.depthLayer3D
@@ -119,6 +120,11 @@ fun AppUpdatesTab(
                 onClearSkippedVersion = onClearSkippedVersion,
                 onOpenUrl = { url -> openGitHubUrl(url, "Could not open GitHub link.") }
             )
+        }
+
+        // 1b. 3D APK Install & Signing Diagnostics Card
+        item {
+            ApkInstallDiagnosticsCard()
         }
 
         // 2. Recent GitHub Releases History (when metadata fetched)

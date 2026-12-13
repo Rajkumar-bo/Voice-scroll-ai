@@ -120,4 +120,25 @@
     <string name="saf_step4_tab">Verify</string>
     <string name="saf_step4_title">Live Access &amp; Privacy Status</string>
     <string name="saf_step4_body">All granted items use Android\'s official Storage Access Framework with zero broad storage permissions. You can revoke any file or folder in one tap on the dashboard anytime.</string>
+
+    <!-- APK Install & Signing Diagnostics -->
+    <string name="apk_diag_title">APK Install &amp; Upgrade Diagnostics</string>
+    <string name="apk_diag_subtitle">Verify signing key &amp; monotonic build code for smooth in-place updates</string>
+    <string name="apk_diag_sha_copied">Signing certificate SHA-256 copied</string>
+    <string name="apk_diag_copy_sha_desc">Copy signing certificate SHA-256 fingerprint</string>
+    <string name="apk_diag_troubleshoot_header">Fixing "App Not Installed" Over an Older Build</string>
+    <string name="apk_diag_step_1">1. Legacy Signing Mismatch: If your existing Remote MCP build used a different signing key, tap Open App Info below and uninstall it once. Every future APK will then upgrade in place.</string>
+    <string name="apk_diag_step_2">2. No More Downgrades: Both AI Studio and GitHub builds now share monotonically increasing build codes and the same debug signing keystore.</string>
+    <string name="apk_diag_step_3">3. Play Protect Warning: If Android prompts on a sideloaded APK, tap More details -> Install anyway.</string>
+    <string name="apk_diag_open_app_info">Open App Info</string>
+    <string name="apk_diag_copy_key_short">Copy Key</string>
+    <string name="apk_diag_run_scan">Run Live Scan</string>
+    <string name="apk_diag_scanning_label">Scanning…</string>
+    <string name="apk_diag_haptics_on">Haptics ON</string>
+    <string name="apk_diag_haptics_off">Haptics OFF</string>
+    <string name="apk_diag_haptics_toggle_desc">Toggle diagnostic haptic feedback</string>
+    <string name="apk_diag_ring_ready">UPGRADE READY</string>
+    <string name="apk_diag_ring_scanning">VERIFYING APK</string>
+    <string name="apk_diag_ring_review">CHECK DETAILS</string>
+    <string name="update_dialog_conflict_tip">Seeing an install conflict over an older build? Uninstall the legacy build once via App Info so future updates share the same signing key and upgrade cleanly in place.</string>
 </resources>

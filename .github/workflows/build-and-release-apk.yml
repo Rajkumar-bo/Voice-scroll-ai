@@ -60,8 +60,8 @@ jobs:
       - name: Compute auto-incrementing version
         id: version
         run: |
-          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
-          VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          VERSION_CODE=$(( $(date +%s) / 60 ))
+          VERSION_NAME="2.0.${GITHUB_RUN_NUMBER}"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
@@ -105,12 +105,18 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
             echo "BUILD_TYPE=release" >> "$GITHUB_ENV"
+            SIGNING_SHA256=$(keytool -list -v -keystore my-upload-key.jks -alias upload -storepass "$STORE_PASSWORD" 2>/dev/null | grep -i "SHA256:" | head -n 1 | sed 's/.*SHA256:[[:space:]]*//I' || true)
+            echo "SIGNING_CERT_SHA256=${SIGNING_SHA256:-unknown}" >> "$GITHUB_ENV"
             echo "Configured release signing from KEYSTORE_BASE64 secret."
           else
             echo "BUILD_TYPE=debug" >> "$GITHUB_ENV"
+            # Always prioritize DEBUG_KEYSTORE_BASE64 secret or repo debug.keystore.base64
+            # so GitHub Actions APKs match AI Studio's exact signing certificate.
             if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+              rm -f debug.keystore
               printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > debug.keystore || rm -f debug.keystore
             elif [ -f "debug.keystore.base64" ]; then
+              rm -f debug.keystore
               tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore || rm -f debug.keystore
             fi
 
@@ -130,7 +136,9 @@ jobs:
                 -validity 10000 \
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
-            echo "Verified valid debug.keystore for APK signing."
+            SIGNING_SHA256=$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android 2>/dev/null | grep -i "SHA256:" | head -n 1 | sed 's/.*SHA256:[[:space:]]*//I' || true)
+            echo "SIGNING_CERT_SHA256=${SIGNING_SHA256:-unknown}" >> "$GITHUB_ENV"
+            echo "Verified valid debug.keystore for APK signing (SHA-256: ${SIGNING_SHA256:-unknown})."
           fi
 
       - name: Set up Gradle 9.3.1
@@ -212,7 +220,8 @@ jobs:
             printf -- '- **Version Name:** %s\n' "$APP_VERSION_NAME"
             printf -- '- **Version Code:** %s\n' "$APP_VERSION_CODE"
             printf -- '- **Commit:** `%s`\n' "$COMMIT_SHA"
-            printf -- '- **SHA-256:** `%s`\n' "$APK_SHA256"
+            printf -- '- **APK SHA-256:** `%s`\n' "$APK_SHA256"
+            printf -- '- **Signing Cert SHA-256:** `%s`\n' "${SIGNING_CERT_SHA256:-unknown}"
             if [ "${FIREBASE_CONFIG_PRESENT:-false}" = "true" ]; then
               printf -- '- **Firebase AI Config:** Bundled (`app/google-services.json` included)\n\n'
             else

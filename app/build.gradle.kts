@@ -13,8 +13,9 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    val ciVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 1
-    val ciVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.0"
+    val defaultEpochVersionCode = (System.currentTimeMillis() / 60_000L).toInt().coerceAtLeast(200)
+    val ciVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: defaultEpochVersionCode
+    val ciVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "2.0.0"
     val ciGithubRepo = ((project.findProperty("githubRepo") as? String) ?: "")
       .trim()
       .replace(Regex("[^A-Za-z0-9_./-]"), "")
