@@ -163,13 +163,35 @@ data class MountedPhoneFolder(
     val addedAtMs: Long = System.currentTimeMillis()
 )
 
+enum class DeviceDownloadSource(val label: String) {
+    DOWNLOADS_DIR("Downloads"),
+    SAF_FOLDER("SAF Folder"),
+    VAULT_CACHED("Downloads Vault"),
+    SAF_PICKED("Picked File")
+}
+
+data class DeviceDownloadEntry(
+    val id: String,
+    val uri: String,
+    val displayName: String,
+    val relativePath: String = "Download",
+    val mimeType: String = "application/octet-stream",
+    val sizeBytes: Long = 0L,
+    val lastModifiedMs: Long = 0L,
+    val source: DeviceDownloadSource = DeviceDownloadSource.DOWNLOADS_DIR,
+    val cachedBridgeFileName: String = "",
+    val canRemove: Boolean = false
+)
+
 data class MountedPhoneFile(
     val uri: String,
     val displayName: String,
     val mimeType: String = "",
     val sizeBytes: Long = 0L,
     val addedAtMs: Long = System.currentTimeMillis(),
-    val cachedBridgeFileName: String = ""
+    val cachedBridgeFileName: String = "",
+    val lastModifiedMs: Long = 0L,
+    val relativePath: String = ""
 )
 
 data class TermuxBridgeConfig(
@@ -178,13 +200,101 @@ data class TermuxBridgeConfig(
     val authToken: String = "tmx_${UUID.randomUUID().toString().replace("-", "").take(24)}"
 )
 
+enum class Lighting3DPreset(
+    val label: String,
+    val keyLightIntensity: Float,
+    val lightAzimuthDeg: Float,
+    val ambientGlow: Float
+) {
+    STUDIO_CYAN("Studio Cyan", 0.78f, 42f, 0.55f),
+    SOLAR_WARM("Solar Warm", 0.86f, 132f, 0.62f),
+    CYBER_NEON("Cyber Neon", 0.94f, 225f, 0.88f),
+    STEALTH_LOW("Stealth", 0.36f, 310f, 0.25f),
+    CUSTOM("Custom", 0.78f, 42f, 0.55f)
+}
+
+data class DownloadsRenderer3DConfig(
+    val lightingPreset: Lighting3DPreset = Lighting3DPreset.STUDIO_CYAN,
+    val keyLightIntensity: Float = 0.78f,
+    val lightAzimuthDeg: Float = 42f,
+    val ambientGlow: Float = 0.55f,
+    val orbitSensitivity: Float = 1.0f,
+    val autoOrbit: Boolean = true
+)
+
+enum class TermuxLinkState(val label: String) {
+    STANDBY("STANDBY"),
+    PROBING("PROBING"),
+    ONLINE("ONLINE"),
+    DEGRADED("DEGRADED"),
+    AUTH_ERROR("AUTH ERR"),
+    OFFLINE("OFFLINE")
+}
+
+data class TermuxProbeSample(
+    val timestampMs: Long = System.currentTimeMillis(),
+    val latencyMs: Long? = null,
+    val reachable: Boolean = false,
+    val httpCode: Int? = null
+)
+
+enum class TermuxPacketChannel(val label: String) {
+    TERMUX_HEALTH("HEALTH"),
+    TERMUX_EXEC("EXEC"),
+    PHONE_SHELL("PHONE SH")
+}
+
+data class TermuxPacketLog(
+    val id: String = UUID.randomUUID().toString(),
+    val timestampMs: Long = System.currentTimeMillis(),
+    val channel: TermuxPacketChannel,
+    val method: String,
+    val endpoint: String,
+    val statusCode: Int? = null,
+    val statusLabel: String,
+    val durationMs: Long,
+    val requestBytes: Int,
+    val responseBytes: Int,
+    val success: Boolean,
+    val summary: String,
+    val requestHeadersPreview: String = "",
+    val requestPayloadPreview: String = "",
+    val responsePayloadPreview: String = "",
+    val errorDetail: String? = null
+)
+
+data class TermuxCommandHistoryItem(
+    val id: String = UUID.randomUUID().toString(),
+    val command: String,
+    val target: String = "workspace+/downloads",
+    val exitCode: Int = 0,
+    val success: Boolean = true,
+    val durationMs: Long = 0L,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val outputPreview: String = ""
+)
+
 data class TermuxBridgeStatus(
     val isTermuxInstalled: Boolean = false,
     val isChecking: Boolean = false,
     val isConnected: Boolean = false,
     val isRunningCommand: Boolean = false,
+    val linkState: TermuxLinkState = TermuxLinkState.STANDBY,
+    val autoMonitorEnabled: Boolean = true,
     val latencyMs: Long? = null,
+    val avgLatencyMs: Long? = null,
+    val minLatencyMs: Long? = null,
+    val maxLatencyMs: Long? = null,
+    val lastCheckedAtMs: Long = 0L,
+    val latencyHistory: List<TermuxProbeSample> = emptyList(),
+    val totalChecks: Int = 0,
+    val successfulChecks: Int = 0,
+    val failedChecks: Int = 0,
+    val packetTxCount: Int = 0,
+    val packetRxCount: Int = 0,
+    val uptimePercent: Int = 0,
     val termuxHome: String = "",
+    val bridgeCwd: String = "",
     val storageReady: Boolean = false,
     val statusMessage: String = "Bridge standby. Copy setup command and run it in Termux.",
     val lastCommandOutput: String? = null
@@ -216,7 +326,8 @@ data class ServerConfig(
     val gestureHapticsEnabled: Boolean = true,
     val mountedPhoneFolders: List<MountedPhoneFolder> = emptyList(),
     val mountedPhoneFiles: List<MountedPhoneFile> = emptyList(),
-    val termuxBridge: TermuxBridgeConfig = TermuxBridgeConfig()
+    val termuxBridge: TermuxBridgeConfig = TermuxBridgeConfig(),
+    val downloadsRenderer3D: DownloadsRenderer3DConfig = DownloadsRenderer3DConfig()
 ) {
     fun effectiveBaseUrl(localIp: String, liveTunnelUrl: String = ""): String {
         val activeBuiltIn = liveTunnelUrl.trim().trimEnd('/')

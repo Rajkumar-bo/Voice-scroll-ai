@@ -3,6 +3,8 @@ package com.example.mcp
 import android.content.Context
 import android.os.Build
 import com.example.data.AppStateRegistry
+import com.example.data.TermuxPacketChannel
+import com.example.data.TermuxPacketLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -147,18 +149,41 @@ class WorkspaceShellExecutor(
             }
         }
 
+        val durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
         val payload = JSONObject().apply {
             put("exit_code", finalExitCode)
-            put("cwd", fileManager.relativePathOf(cwdDir).ifEmpty { "." })
+            put("cwd", displayPathOf(cwdDir))
             put("stdout", combinedStdout.toString().take(MAX_OUTPUT_BYTES))
             if (combinedStderr.isNotEmpty()) {
                 put("stderr", combinedStderr.toString().take(MAX_OUTPUT_BYTES / 2))
             }
-            put("duration_ms", System.currentTimeMillis() - startMs)
+            put("duration_ms", durationMs)
         }
+        val payloadText = payload.toString(2)
+        val reqText = args.toString(2)
+        AppStateRegistry.recordTermuxPacket(
+            TermuxPacketLog(
+                channel = TermuxPacketChannel.PHONE_SHELL,
+                method = "LOCAL SHELL",
+                endpoint = "vfs://${displayPathOf(cwdDir)}",
+                statusCode = finalExitCode,
+                statusLabel = "EXIT $finalExitCode",
+                durationMs = durationMs,
+                requestBytes = reqText.toByteArray(Charsets.UTF_8).size,
+                responseBytes = payloadText.toByteArray(Charsets.UTF_8).size,
+                success = finalExitCode == 0,
+                summary = rawCommand.take(72),
+                requestHeadersPreview = "Target: $target • CWD: ${displayPathOf(cwdDir)}",
+                requestPayloadPreview = reqText,
+                responsePayloadPreview = payloadText.take(4000),
+                errorDetail = if (finalExitCode != 0 && combinedStderr.isNotEmpty()) {
+                    combinedStderr.toString().take(200)
+                } else null
+            )
+        )
         ToolExecutionResult(
             success = finalExitCode == 0,
-            text = payload.toString(2)
+            text = payloadText
         )
     }
 

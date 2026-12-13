@@ -2,8 +2,12 @@ package com.example.mcp
 
 import android.content.Context
 import android.content.Intent
+import com.example.data.AppStateRegistry
 import com.example.data.TermuxBridgeConfig
 import com.example.data.TermuxBridgeStatus
+import com.example.data.TermuxLinkState
+import com.example.data.TermuxPacketChannel
+import com.example.data.TermuxPacketLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -150,10 +154,23 @@ REMOTE_MCP_PORT=$safePort REMOTE_MCP_TOKEN='$safeToken' python3 ~/.remote_mcp_br
         val installed = isTermuxInstalled(context)
         val port = config.port.coerceIn(1024, 65535)
         val token = config.authToken.trim()
+        val endpoint = "http://$LOOPBACK_HOST:$port/health"
+        val maskedHeaders = "Authorization: Bearer ${maskToken(token)}\nAccept: application/json"
         val start = System.currentTimeMillis()
 
+        var httpCode: Int? = null
+        var responseBody = ""
+        var connected = false
+        var linkState = if (config.enabled) TermuxLinkState.OFFLINE else TermuxLinkState.STANDBY
+        var home = ""
+        var cwd = ""
+        var storageReady = false
+        var latencyMs: Long? = null
+        var statusMessage = ""
+        var errorDetail: String? = null
+
         val result = runCatching {
-            val url = URL("http://$LOOPBACK_HOST:$port/health")
+            val url = URL(endpoint)
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 2500
@@ -163,57 +180,98 @@ REMOTE_MCP_PORT=$safePort REMOTE_MCP_TOKEN='$safeToken' python3 ~/.remote_mcp_br
             }
             try {
                 val code = conn.responseCode
+                httpCode = code
                 val body = readResponseBody(conn, code)
+                responseBody = body
                 val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-                if (code == 200) {
-                    val json = JSONObject(body)
-                    val home = json.optString("home", "")
-                    val storageReady = json.optBoolean("storage_ready", false)
-                    TermuxBridgeStatus(
-                        isTermuxInstalled = installed,
-                        isChecking = false,
-                        isConnected = true,
-                        latencyMs = latency,
-                        termuxHome = home,
-                        storageReady = storageReady,
+                latencyMs = latency
+
+                when (code) {
+                    200 -> {
+                        val json = runCatching { JSONObject(body) }.getOrNull() ?: JSONObject()
+                        home = json.optString("home", "")
+                        cwd = json.optString("cwd", "")
+                        storageReady = json.optBoolean("storage_ready", false)
+                        connected = true
+                        linkState = if (latency >= 250L) TermuxLinkState.DEGRADED else TermuxLinkState.ONLINE
                         statusMessage = if (storageReady) {
                             "Connected to Termux (${latency}ms) • ~/storage/downloads ready"
                         } else {
                             "Connected to Termux (${latency}ms) • Run termux-setup-storage for /sdcard"
                         }
-                    )
-                } else if (code == 401) {
-                    TermuxBridgeStatus(
-                        isTermuxInstalled = installed,
-                        isChecking = false,
-                        isConnected = false,
+                    }
+                    401 -> {
+                        connected = false
+                        linkState = TermuxLinkState.AUTH_ERROR
                         statusMessage = "Token mismatch (HTTP 401). Copy the updated setup command and restart the bridge in Termux."
-                    )
-                } else {
-                    TermuxBridgeStatus(
-                        isTermuxInstalled = installed,
-                        isChecking = false,
-                        isConnected = false,
+                        errorDetail = "HTTP 401 Unauthorized"
+                    }
+                    else -> {
+                        connected = false
+                        linkState = TermuxLinkState.DEGRADED
                         statusMessage = "Termux bridge returned HTTP $code."
-                    )
+                        errorDetail = "HTTP $code"
+                    }
                 }
             } finally {
                 conn.disconnect()
             }
         }
 
-        result.getOrElse {
-            TermuxBridgeStatus(
-                isTermuxInstalled = installed,
-                isChecking = false,
-                isConnected = false,
-                statusMessage = if (installed) {
-                    "Termux bridge offline on 127.0.0.1:$port. Paste the setup command in Termux, then tap Test Bridge."
-                } else {
-                    "Termux not detected (or bridge not started on 127.0.0.1:$port). Install Termux (F-Droid/GitHub) and run the setup command."
-                }
-            )
+        if (result.isFailure) {
+            val err = result.exceptionOrNull()
+            val errMsg = err?.localizedMessage?.takeIf { it.isNotBlank() } ?: "Connection refused"
+            latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            connected = false
+            linkState = if (config.enabled) TermuxLinkState.OFFLINE else TermuxLinkState.STANDBY
+            errorDetail = errMsg
+            statusMessage = if (installed) {
+                "Termux bridge offline on 127.0.0.1:$port. Paste the setup command in Termux, then tap Test Bridge."
+            } else {
+                "Termux not detected (or bridge not started on 127.0.0.1:$port). Install Termux (F-Droid/GitHub) and run the setup command."
+            }
         }
+
+        val probeDuration = latencyMs ?: (System.currentTimeMillis() - start).coerceAtLeast(1L)
+        AppStateRegistry.recordTermuxPacket(
+            TermuxPacketLog(
+                channel = TermuxPacketChannel.TERMUX_HEALTH,
+                method = "GET /health",
+                endpoint = endpoint,
+                statusCode = httpCode,
+                statusLabel = when {
+                    httpCode == 200 -> "200 OK"
+                    httpCode == 401 -> "401 AUTH"
+                    httpCode != null -> "HTTP $httpCode"
+                    else -> "OFFLINE"
+                },
+                durationMs = probeDuration,
+                requestBytes = maskedHeaders.toByteArray(Charsets.UTF_8).size,
+                responseBytes = responseBody.toByteArray(Charsets.UTF_8).size,
+                success = connected,
+                summary = if (connected) {
+                    "Heartbeat OK (${probeDuration}ms) • storage=${if (storageReady) "ready" else "pending"}"
+                } else {
+                    errorDetail ?: statusMessage.take(72)
+                },
+                requestHeadersPreview = maskedHeaders,
+                requestPayloadPreview = "(GET heartbeat — no body)",
+                responsePayloadPreview = responseBody.ifBlank { errorDetail ?: statusMessage }.take(4000),
+                errorDetail = errorDetail
+            )
+        )
+
+        AppStateRegistry.recordTermuxHealthProbe(
+            installed = installed,
+            connected = connected,
+            linkState = linkState,
+            latencyMs = if (connected) probeDuration else null,
+            httpCode = httpCode,
+            home = home,
+            cwd = cwd,
+            storageReady = storageReady,
+            statusMessage = statusMessage
+        )
     }
 
     suspend fun executeCommand(
@@ -224,29 +282,71 @@ REMOTE_MCP_PORT=$safePort REMOTE_MCP_TOKEN='$safeToken' python3 ~/.remote_mcp_br
         readOnlyMode: Boolean = false
     ): ToolExecutionResult = withContext(Dispatchers.IO) {
         val trimmedCmd = command.trim()
+        val port = config.port.coerceIn(1024, 65535)
+        val endpoint = "http://$LOOPBACK_HOST:$port/exec"
+        val token = config.authToken.trim()
+        val maskedHeaders = "Authorization: Bearer ${maskToken(token)}\nContent-Type: application/json; charset=utf-8"
+
         if (trimmedCmd.isEmpty()) {
             return@withContext ToolExecutionResult(false, "Parameter 'command' is required.")
         }
         if (!config.enabled) {
-            return@withContext ToolExecutionResult(
-                false,
-                "Termux Whole-Phone Shell Bridge is turned OFF. Enable the Termux Bridge toggle on the Remote MCP Control Dashboard first."
+            val msg = "Termux Whole-Phone Shell Bridge is turned OFF. Enable the Termux Bridge toggle on the Remote MCP Control Dashboard first."
+            AppStateRegistry.recordTermuxPacket(
+                TermuxPacketLog(
+                    channel = TermuxPacketChannel.TERMUX_EXEC,
+                    method = "POST /exec",
+                    endpoint = endpoint,
+                    statusCode = null,
+                    statusLabel = "BRIDGE OFF",
+                    durationMs = 1L,
+                    requestBytes = trimmedCmd.toByteArray(Charsets.UTF_8).size,
+                    responseBytes = 0,
+                    success = false,
+                    summary = trimmedCmd.take(72),
+                    requestHeadersPreview = maskedHeaders,
+                    requestPayloadPreview = trimmedCmd,
+                    responsePayloadPreview = msg,
+                    errorDetail = "Bridge toggle disabled"
+                )
             )
+            return@withContext ToolExecutionResult(false, msg)
         }
         if (readOnlyMode && looksLikeMutatingCommand(trimmedCmd)) {
-            return@withContext ToolExecutionResult(
-                false,
-                "Blocked by Read-Only Mode: '$trimmedCmd' may modify files or packages on the phone."
+            val msg = "Blocked by Read-Only Mode: '$trimmedCmd' may modify files or packages on the phone."
+            AppStateRegistry.recordTermuxPacket(
+                TermuxPacketLog(
+                    channel = TermuxPacketChannel.TERMUX_EXEC,
+                    method = "POST /exec",
+                    endpoint = endpoint,
+                    statusCode = 403,
+                    statusLabel = "READ-ONLY",
+                    durationMs = 1L,
+                    requestBytes = trimmedCmd.toByteArray(Charsets.UTF_8).size,
+                    responseBytes = 0,
+                    success = false,
+                    summary = trimmedCmd.take(72),
+                    requestHeadersPreview = maskedHeaders,
+                    requestPayloadPreview = trimmedCmd,
+                    responsePayloadPreview = msg,
+                    errorDetail = "Blocked by Read-Only Mode"
+                )
             )
+            return@withContext ToolExecutionResult(false, msg)
         }
 
-        val port = config.port.coerceIn(1024, 65535)
-        val token = config.authToken.trim()
         val timeoutSec = (timeoutMs.coerceIn(1_000L, 60_000L) / 1000L).toInt().coerceIn(1, 60)
+        val reqJson = JSONObject().apply {
+            put("command", trimmedCmd)
+            if (cwd.isNotBlank()) put("cwd", cwd.trim())
+            put("timeout_sec", timeoutSec)
+        }
+        val reqWireBody = reqJson.toString()
+        val reqBytes = reqWireBody.toByteArray(Charsets.UTF_8).size
         val startMs = System.currentTimeMillis()
 
         val result = runCatching {
-            val url = URL("http://$LOOPBACK_HOST:$port/exec")
+            val url = URL(endpoint)
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
@@ -257,32 +357,62 @@ REMOTE_MCP_PORT=$safePort REMOTE_MCP_TOKEN='$safeToken' python3 ~/.remote_mcp_br
                 setRequestProperty("Accept", "application/json")
             }
             try {
-                val reqJson = JSONObject().apply {
-                    put("command", trimmedCmd)
-                    if (cwd.isNotBlank()) put("cwd", cwd.trim())
-                    put("timeout_sec", timeoutSec)
-                }
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                    writer.write(reqJson.toString())
+                    writer.write(reqWireBody)
                     writer.flush()
                 }
                 val code = conn.responseCode
                 val body = readResponseBody(conn, code)
+                val respBytes = body.toByteArray(Charsets.UTF_8).size
                 val duration = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
 
                 if (code == 401) {
-                    return@runCatching ToolExecutionResult(
-                        false,
-                        "Termux Bridge authentication failed (HTTP 401). Copy the current setup command from Remote MCP and restart the bridge in Termux."
+                    val authMsg = "Termux Bridge authentication failed (HTTP 401). Copy the current setup command from Remote MCP and restart the bridge in Termux."
+                    AppStateRegistry.recordTermuxPacket(
+                        TermuxPacketLog(
+                            channel = TermuxPacketChannel.TERMUX_EXEC,
+                            method = "POST /exec",
+                            endpoint = endpoint,
+                            statusCode = 401,
+                            statusLabel = "401 AUTH",
+                            durationMs = duration,
+                            requestBytes = reqBytes,
+                            responseBytes = respBytes,
+                            success = false,
+                            summary = trimmedCmd.take(72),
+                            requestHeadersPreview = maskedHeaders,
+                            requestPayloadPreview = reqJson.toString(2),
+                            responsePayloadPreview = body.ifBlank { authMsg }.take(4000),
+                            errorDetail = "HTTP 401 Unauthorized"
+                        )
                     )
+                    return@runCatching ToolExecutionResult(false, authMsg)
                 }
+
                 val parsed = runCatching { JSONObject(body) }.getOrNull()
                 if (parsed == null) {
-                    return@runCatching ToolExecutionResult(
-                        false,
-                        "Unexpected response from Termux Bridge (HTTP $code): ${body.take(400)}"
+                    val badMsg = "Unexpected response from Termux Bridge (HTTP $code): ${body.take(400)}"
+                    AppStateRegistry.recordTermuxPacket(
+                        TermuxPacketLog(
+                            channel = TermuxPacketChannel.TERMUX_EXEC,
+                            method = "POST /exec",
+                            endpoint = endpoint,
+                            statusCode = code,
+                            statusLabel = "HTTP $code",
+                            durationMs = duration,
+                            requestBytes = reqBytes,
+                            responseBytes = respBytes,
+                            success = false,
+                            summary = trimmedCmd.take(72),
+                            requestHeadersPreview = maskedHeaders,
+                            requestPayloadPreview = reqJson.toString(2),
+                            responsePayloadPreview = body.take(4000),
+                            errorDetail = "Invalid JSON response"
+                        )
                     )
+                    return@runCatching ToolExecutionResult(false, badMsg)
                 }
+
                 val exitCode = parsed.optInt("exit_code", if (code == 200) 0 else 1)
                 val stdout = parsed.optString("stdout", "").take(MAX_OUTPUT_CHARS)
                 val stderr = parsed.optString("stderr", parsed.optString("error", "")).take(MAX_OUTPUT_CHARS / 2)
@@ -294,8 +424,27 @@ REMOTE_MCP_PORT=$safePort REMOTE_MCP_TOKEN='$safeToken' python3 ~/.remote_mcp_br
                     if (stderr.isNotBlank()) put("stderr", stderr)
                     put("duration_ms", duration)
                 }
+                val succeeded = code == 200 && exitCode == 0
+                AppStateRegistry.recordTermuxPacket(
+                    TermuxPacketLog(
+                        channel = TermuxPacketChannel.TERMUX_EXEC,
+                        method = "POST /exec",
+                        endpoint = endpoint,
+                        statusCode = code,
+                        statusLabel = if (code == 200) "200 • EXIT $exitCode" else "HTTP $code",
+                        durationMs = duration,
+                        requestBytes = reqBytes,
+                        responseBytes = respBytes,
+                        success = succeeded,
+                        summary = trimmedCmd.take(72),
+                        requestHeadersPreview = maskedHeaders,
+                        requestPayloadPreview = reqJson.toString(2),
+                        responsePayloadPreview = body.take(4000),
+                        errorDetail = if (!succeeded && stderr.isNotBlank()) stderr.take(200) else null
+                    )
+                )
                 ToolExecutionResult(
-                    success = code == 200 && exitCode == 0,
+                    success = succeeded,
                     text = outPayload.toString(2)
                 )
             } finally {
@@ -304,11 +453,47 @@ REMOTE_MCP_PORT=$safePort REMOTE_MCP_TOKEN='$safeToken' python3 ~/.remote_mcp_br
         }
 
         result.getOrElse { err ->
+            val duration = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            val errMsg = err.localizedMessage ?: "connection refused"
+            AppStateRegistry.recordTermuxPacket(
+                TermuxPacketLog(
+                    channel = TermuxPacketChannel.TERMUX_EXEC,
+                    method = "POST /exec",
+                    endpoint = endpoint,
+                    statusCode = null,
+                    statusLabel = "CONN ERR",
+                    durationMs = duration,
+                    requestBytes = reqBytes,
+                    responseBytes = 0,
+                    success = false,
+                    summary = trimmedCmd.take(72),
+                    requestHeadersPreview = maskedHeaders,
+                    requestPayloadPreview = reqJson.toString(2),
+                    responsePayloadPreview = errMsg,
+                    errorDetail = errMsg
+                )
+            )
+            AppStateRegistry.updateTermuxBridgeStatus {
+                it.copy(
+                    isConnected = false,
+                    linkState = TermuxLinkState.OFFLINE,
+                    statusMessage = "Connection lost on 127.0.0.1:$port ($errMsg)."
+                )
+            }
             ToolExecutionResult(
                 false,
-                "Could not reach Termux Bridge on 127.0.0.1:$port (${err.localizedMessage ?: "connection refused"}). " +
+                "Could not reach Termux Bridge on 127.0.0.1:$port ($errMsg). " +
                     "Open Termux and run the 1-tap setup command from the Remote MCP Control Dashboard."
             )
+        }
+    }
+
+    private fun maskToken(token: String): String {
+        val clean = token.trim()
+        return when {
+            clean.isEmpty() -> "(empty)"
+            clean.length <= 8 -> "••••••••"
+            else -> "${clean.take(4)}••••${clean.takeLast(4)}"
         }
     }
 

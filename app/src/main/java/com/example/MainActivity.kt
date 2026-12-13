@@ -333,7 +333,12 @@ private fun RemoteMcpAppShell(
     val phoneFilePreviewTitle by vm.phoneFilePreviewTitle.collectAsStateWithLifecycle()
     val phoneFilePreviewContent by vm.phoneFilePreviewContent.collectAsStateWithLifecycle()
     val isLoadingPhoneFilePreview by vm.isLoadingPhoneFilePreview.collectAsStateWithLifecycle()
+    val deviceDownloads by vm.deviceDownloads.collectAsStateWithLifecycle()
+    val isScanningDownloads by vm.isScanningDownloads.collectAsStateWithLifecycle()
+    val downloadsLastSyncedMs by vm.downloadsLastSyncedMs.collectAsStateWithLifecycle()
     val termuxBridgeStatus by vm.termuxBridgeStatus.collectAsStateWithLifecycle()
+    val termuxPacketLogs by vm.termuxPacketLogs.collectAsStateWithLifecycle()
+    val termuxCommandHistory by vm.termuxCommandHistory.collectAsStateWithLifecycle()
 
     val mergedAuditLogs = remember(localAuditLogs, cloudAuditLogsState) {
         val cloudEntries = (cloudAuditLogsState as? CloudUiState.Success)?.data.orEmpty().map { doc ->
@@ -411,6 +416,8 @@ private fun RemoteMcpAppShell(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 vm.refreshReadiness()
+                vm.refreshDeviceDownloads()
+                vm.refreshTermuxBridgeOnResume()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -650,27 +657,39 @@ private fun RemoteMcpAppShell(
                             onExportVfsZip = vm::exportVfsPathZip,
                             onClearVfsScratch = vm::clearVfsScratch,
                             onDismissVfsFeedback = vm::dismissVfsFeedback,
+                            deviceDownloads = deviceDownloads,
+                            isScanningDownloads = isScanningDownloads,
+                            downloadsLastSyncedMs = downloadsLastSyncedMs,
                             isPhoneSearching = isPhoneSearching,
                             phoneSearchResult = phoneSearchResult,
                             phoneFilePreviewTitle = phoneFilePreviewTitle,
                             phoneFilePreviewContent = phoneFilePreviewContent,
                             isLoadingPhoneFilePreview = isLoadingPhoneFilePreview,
+                            onRefreshDeviceDownloads = vm::refreshDeviceDownloads,
                             onPickPhoneFiles = { pickPhoneFilesLauncher.launch(arrayOf("*/*")) },
-                            onPreviewPhoneFile = vm::previewPhoneFile,
+                            onPreviewDeviceDownload = vm::previewDeviceDownload,
                             onClosePhoneFilePreview = vm::closePhoneFilePreview,
-                            onRemovePhoneFile = vm::removePhoneFile,
+                            onRemoveDeviceDownload = { entry -> vm.removePhoneFile(entry.uri) },
                             onMountPhoneFolder = ::launchSafeDownloadsFolderPicker,
                             onRemovePhoneFolder = vm::removePhoneFolder,
                             onOpenSafGuide = { showSafPermissionGuide = true },
                             onRunPhoneSearch = vm::runQuickPhoneSearch,
                             onClearPhoneSearchResult = vm::clearPhoneSearchResult,
+                            onCommitDownloadsRenderer3D = vm::updateDownloadsRenderer3D,
+                            onResetDownloadsRenderer3D = vm::resetDownloadsRenderer3D,
                             termuxBridgeStatus = termuxBridgeStatus,
+                            termuxPacketLogs = termuxPacketLogs,
+                            termuxCommandHistory = termuxCommandHistory,
                             onToggleTermuxBridgeEnabled = vm::toggleTermuxBridgeEnabled,
+                            onToggleTermuxAutoMonitor = vm::toggleTermuxAutoMonitor,
                             onTestTermuxBridge = vm::checkTermuxBridgeStatus,
                             onOpenTermuxApp = vm::openTermuxApp,
                             onRegenerateTermuxToken = vm::regenerateTermuxBridgeToken,
                             onRunTermuxOrPhoneShell = vm::runDashboardShellCommand,
-                            onClearTermuxOutput = vm::clearTermuxCommandOutput
+                            onClearTermuxOutput = vm::clearTermuxCommandOutput,
+                            onClearTermuxPackets = vm::clearTermuxPacketLogs,
+                            onRemoveTermuxHistoryItem = vm::removeTermuxHistoryItem,
+                            onClearTermuxHistory = vm::clearTermuxCommandHistory
                         )
 
                         AppDestination.AGENT -> AiAgentScreen(

@@ -733,21 +733,24 @@ private fun ApkDiagnostic3DOrbitalGauge(
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
+            if (size.width <= 1f || size.height <= 1f) return@Canvas
             val center = Offset(size.width / 2f, size.height / 2f)
             val outerRadius = (size.minDimension / 2f) - 4.dp.toPx()
             val arcRadius = outerRadius - 6.dp.toPx()
+            if (outerRadius <= 2f || arcRadius <= 1f) return@Canvas
 
             // Ambient radial holographic glow
+            val glowRadius = (outerRadius * 1.05f).coerceAtLeast(1f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        accentColor.copy(alpha = 0.22f * pulseGlow),
+                        accentColor.copy(alpha = (0.22f * pulseGlow).coerceIn(0f, 1f)),
                         Color.Transparent
                     ),
                     center = center,
-                    radius = outerRadius * 1.05f
+                    radius = glowRadius
                 ),
-                radius = outerRadius * 1.05f,
+                radius = glowRadius,
                 center = center
             )
 

@@ -1130,6 +1130,8 @@ private fun SafStepVerifyAccess(
                     contentAlignment = Alignment.Center
                 ) {
                     Canvas(modifier = Modifier.size(44.dp)) {
+                        if (size.width <= 1f || size.height <= 1f) return@Canvas
+                        val r = (size.minDimension / 2f).coerceAtLeast(1f)
                         drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(
@@ -1137,8 +1139,9 @@ private fun SafStepVerifyAccess(
                                     Color.Transparent
                                 ),
                                 center = Offset(size.width / 2f, size.height / 2f),
-                                radius = size.minDimension / 2f
-                            )
+                                radius = r
+                            ),
+                            radius = r
                         )
                     }
                     Icon(

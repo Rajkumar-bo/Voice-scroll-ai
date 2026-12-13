@@ -359,14 +359,16 @@ private fun PlaygroundHeaderCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .drawBehind {
+                        if (size.width <= 1f || size.height <= 1f) return@drawBehind
+                        val r = (size.width * 0.55f).coerceAtLeast(1f)
                         drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(glowPrimary.copy(alpha = 0.16f), glowPrimary.copy(alpha = 0f)),
                                 center = Offset(size.width * 0.9f, size.height * 0.2f),
-                                radius = size.width * 0.55f
+                                radius = r
                             ),
                             center = Offset(size.width * 0.9f, size.height * 0.2f),
-                            radius = size.width * 0.55f
+                            radius = r
                         )
                     }
                     .padding(16.dp),

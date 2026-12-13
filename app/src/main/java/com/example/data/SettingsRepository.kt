@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -65,10 +66,20 @@ class SettingsRepository(private val context: Context) {
         val GESTURE_HAPTICS_ENABLED = booleanPreferencesKey("gesture_haptics_enabled")
         val MOUNTED_PHONE_FOLDERS_JSON = stringPreferencesKey("mounted_phone_folders_json")
         val MOUNTED_PHONE_FILES_JSON = stringPreferencesKey("mounted_phone_files_json")
+        val DEVICE_DOWNLOADS_INDEX_JSON = stringPreferencesKey("device_downloads_index_json")
 
         val TERMUX_BRIDGE_ENABLED = booleanPreferencesKey("termux_bridge_enabled")
         val TERMUX_BRIDGE_PORT = intPreferencesKey("termux_bridge_port")
         val TERMUX_BRIDGE_TOKEN = stringPreferencesKey("termux_bridge_token")
+
+        val RENDERER_3D_PRESET = stringPreferencesKey("downloads_3d_lighting_preset")
+        val RENDERER_3D_KEY_LIGHT = floatPreferencesKey("downloads_3d_key_light")
+        val RENDERER_3D_AZIMUTH = floatPreferencesKey("downloads_3d_light_azimuth")
+        val RENDERER_3D_AMBIENT = floatPreferencesKey("downloads_3d_ambient_glow")
+        val RENDERER_3D_ORBIT_SENS = floatPreferencesKey("downloads_3d_orbit_sensitivity")
+        val RENDERER_3D_AUTO_ORBIT = booleanPreferencesKey("downloads_3d_auto_orbit")
+
+        val TERMUX_COMMAND_HISTORY_JSON = stringPreferencesKey("termux_command_history_json")
     }
 
     private fun generateTermuxToken(): String {
@@ -149,6 +160,16 @@ class SettingsRepository(private val context: Context) {
                 enabled = prefs[Keys.TERMUX_BRIDGE_ENABLED] ?: false,
                 port = (prefs[Keys.TERMUX_BRIDGE_PORT] ?: 8765).coerceIn(1024, 65535),
                 authToken = prefs[Keys.TERMUX_BRIDGE_TOKEN]?.takeIf { it.isNotBlank() } ?: generateTermuxToken()
+            ),
+            downloadsRenderer3D = DownloadsRenderer3DConfig(
+                lightingPreset = prefs[Keys.RENDERER_3D_PRESET]?.let {
+                    runCatching { Lighting3DPreset.valueOf(it) }.getOrNull()
+                } ?: Lighting3DPreset.STUDIO_CYAN,
+                keyLightIntensity = (prefs[Keys.RENDERER_3D_KEY_LIGHT] ?: 0.78f).coerceIn(0.1f, 1.0f),
+                lightAzimuthDeg = (prefs[Keys.RENDERER_3D_AZIMUTH] ?: 42f).coerceIn(0f, 360f),
+                ambientGlow = (prefs[Keys.RENDERER_3D_AMBIENT] ?: 0.55f).coerceIn(0.05f, 1.0f),
+                orbitSensitivity = (prefs[Keys.RENDERER_3D_ORBIT_SENS] ?: 1.0f).coerceIn(0.25f, 2.5f),
+                autoOrbit = prefs[Keys.RENDERER_3D_AUTO_ORBIT] ?: true
             )
         )
     }
@@ -211,6 +232,12 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.TERMUX_BRIDGE_ENABLED] = updated.termuxBridge.enabled
             prefs[Keys.TERMUX_BRIDGE_PORT] = updated.termuxBridge.port.coerceIn(1024, 65535)
             prefs[Keys.TERMUX_BRIDGE_TOKEN] = updated.termuxBridge.authToken.ifBlank { generateTermuxToken() }
+            prefs[Keys.RENDERER_3D_PRESET] = updated.downloadsRenderer3D.lightingPreset.name
+            prefs[Keys.RENDERER_3D_KEY_LIGHT] = updated.downloadsRenderer3D.keyLightIntensity.coerceIn(0.1f, 1.0f)
+            prefs[Keys.RENDERER_3D_AZIMUTH] = updated.downloadsRenderer3D.lightAzimuthDeg.coerceIn(0f, 360f)
+            prefs[Keys.RENDERER_3D_AMBIENT] = updated.downloadsRenderer3D.ambientGlow.coerceIn(0.05f, 1.0f)
+            prefs[Keys.RENDERER_3D_ORBIT_SENS] = updated.downloadsRenderer3D.orbitSensitivity.coerceIn(0.25f, 2.5f)
+            prefs[Keys.RENDERER_3D_AUTO_ORBIT] = updated.downloadsRenderer3D.autoOrbit
         }
         AppStateRegistry.updateConfig(updated)
     }
@@ -260,6 +287,8 @@ class SettingsRepository(private val context: Context) {
                     val size = obj.optLong("sizeBytes", 0L)
                     val addedAt = obj.optLong("addedAtMs", System.currentTimeMillis())
                     val cachedName = obj.optString("cachedBridgeFileName", "")
+                    val lastModified = obj.optLong("lastModifiedMs", 0L)
+                    val relPath = obj.optString("relativePath", "")
                     add(
                         MountedPhoneFile(
                             uri = uri,
@@ -267,7 +296,9 @@ class SettingsRepository(private val context: Context) {
                             mimeType = mime,
                             sizeBytes = size,
                             addedAtMs = addedAt,
-                            cachedBridgeFileName = cachedName
+                            cachedBridgeFileName = cachedName,
+                            lastModifiedMs = lastModified,
+                            relativePath = relPath
                         )
                     )
                 }
@@ -288,10 +319,78 @@ class SettingsRepository(private val context: Context) {
                     if (f.cachedBridgeFileName.isNotBlank()) {
                         put("cachedBridgeFileName", f.cachedBridgeFileName)
                     }
+                    if (f.lastModifiedMs > 0L) {
+                        put("lastModifiedMs", f.lastModifiedMs)
+                    }
+                    if (f.relativePath.isNotBlank()) {
+                        put("relativePath", f.relativePath)
+                    }
                 }
             )
         }
         return arr.toString()
+    }
+
+    suspend fun loadPersistedDownloadsIndex(): List<DeviceDownloadEntry> {
+        val raw = context.remoteMcpDataStore.data.first()[Keys.DEVICE_DOWNLOADS_INDEX_JSON].orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val uri = obj.optString("uri").trim()
+                    val displayName = obj.optString("displayName").trim()
+                    if (id.isEmpty() || uri.isEmpty() || displayName.isEmpty()) continue
+                    val source = runCatching {
+                        DeviceDownloadSource.valueOf(
+                            obj.optString("source", DeviceDownloadSource.DOWNLOADS_DIR.name)
+                        )
+                    }.getOrDefault(DeviceDownloadSource.DOWNLOADS_DIR)
+                    add(
+                        DeviceDownloadEntry(
+                            id = id,
+                            uri = uri,
+                            displayName = displayName,
+                            relativePath = obj.optString("relativePath", "Download").ifBlank { "Download" },
+                            mimeType = obj.optString("mimeType", "application/octet-stream")
+                                .ifBlank { "application/octet-stream" },
+                            sizeBytes = obj.optLong("sizeBytes", 0L).coerceAtLeast(0L),
+                            lastModifiedMs = obj.optLong("lastModifiedMs", 0L).coerceAtLeast(0L),
+                            source = source,
+                            cachedBridgeFileName = obj.optString("cachedBridgeFileName", ""),
+                            canRemove = obj.optBoolean("canRemove", false)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun savePersistedDownloadsIndex(entries: List<DeviceDownloadEntry>) {
+        val arr = JSONArray()
+        entries.take(200).forEach { e ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", e.id)
+                    put("uri", e.uri)
+                    put("displayName", e.displayName)
+                    put("relativePath", e.relativePath)
+                    put("mimeType", e.mimeType)
+                    put("sizeBytes", e.sizeBytes)
+                    put("lastModifiedMs", e.lastModifiedMs)
+                    put("source", e.source.name)
+                    if (e.cachedBridgeFileName.isNotBlank()) {
+                        put("cachedBridgeFileName", e.cachedBridgeFileName)
+                    }
+                    put("canRemove", e.canRemove)
+                }
+            )
+        }
+        context.remoteMcpDataStore.edit { prefs ->
+            prefs[Keys.DEVICE_DOWNLOADS_INDEX_JSON] = arr.toString()
+        }
     }
 
     suspend fun loadOAuthClients(): List<OAuthClientCredential> {
@@ -375,5 +474,55 @@ class SettingsRepository(private val context: Context) {
         val fresh = generateTermuxToken()
         saveConfig { it.copy(termuxBridge = it.termuxBridge.copy(authToken = fresh)) }
         return fresh
+    }
+
+    suspend fun loadTermuxCommandHistory(): List<TermuxCommandHistoryItem> {
+        val raw = context.remoteMcpDataStore.data.first()[Keys.TERMUX_COMMAND_HISTORY_JSON].orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val cmd = obj.optString("command").trim()
+                    if (cmd.isEmpty()) continue
+                    add(
+                        TermuxCommandHistoryItem(
+                            id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                            command = cmd,
+                            target = obj.optString("target", "workspace+/downloads"),
+                            exitCode = obj.optInt("exitCode", 0),
+                            success = obj.optBoolean("success", true),
+                            durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
+                            timestampMs = obj.optLong("timestampMs", System.currentTimeMillis()),
+                            outputPreview = obj.optString("outputPreview", "")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveTermuxCommandHistory(items: List<TermuxCommandHistoryItem>) {
+        val arr = JSONArray()
+        items.take(50).forEach { item ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("command", item.command)
+                    put("target", item.target)
+                    put("exitCode", item.exitCode)
+                    put("success", item.success)
+                    put("durationMs", item.durationMs)
+                    put("timestampMs", item.timestampMs)
+                    if (item.outputPreview.isNotBlank()) {
+                        put("outputPreview", item.outputPreview.take(240))
+                    }
+                }
+            )
+        }
+        context.remoteMcpDataStore.edit { prefs ->
+            prefs[Keys.TERMUX_COMMAND_HISTORY_JSON] = arr.toString()
+        }
     }
 }

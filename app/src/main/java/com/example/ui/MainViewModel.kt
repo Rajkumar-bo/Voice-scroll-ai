@@ -29,7 +29,9 @@ import com.example.data.ChatMessage
 import com.example.data.CloudAuditLogDoc
 import com.example.data.CloudSyncRepository
 import com.example.data.CloudUiState
+import com.example.data.DeviceDownloadEntry
 import com.example.data.DeviceReadiness
+import com.example.data.DownloadsRenderer3DConfig
 import com.example.data.MountedPhoneFile
 import com.example.data.MountedPhoneFolder
 import com.example.data.OAuthClientType
@@ -39,6 +41,9 @@ import com.example.data.PiiCategory
 import com.example.data.ServerConfig
 import com.example.data.SettingsRepository
 import com.example.data.TermuxBridgeStatus
+import com.example.data.TermuxCommandHistoryItem
+import com.example.data.TermuxLinkState
+import com.example.data.TermuxPacketLog
 import com.example.data.TokenOptimizationLevel
 import com.example.data.ToolCallTrace
 import com.example.data.TunnelMode
@@ -161,6 +166,9 @@ class MainViewModel(
     val latestScreenSnapshot = AppStateRegistry.latestScreenSnapshot
     val workflowRuns = AppStateRegistry.workflowRuns
     val vfsState = AppStateRegistry.vfsState
+    val termuxBridgeStatus: StateFlow<TermuxBridgeStatus> = AppStateRegistry.termuxBridgeStatus
+    val termuxPacketLogs: StateFlow<List<TermuxPacketLog>> = AppStateRegistry.termuxPacketLogs
+    val termuxCommandHistory: StateFlow<List<TermuxCommandHistoryItem>> = AppStateRegistry.termuxCommandHistory
 
     private val _vfsCurrentPath = MutableStateFlow(SandboxedVfsService.MOUNT_PROJECTS)
     val vfsCurrentPath: StateFlow<String> = _vfsCurrentPath.asStateFlow()
@@ -189,10 +197,14 @@ class MainViewModel(
     private val _isLoadingPhoneFilePreview = MutableStateFlow(false)
     val isLoadingPhoneFilePreview: StateFlow<Boolean> = _isLoadingPhoneFilePreview.asStateFlow()
 
-    private val _termuxBridgeStatus = MutableStateFlow(
-        TermuxBridgeStatus(isTermuxInstalled = TermuxBridgeClient.isTermuxInstalled(appContext))
-    )
-    val termuxBridgeStatus: StateFlow<TermuxBridgeStatus> = _termuxBridgeStatus.asStateFlow()
+    private val _deviceDownloads = MutableStateFlow<List<DeviceDownloadEntry>>(emptyList())
+    val deviceDownloads: StateFlow<List<DeviceDownloadEntry>> = _deviceDownloads.asStateFlow()
+
+    private val _isScanningDownloads = MutableStateFlow(false)
+    val isScanningDownloads: StateFlow<Boolean> = _isScanningDownloads.asStateFlow()
+
+    private val _downloadsLastSyncedMs = MutableStateFlow(0L)
+    val downloadsLastSyncedMs: StateFlow<Long> = _downloadsLastSyncedMs.asStateFlow()
 
     private val _workflowBackend = MutableStateFlow(AutonomousWorkflowEngine.resolveBackend(appContext))
     val workflowBackend: StateFlow<AutonomousWorkflowEngine.WorkflowBackend> = _workflowBackend.asStateFlow()
@@ -344,14 +356,32 @@ class MainViewModel(
     init {
         viewModelScope.launch {
             val loaded = settingsRepo.ensureInitialized()
+            val persistedDownloads = withContext(Dispatchers.IO) {
+                settingsRepo.loadPersistedDownloadsIndex()
+            }
+            if (persistedDownloads.isNotEmpty() && _deviceDownloads.value.isEmpty()) {
+                _deviceDownloads.value = persistedDownloads
+            }
+            val persistedHistory = withContext(Dispatchers.IO) {
+                settingsRepo.loadTermuxCommandHistory()
+            }
+            if (persistedHistory.isNotEmpty()) {
+                AppStateRegistry.setTermuxCommandHistory(persistedHistory)
+            }
             OAuthManager.loadPersistedClients(settingsRepo.loadOAuthClients())
             AppStateRegistry.updateRuntimeStats { it.copy(localIp = McpServerService.discoverLocalIpv4()) }
             runPrivacySandbox(_privacySandbox.value.sampleInput, loaded)
             launch(Dispatchers.IO) {
                 DownloadsBridgeHelper.ensureSafeDownloadsSubfolder(appContext)
                 syncPersistedSafPermissions()
-                val health = TermuxBridgeClient.checkHealth(appContext, loaded.termuxBridge)
-                _termuxBridgeStatus.value = health
+                refreshDeviceDownloads()
+                AppStateRegistry.updateTermuxBridgeStatus {
+                    it.copy(
+                        isTermuxInstalled = TermuxBridgeClient.isTermuxInstalled(appContext),
+                        linkState = if (loaded.termuxBridge.enabled) TermuxLinkState.PROBING else TermuxLinkState.STANDBY
+                    )
+                }
+                TermuxBridgeClient.checkHealth(appContext, loaded.termuxBridge)
             }
             if (isSignedIn) {
                 syncProfileToCloud(loaded)
@@ -489,6 +519,26 @@ class MainViewModel(
                     (st.isRunning || cfg.hasPublicHttpsUrl(st.liveTunnelUrl))
                 ) {
                     executeSingleTunnelProbe()
+                }
+            }
+        }
+
+        // Real-time Termux bridge connection monitor (6s cadence when active/connected, 15s on dashboard standby)
+        viewModelScope.launch {
+            while (isActive) {
+                val status = AppStateRegistry.termuxBridgeStatus.value
+                val bridgeCfg = config.value.termuxBridge
+                val cadenceMs = if (bridgeCfg.enabled || status.isConnected) 6_000L else 15_000L
+                delay(cadenceMs)
+                val currentStatus = AppStateRegistry.termuxBridgeStatus.value
+                val currentCfg = config.value.termuxBridge
+                val onDashboard = _selectedDestination.value == AppDestination.CONTROL
+                if (currentStatus.autoMonitorEnabled &&
+                    !currentStatus.isChecking &&
+                    !currentStatus.isRunningCommand &&
+                    (currentCfg.enabled || currentStatus.isConnected || onDashboard)
+                ) {
+                    TermuxBridgeClient.checkHealth(appContext, currentCfg)
                 }
             }
         }
@@ -1008,6 +1058,7 @@ class MainViewModel(
                 )
             }
             _phoneSearchResult.value = "Mounted phone folder '$displayName' for Claude & MCP search."
+            refreshDeviceDownloads()
         }
     }
 
@@ -1022,6 +1073,7 @@ class MainViewModel(
             settingsRepo.saveConfig { cfg ->
                 cfg.copy(mountedPhoneFolders = cfg.mountedPhoneFolders.filterNot { it.uri == uriStr })
             }
+            refreshDeviceDownloads()
         }
     }
 
@@ -1032,11 +1084,16 @@ class MainViewModel(
                 uris.map { uri ->
                     var displayName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "Phone File" } ?: "Phone File"
                     var sizeBytes = 0L
+                    var lastModMs = 0L
                     val mime = appContext.contentResolver.getType(uri).orEmpty()
                     runCatching {
                         appContext.contentResolver.query(
                             uri,
-                            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                            arrayOf(
+                                OpenableColumns.DISPLAY_NAME,
+                                OpenableColumns.SIZE,
+                                DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                            ),
                             null,
                             null,
                             null
@@ -1044,8 +1101,10 @@ class MainViewModel(
                             if (c.moveToFirst()) {
                                 val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                                 val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                                val modIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                                 if (nameIdx >= 0 && !c.isNull(nameIdx)) displayName = c.getString(nameIdx)
                                 if (sizeIdx >= 0 && !c.isNull(sizeIdx)) sizeBytes = c.getLong(sizeIdx)
+                                if (modIdx >= 0 && !c.isNull(modIdx)) lastModMs = c.getLong(modIdx)
                             }
                         }
                     }
@@ -1058,9 +1117,11 @@ class MainViewModel(
                     MountedPhoneFile(
                         uri = uri.toString(),
                         displayName = displayName,
-                        mimeType = mime,
+                        mimeType = DownloadsBridgeHelper.resolveMimeType(displayName, mime),
                         sizeBytes = cached?.length() ?: sizeBytes,
-                        cachedBridgeFileName = cached?.name.orEmpty()
+                        cachedBridgeFileName = cached?.name.orEmpty(),
+                        lastModifiedMs = cached?.lastModified() ?: lastModMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                        relativePath = if (cached != null) "Downloads Vault" else "Download"
                     )
                 }
             }
@@ -1072,6 +1133,7 @@ class MainViewModel(
                 }
                 cfg.copy(mountedPhoneFiles = kept + resolved)
             }
+            refreshDeviceDownloads()
             val cachedCount = resolved.count { it.cachedBridgeFileName.isNotBlank() }
             val names = resolved.joinToString(", ") { it.displayName }
             _phoneSearchResult.value =
@@ -1103,19 +1165,44 @@ class MainViewModel(
             settingsRepo.saveConfig { cfg ->
                 cfg.copy(mountedPhoneFiles = cfg.mountedPhoneFiles.filterNot { it.uri == uriStr })
             }
+            refreshDeviceDownloads()
         }
     }
 
-    fun previewPhoneFile(file: MountedPhoneFile) {
+    fun refreshDeviceDownloads() {
+        if (_isScanningDownloads.value) return
+        viewModelScope.launch {
+            _isScanningDownloads.value = true
+            try {
+                val cfg = config.value
+                val scanned = withContext(Dispatchers.IO) {
+                    DownloadsBridgeHelper.scanDeviceDownloads(
+                        context = appContext,
+                        mountedFolders = cfg.mountedPhoneFolders,
+                        mountedFiles = cfg.mountedPhoneFiles
+                    )
+                }
+                _deviceDownloads.value = scanned
+                _downloadsLastSyncedMs.value = System.currentTimeMillis()
+                withContext(Dispatchers.IO) {
+                    settingsRepo.savePersistedDownloadsIndex(scanned)
+                }
+            } finally {
+                _isScanningDownloads.value = false
+            }
+        }
+    }
+
+    fun previewDeviceDownload(entry: DeviceDownloadEntry) {
         if (_isLoadingPhoneFilePreview.value) return
         viewModelScope.launch {
             _isLoadingPhoneFilePreview.value = true
-            _phoneFilePreviewTitle.value = file.displayName
+            _phoneFilePreviewTitle.value = entry.displayName
             _phoneFilePreviewContent.value = null
-            val targetUri = if (file.cachedBridgeFileName.isNotBlank()) {
-                "bridge:${file.cachedBridgeFileName}"
+            val targetUri = if (entry.cachedBridgeFileName.isNotBlank()) {
+                "bridge:${entry.cachedBridgeFileName}"
             } else {
-                file.uri
+                entry.uri
             }
             val result = withContext(Dispatchers.IO) {
                 toolExecutor.execute(
@@ -1123,15 +1210,17 @@ class MainViewModel(
                     args = JSONObject()
                         .put("content_uri", targetUri)
                         .put("max_bytes", 32768),
-                    source = "Dashboard File Preview"
+                    source = "Dashboard Downloads Preview"
                 )
             }
             val formatted = runCatching {
                 val obj = JSONObject(result.text)
                 if (obj.has("content")) {
+                    val effectiveSize = obj.optLong("size_bytes", entry.sizeBytes)
+                    val effectiveMime = obj.optString("mime_type", entry.mimeType).ifBlank { entry.mimeType }
                     val header = buildString {
-                        append("Source: ${obj.optString("source", "downloads_vault")} • ")
-                        append("${obj.optLong("size_bytes", file.sizeBytes)} bytes")
+                        appendLine("Source: ${entry.source.label} • Path: ${entry.relativePath}")
+                        append("Type: $effectiveMime • Size: $effectiveSize bytes")
                         if (obj.optBoolean("truncated", false)) append(" (preview truncated)")
                     }
                     "$header\n────────────────────────────────\n${obj.optString("content")}"
@@ -1142,6 +1231,22 @@ class MainViewModel(
             _phoneFilePreviewContent.value = formatted
             _isLoadingPhoneFilePreview.value = false
         }
+    }
+
+    fun previewPhoneFile(file: MountedPhoneFile) {
+        previewDeviceDownload(
+            DeviceDownloadEntry(
+                id = file.uri,
+                uri = file.uri,
+                displayName = file.displayName,
+                relativePath = file.relativePath.ifBlank { "Downloads Vault" },
+                mimeType = DownloadsBridgeHelper.resolveMimeType(file.displayName, file.mimeType),
+                sizeBytes = file.sizeBytes,
+                lastModifiedMs = file.lastModifiedMs.takeIf { it > 0L } ?: file.addedAtMs,
+                cachedBridgeFileName = file.cachedBridgeFileName,
+                canRemove = true
+            )
+        )
     }
 
     fun closePhoneFilePreview() {
@@ -1262,10 +1367,12 @@ class MainViewModel(
                     MountedPhoneFile(
                         uri = "bridge:${f.name}",
                         displayName = f.name,
-                        mimeType = "",
+                        mimeType = DownloadsBridgeHelper.resolveMimeType(f.name, ""),
                         sizeBytes = f.length(),
                         addedAtMs = f.lastModified(),
-                        cachedBridgeFileName = f.name
+                        cachedBridgeFileName = f.name,
+                        lastModifiedMs = f.lastModified(),
+                        relativePath = "Downloads Vault"
                     )
                 }
                 settingsRepo.saveConfig { cfg ->
@@ -1275,6 +1382,7 @@ class MainViewModel(
                     }
                     cfg.copy(mountedPhoneFiles = kept + entries)
                 }
+                refreshDeviceDownloads()
                 _phoneSearchResult.value =
                     "Held ${entries.size} shared file(s) in Downloads Vault for Claude: ${entries.joinToString(", ") { it.displayName }}"
             }
@@ -1304,6 +1412,18 @@ class MainViewModel(
         _phoneSearchResult.value = null
     }
 
+    fun updateDownloadsRenderer3D(updated: DownloadsRenderer3DConfig) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { cfg ->
+                cfg.copy(downloadsRenderer3D = updated)
+            }
+        }
+    }
+
+    fun resetDownloadsRenderer3D() {
+        updateDownloadsRenderer3D(DownloadsRenderer3DConfig())
+    }
+
     // ==================== WHOLE-PHONE TERMUX & MOUNTED SHELL BRIDGE ====================
 
     fun toggleTermuxBridgeEnabled(enabled: Boolean) {
@@ -1314,27 +1434,48 @@ class MainViewModel(
             if (enabled) {
                 checkTermuxBridgeStatus()
             } else {
-                _termuxBridgeStatus.update {
-                    it.copy(statusMessage = "Termux Whole-Phone Bridge disabled. Built-in /downloads & /phone shell remains available.")
+                AppStateRegistry.updateTermuxBridgeStatus {
+                    it.copy(
+                        linkState = TermuxLinkState.STANDBY,
+                        statusMessage = "Termux Whole-Phone Bridge disabled. Built-in /downloads & /phone shell remains available."
+                    )
                 }
             }
         }
     }
 
+    fun toggleTermuxAutoMonitor(enabled: Boolean) {
+        AppStateRegistry.updateTermuxBridgeStatus {
+            it.copy(autoMonitorEnabled = enabled)
+        }
+        if (enabled) {
+            checkTermuxBridgeStatus()
+        }
+    }
+
+    fun refreshTermuxBridgeOnResume() {
+        val installed = TermuxBridgeClient.isTermuxInstalled(appContext)
+        AppStateRegistry.updateTermuxBridgeStatus { it.copy(isTermuxInstalled = installed) }
+        val status = AppStateRegistry.termuxBridgeStatus.value
+        if (status.autoMonitorEnabled && config.value.termuxBridge.enabled) {
+            checkTermuxBridgeStatus()
+        }
+    }
+
     fun checkTermuxBridgeStatus() {
-        if (_termuxBridgeStatus.value.isChecking) return
+        if (AppStateRegistry.termuxBridgeStatus.value.isChecking) return
         viewModelScope.launch {
-            val prevOut = _termuxBridgeStatus.value.lastCommandOutput
-            _termuxBridgeStatus.update { it.copy(isChecking = true) }
-            val health = TermuxBridgeClient.checkHealth(appContext, config.value.termuxBridge)
-            _termuxBridgeStatus.value = health.copy(lastCommandOutput = prevOut)
+            AppStateRegistry.updateTermuxBridgeStatus {
+                it.copy(isChecking = true, linkState = TermuxLinkState.PROBING)
+            }
+            TermuxBridgeClient.checkHealth(appContext, config.value.termuxBridge)
         }
     }
 
     fun openTermuxApp() {
         val opened = TermuxBridgeClient.openTermuxApp(appContext)
         if (!opened) {
-            _termuxBridgeStatus.update {
+            AppStateRegistry.updateTermuxBridgeStatus {
                 it.copy(
                     isTermuxInstalled = false,
                     statusMessage = "Termux app is not installed yet. Install Termux from F-Droid or GitHub Releases, then paste the 1-tap setup command."
@@ -1346,9 +1487,10 @@ class MainViewModel(
     fun regenerateTermuxBridgeToken() {
         viewModelScope.launch {
             settingsRepo.regenerateTermuxBridgeToken()
-            _termuxBridgeStatus.update {
+            AppStateRegistry.updateTermuxBridgeStatus {
                 it.copy(
                     isConnected = false,
+                    linkState = TermuxLinkState.AUTH_ERROR,
                     statusMessage = "Rotated bridge bearer key. Tap 'Copy Setup' and re-run it in Termux to reconnect."
                 )
             }
@@ -1357,9 +1499,9 @@ class MainViewModel(
 
     fun runDashboardShellCommand(rawCommand: String) {
         val cmd = rawCommand.trim()
-        if (cmd.isEmpty() || _termuxBridgeStatus.value.isRunningCommand) return
+        if (cmd.isEmpty() || AppStateRegistry.termuxBridgeStatus.value.isRunningCommand) return
         viewModelScope.launch {
-            _termuxBridgeStatus.update { it.copy(isRunningCommand = true) }
+            AppStateRegistry.updateTermuxBridgeStatus { it.copy(isRunningCommand = true) }
             val cfg = config.value
             val useVirtualLocalShell = cmd.contains("/downloads") || cmd.startsWith("ls /phone") || !cfg.termuxBridge.enabled
             val result = withContext(Dispatchers.IO) {
@@ -1379,31 +1521,79 @@ class MainViewModel(
                     )
                 }
             }
-            val formatted = runCatching {
+            var parsedTarget = if (useVirtualLocalShell) "workspace+/downloads" else "termux_whole_phone"
+            var parsedExit = if (result.success) 0 else 1
+            var parsedDuration = 0L
+            val blockOutput = runCatching {
                 val obj = JSONObject(result.text)
-                val targetLabel = obj.optString("target", "workspace+/downloads")
-                val exit = obj.optInt("exit_code", if (result.success) 0 else 1)
+                parsedTarget = obj.optString("target", parsedTarget)
+                parsedExit = obj.optInt("exit_code", parsedExit)
+                parsedDuration = obj.optLong("duration_ms", 0L)
                 val stdout = obj.optString("stdout", "")
                 val stderr = obj.optString("stderr", "")
                 buildString {
-                    appendLine("[$targetLabel • exit=$exit]")
+                    appendLine("$ $cmd")
+                    val durTag = if (parsedDuration > 0L) " • ${parsedDuration}ms" else ""
+                    appendLine("[$parsedTarget • exit=$parsedExit$durTag]")
                     if (stdout.isNotBlank()) appendLine(stdout.trimEnd())
                     if (stderr.isNotBlank()) appendLine("STDERR: ${stderr.trimEnd()}")
                 }.trimEnd()
-            }.getOrDefault(result.text)
+            }.getOrDefault("$ $cmd\n${result.text}")
 
-            _termuxBridgeStatus.update {
-                it.copy(
+            val updatedHistory = AppStateRegistry.recordTermuxCommandHistory(
+                TermuxCommandHistoryItem(
+                    command = cmd,
+                    target = parsedTarget,
+                    exitCode = parsedExit,
+                    success = result.success && parsedExit == 0,
+                    durationMs = parsedDuration,
+                    outputPreview = blockOutput.lines().drop(2).joinToString("\n").take(240)
+                )
+            )
+            withContext(Dispatchers.IO) {
+                settingsRepo.saveTermuxCommandHistory(updatedHistory)
+            }
+
+            AppStateRegistry.updateTermuxBridgeStatus { current ->
+                val combined = if (current.lastCommandOutput.isNullOrBlank()) {
+                    blockOutput
+                } else {
+                    "${current.lastCommandOutput.trimEnd()}\n\n$blockOutput"
+                }
+                val bounded = if (combined.length > 12_000) {
+                    "…(truncated older output)\n" + combined.takeLast(11_500)
+                } else {
+                    combined
+                }
+                current.copy(
                     isRunningCommand = false,
-                    isConnected = if (!useVirtualLocalShell && result.success) true else it.isConnected,
-                    lastCommandOutput = formatted
+                    isConnected = if (!useVirtualLocalShell && result.success) true else current.isConnected,
+                    lastCommandOutput = bounded
                 )
             }
         }
     }
 
     fun clearTermuxCommandOutput() {
-        _termuxBridgeStatus.update { it.copy(lastCommandOutput = null) }
+        AppStateRegistry.updateTermuxBridgeStatus { it.copy(lastCommandOutput = null) }
+    }
+
+    fun clearTermuxPacketLogs() {
+        AppStateRegistry.clearTermuxPackets()
+    }
+
+    fun removeTermuxHistoryItem(id: String) {
+        val next = AppStateRegistry.removeTermuxCommandHistoryItem(id)
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsRepo.saveTermuxCommandHistory(next)
+        }
+    }
+
+    fun clearTermuxCommandHistory() {
+        AppStateRegistry.clearTermuxCommandHistory()
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsRepo.saveTermuxCommandHistory(emptyList())
+        }
     }
 
     fun toggleServer() {
@@ -1570,6 +1760,7 @@ class MainViewModel(
                 result.text
             }
             refreshVfs()
+            refreshDeviceDownloads()
         }
     }
 

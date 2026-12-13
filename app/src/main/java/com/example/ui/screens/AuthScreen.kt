@@ -100,23 +100,26 @@ fun AuthScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .drawBehind {
+                    if (size.width <= 1f || size.height <= 1f) return@drawBehind
+                    val r1 = (size.width * 0.7f).coerceAtLeast(1f)
+                    val r2 = (size.width * 0.65f).coerceAtLeast(1f)
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(glowPrimary.copy(alpha = 0.16f), glowPrimary.copy(alpha = 0f)),
                             center = Offset(size.width * 0.8f, size.height * 0.16f),
-                            radius = size.width * 0.7f
+                            radius = r1
                         ),
                         center = Offset(size.width * 0.8f, size.height * 0.16f),
-                        radius = size.width * 0.7f
+                        radius = r1
                     )
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(glowSecondary.copy(alpha = 0.12f), glowSecondary.copy(alpha = 0f)),
                             center = Offset(size.width * 0.2f, size.height * 0.84f),
-                            radius = size.width * 0.65f
+                            radius = r2
                         ),
                         center = Offset(size.width * 0.2f, size.height * 0.84f),
-                        radius = size.width * 0.65f
+                        radius = r2
                     )
                 }
                 .verticalScroll(rememberScrollState())

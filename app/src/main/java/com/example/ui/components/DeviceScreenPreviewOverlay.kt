@@ -826,18 +826,19 @@ private fun DrawScope.drawGestureVisualEvent(
         GestureVisualType.LONG_PRESS -> {
             val pt = event.strokes.firstOrNull()?.points?.firstOrNull() ?: return
             val center = mapPoint(pt)
-            val radius = size.minDimension * (0.11f + 0.08f * motionProgress)
+            val radius = (size.minDimension * (0.11f + 0.08f * motionProgress)).coerceAtLeast(2f)
+            val glowRadius = (radius * 1.6f).coerceAtLeast(2f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        accentColor.copy(alpha = 0.45f * fadeAlpha),
-                        accentColor.copy(alpha = 0.06f * fadeAlpha),
+                        accentColor.copy(alpha = (0.45f * fadeAlpha).coerceIn(0f, 1f)),
+                        accentColor.copy(alpha = (0.06f * fadeAlpha).coerceIn(0f, 1f)),
                         Color.Transparent
                     ),
                     center = center,
-                    radius = radius * 1.6f
+                    radius = glowRadius
                 ),
-                radius = radius * 1.6f,
+                radius = glowRadius,
                 center = center
             )
             drawArc(
@@ -1000,18 +1001,20 @@ private fun DrawScope.drawTapShockwave(
     ringCount: Int,
     maxRadius: Float
 ) {
+    if (size.width <= 1f || size.height <= 1f || maxRadius <= 1f) return
+    val auraRadius = (maxRadius * 1.15f).coerceAtLeast(2f)
     // Glowing radial impact aura
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(
-                color.copy(alpha = 0.48f * fadeAlpha),
-                color.copy(alpha = 0.10f * fadeAlpha),
+                color.copy(alpha = (0.48f * fadeAlpha).coerceIn(0f, 1f)),
+                color.copy(alpha = (0.10f * fadeAlpha).coerceIn(0f, 1f)),
                 Color.Transparent
             ),
             center = center,
-            radius = maxRadius * 1.15f
+            radius = auraRadius
         ),
-        radius = maxRadius * 1.15f,
+        radius = auraRadius,
         center = center
     )
 

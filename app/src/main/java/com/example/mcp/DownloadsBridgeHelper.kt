@@ -1,5 +1,6 @@
 package com.example.mcp
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -9,7 +10,12 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.activity.result.contract.ActivityResultContract
+import com.example.data.DeviceDownloadEntry
+import com.example.data.DeviceDownloadSource
+import com.example.data.MountedPhoneFile
+import com.example.data.MountedPhoneFolder
 import java.io.File
 
 /**
@@ -183,6 +189,289 @@ object DownloadsBridgeHelper {
             } ?: return null
             outFile
         }.getOrNull()
+    }
+
+    fun resolveMimeType(fileName: String, rawMime: String): String {
+        val cleaned = rawMime.trim()
+        if (cleaned.isNotEmpty() && !cleaned.equals("application/octet-stream", ignoreCase = true)) {
+            return cleaned
+        }
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext.isEmpty()) return "application/octet-stream"
+        return when (ext) {
+            "apk" -> "application/vnd.android.package-archive"
+            "json" -> "application/json"
+            "md" -> "text/markdown"
+            "log", "txt", "kt", "java", "py", "sh", "yml", "yaml", "toml", "gradle", "ini", "cfg", "properties" -> "text/plain"
+            "csv" -> "text/csv"
+            "zip" -> "application/zip"
+            "pdf" -> "application/pdf"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                ?: "application/octet-stream"
+        }
+    }
+
+    /**
+     * Scans and merges real device Downloads entries from:
+     * 1. Durably cached Downloads Vault & explicitly picked SAF files (`mountedFiles` + `downloads_bridge/`)
+     * 2. Children inside user-mounted SAF Downloads subfolders (`mountedFolders`)
+     * 3. Zero-permission `MediaStore.Downloads` entries (Android 10+)
+     * 4. Pre-Q / readable public Downloads fallback
+     *
+     * Deduplicates overlapping URIs or `(name, size)` pairs and sorts newest-first.
+     */
+    fun scanDeviceDownloads(
+        context: Context,
+        mountedFolders: List<MountedPhoneFolder>,
+        mountedFiles: List<MountedPhoneFile>
+    ): List<DeviceDownloadEntry> {
+        val results = mutableListOf<DeviceDownloadEntry>()
+        val seenUris = HashSet<String>()
+        val seenSignatures = HashSet<String>()
+
+        fun addUnique(entry: DeviceDownloadEntry) {
+            if (entry.displayName.isBlank() || entry.uri.isBlank()) return
+            if (!seenUris.add(entry.uri)) return
+            val sig = if (entry.sizeBytes > 0L) {
+                "${entry.displayName.lowercase()}|${entry.sizeBytes}"
+            } else {
+                "${entry.displayName.lowercase()}|${entry.relativePath.lowercase()}"
+            }
+            if (!seenSignatures.add(sig)) return
+            results.add(entry)
+        }
+
+        // 1. Held/Picked files & Downloads Vault cache (always preserved & live-queried)
+        val coveredBridgeNames = HashSet<String>()
+        for (file in mountedFiles) {
+            val cachedFile = file.cachedBridgeFileName.takeIf { it.isNotBlank() }
+                ?.let { resolveBridgeFileSafe(context, it) }
+            if (cachedFile != null) coveredBridgeNames.add(cachedFile.name)
+
+            var liveName = file.displayName
+            var liveSize = cachedFile?.length() ?: file.sizeBytes
+            var liveMime = file.mimeType
+            var liveModified = cachedFile?.lastModified() ?: file.lastModifiedMs.takeIf { it > 0L } ?: file.addedAtMs
+
+            val docUri = runCatching { Uri.parse(file.uri) }.getOrNull()
+            if (docUri != null && !file.uri.startsWith("bridge:")) {
+                runCatching {
+                    liveMime = context.contentResolver.getType(docUri).orEmpty().ifBlank { liveMime }
+                    context.contentResolver.query(
+                        docUri,
+                        arrayOf(
+                            OpenableColumns.DISPLAY_NAME,
+                            OpenableColumns.SIZE,
+                            DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                        ),
+                        null,
+                        null,
+                        null
+                    )?.use { c ->
+                        if (c.moveToFirst()) {
+                            val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            val sIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                            val mIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                            if (nIdx >= 0 && !c.isNull(nIdx)) {
+                                c.getString(nIdx)?.trim()?.takeIf { it.isNotEmpty() }?.let { liveName = it }
+                            }
+                            if (sIdx >= 0 && !c.isNull(sIdx)) {
+                                val queriedSize = c.getLong(sIdx)
+                                if (queriedSize > 0L || liveSize <= 0L) liveSize = queriedSize.coerceAtLeast(0L)
+                            }
+                            if (mIdx >= 0 && !c.isNull(mIdx)) {
+                                val queriedMod = c.getLong(mIdx)
+                                if (queriedMod > 0L) liveModified = queriedMod
+                            }
+                        }
+                    }
+                }
+            }
+
+            val finalSource = if (cachedFile != null || file.uri.startsWith("bridge:")) {
+                DeviceDownloadSource.VAULT_CACHED
+            } else {
+                DeviceDownloadSource.SAF_PICKED
+            }
+            val relPath = file.relativePath.ifBlank {
+                if (finalSource == DeviceDownloadSource.VAULT_CACHED) "Downloads Vault" else "Download"
+            }
+
+            addUnique(
+                DeviceDownloadEntry(
+                    id = if (file.uri.startsWith("bridge:")) file.uri else "saf:${file.uri}",
+                    uri = file.uri,
+                    displayName = liveName,
+                    relativePath = relPath,
+                    mimeType = resolveMimeType(liveName, liveMime),
+                    sizeBytes = liveSize.coerceAtLeast(0L),
+                    lastModifiedMs = liveModified.coerceAtLeast(0L),
+                    source = finalSource,
+                    cachedBridgeFileName = cachedFile?.name ?: file.cachedBridgeFileName,
+                    canRemove = true
+                )
+            )
+        }
+
+        // Remaining durably cached files in downloads_bridge/
+        listBridgeFiles(context)
+            .filterNot { it.name in coveredBridgeNames }
+            .forEach { f ->
+                val uriStr = "bridge:${f.name}"
+                addUnique(
+                    DeviceDownloadEntry(
+                        id = uriStr,
+                        uri = uriStr,
+                        displayName = f.name,
+                        relativePath = "Downloads Vault",
+                        mimeType = resolveMimeType(f.name, ""),
+                        sizeBytes = f.length().coerceAtLeast(0L),
+                        lastModifiedMs = f.lastModified().coerceAtLeast(0L),
+                        source = DeviceDownloadSource.VAULT_CACHED,
+                        cachedBridgeFileName = f.name,
+                        canRemove = true
+                    )
+                )
+            }
+
+        // 2. Children inside mounted SAF Downloads subfolders (OpenDocumentTree)
+        val docProj = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        )
+        var safTotal = 0
+        for (folder in mountedFolders) {
+            if (safTotal >= 150) break
+            val treeUri = runCatching { Uri.parse(folder.uri) }.getOrNull() ?: continue
+            val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: continue
+
+            fun walk(parentDocId: String, relPrefix: String, depth: Int) {
+                if (depth > 3 || safTotal >= 150) return
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+                runCatching {
+                    context.contentResolver.query(childrenUri, docProj, null, null, null)?.use { c ->
+                        while (c.moveToNext() && safTotal < 150) {
+                            val docId = c.getString(0) ?: continue
+                            val name = c.getString(1)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                            val rawMime = c.getString(2).orEmpty()
+                            val size = if (!c.isNull(3)) c.getLong(3).coerceAtLeast(0L) else 0L
+                            val lastMod = if (!c.isNull(4)) c.getLong(4).coerceAtLeast(0L) else 0L
+
+                            if (rawMime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                val nextPrefix = if (relPrefix.isEmpty()) name else "$relPrefix/$name"
+                                walk(docId, nextPrefix, depth + 1)
+                                continue
+                            }
+
+                            safTotal++
+                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId).toString()
+                            val folderPath = if (relPrefix.isEmpty()) {
+                                folder.displayName
+                            } else {
+                                "${folder.displayName}/$relPrefix"
+                            }
+                            addUnique(
+                                DeviceDownloadEntry(
+                                    id = "saf:$docUri",
+                                    uri = docUri,
+                                    displayName = name,
+                                    relativePath = folderPath,
+                                    mimeType = resolveMimeType(name, rawMime),
+                                    sizeBytes = size,
+                                    lastModifiedMs = lastMod,
+                                    source = DeviceDownloadSource.SAF_FOLDER,
+                                    canRemove = false
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            walk(rootDocId, "", 0)
+        }
+
+        // 3. Zero-permission MediaStore.Downloads (Android 10+ / API 29+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val dlProj = arrayOf(
+                    MediaStore.Downloads._ID,
+                    MediaStore.Downloads.DISPLAY_NAME,
+                    MediaStore.Downloads.MIME_TYPE,
+                    MediaStore.Downloads.SIZE,
+                    MediaStore.Downloads.DATE_MODIFIED,
+                    MediaStore.Downloads.RELATIVE_PATH
+                )
+                context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    dlProj,
+                    null,
+                    null,
+                    "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+                )?.use { c ->
+                    var count = 0
+                    while (c.moveToNext() && count < 120) {
+                        val id = c.getLong(0)
+                        val name = c.getString(1)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                        val rawMime = c.getString(2).orEmpty()
+                        val size = if (!c.isNull(3)) c.getLong(3).coerceAtLeast(0L) else 0L
+                        val modSeconds = if (!c.isNull(4)) c.getLong(4).coerceAtLeast(0L) else 0L
+                        val relPath = c.getString(5).orEmpty().trim('/').ifBlank { Environment.DIRECTORY_DOWNLOADS }
+                        val itemUri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id).toString()
+                        count++
+                        addUnique(
+                            DeviceDownloadEntry(
+                                id = "dl:$id",
+                                uri = itemUri,
+                                displayName = name,
+                                relativePath = relPath,
+                                mimeType = resolveMimeType(name, rawMime),
+                                sizeBytes = size,
+                                lastModifiedMs = modSeconds * 1000L,
+                                source = DeviceDownloadSource.DOWNLOADS_DIR,
+                                canRemove = false
+                            )
+                        )
+                    }
+                }
+            }
+        } else {
+            // Pre-Q direct readable Downloads fallback
+            runCatching {
+                @Suppress("DEPRECATION")
+                val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (dlDir.exists() && dlDir.canRead()) {
+                    dlDir.listFiles()
+                        .orEmpty()
+                        .filter { it.isFile }
+                        .sortedByDescending { it.lastModified() }
+                        .take(120)
+                        .forEach { f ->
+                            val uriStr = Uri.fromFile(f).toString()
+                            addUnique(
+                                DeviceDownloadEntry(
+                                    id = "dl:${f.name}",
+                                    uri = uriStr,
+                                    displayName = f.name,
+                                    relativePath = Environment.DIRECTORY_DOWNLOADS,
+                                    mimeType = resolveMimeType(f.name, ""),
+                                    sizeBytes = f.length().coerceAtLeast(0L),
+                                    lastModifiedMs = f.lastModified().coerceAtLeast(0L),
+                                    source = DeviceDownloadSource.DOWNLOADS_DIR,
+                                    canRemove = false
+                                )
+                            )
+                        }
+                }
+            }
+        }
+
+        return results.sortedWith(
+            compareByDescending<DeviceDownloadEntry> { it.lastModifiedMs }
+                .thenBy { it.displayName.lowercase() }
+        )
     }
 }
 

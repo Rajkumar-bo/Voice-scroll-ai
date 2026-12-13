@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.update
  */
 object AppStateRegistry {
     private const val MAX_AUDIT_LOGS = 200
+    private const val MAX_TERMUX_PACKETS = 100
+    private const val MAX_TERMUX_HISTORY = 50
 
     private val _config = MutableStateFlow(ServerConfig())
     val config: StateFlow<ServerConfig> = _config.asStateFlow()
@@ -54,6 +56,15 @@ object AppStateRegistry {
 
     private val _vfsState = MutableStateFlow(com.example.vfs.VfsTelemetryState())
     val vfsState: StateFlow<com.example.vfs.VfsTelemetryState> = _vfsState.asStateFlow()
+
+    private val _termuxBridgeStatus = MutableStateFlow(TermuxBridgeStatus())
+    val termuxBridgeStatus: StateFlow<TermuxBridgeStatus> = _termuxBridgeStatus.asStateFlow()
+
+    private val _termuxPacketLogs = MutableStateFlow<List<TermuxPacketLog>>(emptyList())
+    val termuxPacketLogs: StateFlow<List<TermuxPacketLog>> = _termuxPacketLogs.asStateFlow()
+
+    private val _termuxCommandHistory = MutableStateFlow<List<TermuxCommandHistoryItem>>(emptyList())
+    val termuxCommandHistory: StateFlow<List<TermuxCommandHistoryItem>> = _termuxCommandHistory.asStateFlow()
 
     fun updateConfig(newConfig: ServerConfig) {
         _config.value = newConfig
@@ -154,5 +165,112 @@ object AppStateRegistry {
 
     fun updateVfsState(state: com.example.vfs.VfsTelemetryState) {
         _vfsState.value = state
+    }
+
+    fun updateTermuxBridgeStatus(transform: (TermuxBridgeStatus) -> TermuxBridgeStatus) {
+        _termuxBridgeStatus.update(transform)
+    }
+
+    fun recordTermuxHealthProbe(
+        installed: Boolean,
+        connected: Boolean,
+        linkState: TermuxLinkState,
+        latencyMs: Long?,
+        httpCode: Int?,
+        home: String,
+        cwd: String,
+        storageReady: Boolean,
+        statusMessage: String
+    ): TermuxBridgeStatus {
+        val now = System.currentTimeMillis()
+        val sample = TermuxProbeSample(
+            timestampMs = now,
+            latencyMs = latencyMs,
+            reachable = connected,
+            httpCode = httpCode
+        )
+        _termuxBridgeStatus.update { current ->
+            val updatedHistory = (current.latencyHistory + sample).takeLast(18)
+            val validLatencies = updatedHistory.mapNotNull { if (it.reachable) it.latencyMs else null }
+            val nextTotal = current.totalChecks + 1
+            val nextSuccess = current.successfulChecks + if (connected) 1 else 0
+            val nextFail = current.failedChecks + if (connected) 0 else 1
+            val uptime = ((nextSuccess * 100f) / nextTotal.coerceAtLeast(1)).toInt().coerceIn(0, 100)
+            current.copy(
+                isTermuxInstalled = installed,
+                isChecking = false,
+                isConnected = connected,
+                linkState = linkState,
+                latencyMs = latencyMs ?: if (connected) current.latencyMs else null,
+                avgLatencyMs = if (validLatencies.isNotEmpty()) validLatencies.sum() / validLatencies.size else current.avgLatencyMs,
+                minLatencyMs = validLatencies.minOrNull() ?: current.minLatencyMs,
+                maxLatencyMs = validLatencies.maxOrNull() ?: current.maxLatencyMs,
+                lastCheckedAtMs = now,
+                latencyHistory = updatedHistory,
+                totalChecks = nextTotal,
+                successfulChecks = nextSuccess,
+                failedChecks = nextFail,
+                uptimePercent = uptime,
+                termuxHome = home.ifBlank { current.termuxHome },
+                bridgeCwd = cwd.ifBlank { current.bridgeCwd },
+                storageReady = if (connected) storageReady else current.storageReady,
+                statusMessage = statusMessage
+            )
+        }
+        return _termuxBridgeStatus.value
+    }
+
+    fun recordTermuxPacket(packet: TermuxPacketLog) {
+        _termuxPacketLogs.update { current ->
+            (listOf(packet) + current).take(MAX_TERMUX_PACKETS)
+        }
+        _termuxBridgeStatus.update { current ->
+            val rxIncrement = if (packet.responseBytes > 0 || packet.statusCode != null) 1 else 0
+            val updatedState = when {
+                packet.channel == TermuxPacketChannel.TERMUX_EXEC && packet.statusCode == 401 ->
+                    current.copy(isConnected = false, linkState = TermuxLinkState.AUTH_ERROR)
+                packet.channel == TermuxPacketChannel.TERMUX_EXEC && packet.success ->
+                    current.copy(
+                        isConnected = true,
+                        linkState = if (packet.durationMs >= 250L) TermuxLinkState.DEGRADED else TermuxLinkState.ONLINE,
+                        latencyMs = packet.durationMs
+                    )
+                else -> current
+            }
+            updatedState.copy(
+                packetTxCount = updatedState.packetTxCount + 1,
+                packetRxCount = updatedState.packetRxCount + rxIncrement
+            )
+        }
+    }
+
+    fun clearTermuxPackets() {
+        _termuxPacketLogs.value = emptyList()
+        _termuxBridgeStatus.update { current ->
+            current.copy(packetTxCount = 0, packetRxCount = 0)
+        }
+    }
+
+    fun setTermuxCommandHistory(items: List<TermuxCommandHistoryItem>) {
+        _termuxCommandHistory.value = items.take(MAX_TERMUX_HISTORY)
+    }
+
+    fun recordTermuxCommandHistory(item: TermuxCommandHistoryItem): List<TermuxCommandHistoryItem> {
+        _termuxCommandHistory.update { current ->
+            val withoutExactLatest = current.filterNot {
+                it.command == item.command && it.target == item.target
+            }
+            (listOf(item) + withoutExactLatest).take(MAX_TERMUX_HISTORY)
+        }
+        return _termuxCommandHistory.value
+    }
+
+    fun removeTermuxCommandHistoryItem(id: String): List<TermuxCommandHistoryItem> {
+        _termuxCommandHistory.update { current -> current.filterNot { it.id == id } }
+        return _termuxCommandHistory.value
+    }
+
+    fun clearTermuxCommandHistory() {
+        _termuxCommandHistory.value = emptyList()
     }
 }

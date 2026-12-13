@@ -76,34 +76,37 @@ import kotlin.math.sin
 class Tilt3DController {
     private val sensorPitchState = mutableFloatStateOf(0f)
     private val sensorRollState = mutableFloatStateOf(0f)
-    private val ambientPhaseState = mutableFloatStateOf(0f)
+    private var ambientPhaseSource: androidx.compose.runtime.State<Float>? = null
 
     internal fun updateSensor(pitch: Float, roll: Float) {
+        if (!pitch.isFinite() || !roll.isFinite()) return
         sensorPitchState.floatValue = pitch.coerceIn(-1f, 1f)
         sensorRollState.floatValue = roll.coerceIn(-1f, 1f)
     }
 
-    internal fun updateAmbientPhase(phaseRad: Float) {
-        ambientPhaseState.floatValue = phaseRad
+    internal fun bindAmbientPhase(state: androidx.compose.runtime.State<Float>) {
+        ambientPhaseSource = state
     }
 
     /** Normalized pitch in roughly [-1, 1], combining real device tilt + gentle ambient 3D sway. */
     val pitch: Float
         get() {
-            val ambient = sin(ambientPhaseState.floatValue.toDouble()).toFloat() * 0.24f
+            val phaseRad = ambientPhaseSource?.value ?: 0f
+            val ambient = sin(phaseRad.toDouble()).toFloat() * 0.24f
             return (sensorPitchState.floatValue * 0.78f + ambient).coerceIn(-1f, 1f)
         }
 
     /** Normalized roll in roughly [-1, 1], combining real device tilt + gentle ambient 3D sway. */
     val roll: Float
         get() {
-            val ambient = cos(ambientPhaseState.floatValue.toDouble() * 0.85).toFloat() * 0.28f
+            val phaseRad = ambientPhaseSource?.value ?: 0f
+            val ambient = cos(phaseRad.toDouble() * 0.85).toFloat() * 0.28f
             return (sensorRollState.floatValue * 0.78f + ambient).coerceIn(-1f, 1f)
         }
 
     /** Continuous ambient phase in radians [0, 2π) for synchronized 3D specular highlights. */
     val phase: Float
-        get() = ambientPhaseState.floatValue
+        get() = ambientPhaseSource?.value ?: 0f
 }
 
 val LocalTilt3D = compositionLocalOf { Tilt3DController() }
@@ -112,6 +115,9 @@ val LocalTilt3D = compositionLocalOf { Tilt3DController() }
  * Provides real-time 3D perspective tilt driven by Android's gravity/accelerometer sensor
  * (requires zero permissions) blended with a silky ambient 3D motion wave so every surface
  * remains vividly 3D-animated even on stationary devices or emulators.
+ *
+ * Reads the animated phase lazily inside draw/graphicsLayer scopes so the root tree never
+ * recomposes at 60fps.
  */
 @Composable
 fun ProvideTilt3DSensor(
@@ -120,9 +126,9 @@ fun ProvideTilt3DSensor(
     val context = LocalContext.current
     val controller = remember { Tilt3DController() }
 
-    // Continuous smooth ambient 3D wave
+    // Continuous smooth ambient 3D wave (bound as State<Float> — zero root recompositions)
     val infiniteTransition = rememberInfiniteTransition(label = "ambient_tilt_3d")
-    val ambientPhase by infiniteTransition.animateFloat(
+    val ambientPhaseState = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
@@ -131,7 +137,7 @@ fun ProvideTilt3DSensor(
         ),
         label = "ambient_phase_3d"
     )
-    controller.updateAmbientPhase(ambientPhase)
+    controller.bindAmbientPhase(ambientPhaseState)
 
     // Live hardware gravity / accelerometer sensor (no permissions required)
     DisposableEffect(context) {
@@ -146,6 +152,7 @@ fun ProvideTilt3DSensor(
             override fun onSensorChanged(event: SensorEvent) {
                 val x = event.values.getOrNull(0) ?: 0f
                 val y = event.values.getOrNull(1) ?: 0f
+                if (!x.isFinite() || !y.isFinite()) return
                 // Normalize typical handheld tilt range (~5 m/s^2) into [-1, 1]
                 val targetRoll = (-x / 5.5f).coerceIn(-1f, 1f)
                 val targetPitch = ((y - 4.5f) / 5.5f).coerceIn(-1f, 1f)
@@ -159,11 +166,13 @@ fun ProvideTilt3DSensor(
         }
 
         if (sensorManager != null && sensor != null) {
-            sensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
+            runCatching {
+                sensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+            }
         }
 
         onDispose {
-            sensorManager?.unregisterListener(listener)
+            runCatching { sensorManager?.unregisterListener(listener) }
         }
     }
 
@@ -190,18 +199,20 @@ fun Modifier.card3DDepth(
 
     this
         .graphicsLayer {
-            cameraDistance = 14f * density
+            cameraDistance = (14f * density).coerceAtLeast(8f)
             rotationX = (-tilt.pitch * maxTiltDeg * tiltMultiplier).coerceIn(-10f, 10f)
             rotationY = (tilt.roll * maxTiltDeg * tiltMultiplier).coerceIn(-10f, 10f)
         }
         .drawWithContent {
             drawContent()
+            if (size.width <= 1f || size.height <= 1f) return@drawWithContent
             val radiusPx = cornerRadius.toPx()
             val cr = CornerRadius(radiusPx, radiusPx)
 
             if (enableSpecular) {
                 val lightX = size.width * (0.5f + tilt.roll * 0.42f)
                 val lightY = size.height * (0.28f - tilt.pitch * 0.35f)
+                val gradRadius = (size.maxDimension * 0.85f).coerceAtLeast(1f)
                 drawRoundRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
@@ -210,7 +221,7 @@ fun Modifier.card3DDepth(
                             Color.Transparent
                         ),
                         center = Offset(lightX, lightY),
-                        radius = size.maxDimension * 0.85f
+                        radius = gradRadius
                     ),
                     cornerRadius = cr
                 )
@@ -235,25 +246,35 @@ fun Modifier.card3DDepth(
 
 /**
  * Per-card interactive + sensor-fused 3D perspective state.
- * Backed by Snapshot FloatStates so child [depthLayer3D] modifiers read values
+ * Backed by Snapshot State<Float> references so child [depthLayer3D] modifiers read values
  * purely during the draw/layer phase with zero recompositions at 60fps.
  */
 @Stable
 class Card3DTiltState(
     private val globalTilt: Tilt3DController
 ) {
-    internal val touchPitchState = mutableFloatStateOf(0f)
-    internal val touchRollState = mutableFloatStateOf(0f)
-    internal val pressProgressState = mutableFloatStateOf(0f)
+    private var touchPitchSource: androidx.compose.runtime.State<Float>? = null
+    private var touchRollSource: androidx.compose.runtime.State<Float>? = null
+    private var pressSource: androidx.compose.runtime.State<Float>? = null
+
+    internal fun bindAnimations(
+        pitch: androidx.compose.runtime.State<Float>,
+        roll: androidx.compose.runtime.State<Float>,
+        press: androidx.compose.runtime.State<Float>
+    ) {
+        touchPitchSource = pitch
+        touchRollSource = roll
+        pressSource = press
+    }
 
     val combinedPitch: Float
-        get() = (globalTilt.pitch * 0.72f + touchPitchState.floatValue * 0.95f).coerceIn(-1.25f, 1.25f)
+        get() = (globalTilt.pitch * 0.72f + (touchPitchSource?.value ?: 0f) * 0.85f).coerceIn(-1.25f, 1.25f)
 
     val combinedRoll: Float
-        get() = (globalTilt.roll * 0.72f + touchRollState.floatValue * 0.95f).coerceIn(-1.25f, 1.25f)
+        get() = (globalTilt.roll * 0.72f + (touchRollSource?.value ?: 0f) * 0.85f).coerceIn(-1.25f, 1.25f)
 
     val pressProgress: Float
-        get() = pressProgressState.floatValue
+        get() = (pressSource?.value ?: 0f).coerceIn(0f, 1f)
 }
 
 val LocalCard3DTilt = compositionLocalOf<Card3DTiltState?> { null }
@@ -262,7 +283,8 @@ val LocalCard3DTilt = compositionLocalOf<Card3DTiltState?> { null }
  * Hero-grade multi-plane 3D floating card for dashboard slabs:
  * - Fuses live device gravity/accelerometer tilt + ambient 3D sway + interactive touch-point perspective tilt
  *   (observes [PointerEventPass.Initial] without consuming gestures so scrolling & inner buttons always work)
- * - Renders 2 physical floating depth backplates behind the card that shift in opposite parallax for real Z-separation
+ * - Renders 2 physical floating depth backplates in a lightweight [drawBehind] pass so tall cards inside
+ *   [LazyColumn] maintain silky 60fps scrolling with zero extra GPU offscreen layer pressure
  * - Sweeps an iridescent specular spotlight & beveled holographic edge rim synced to tilt
  * - Provides [LocalCard3DTilt] so inner UI elements can float on independent Z-planes via [Modifier.depthLayer3D]
  */
@@ -287,34 +309,31 @@ fun Floating3DDepthCard(
     var targetTouchRoll by remember { mutableFloatStateOf(0f) }
     var isTouched by remember { mutableStateOf(false) }
 
-    val animTouchPitch by animateFloatAsState(
+    val animTouchPitch = animateFloatAsState(
         targetValue = targetTouchPitch,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
+            dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "card3d_touch_pitch"
     )
-    val animTouchRoll by animateFloatAsState(
+    val animTouchRoll = animateFloatAsState(
         targetValue = targetTouchRoll,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
+            dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "card3d_touch_roll"
     )
-    val animPress by animateFloatAsState(
+    val animPress = animateFloatAsState(
         targetValue = if (isTouched) 1f else 0f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
+            dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMedium
         ),
         label = "card3d_press"
     )
-
-    cardTilt.touchPitchState.floatValue = animTouchPitch
-    cardTilt.touchRollState.floatValue = animTouchRoll
-    cardTilt.pressProgressState.floatValue = animPress
+    cardTilt.bindAnimations(animTouchPitch, animTouchRoll, animPress)
 
     val shadowSlabColor = MaterialTheme.colorScheme.surfaceContainerLowest
 
@@ -331,9 +350,11 @@ fun Floating3DDepthCard(
                             isTouched = true
                             val normX = ((activePointer.position.x / cardSize.width.toFloat()) - 0.5f) * 2f
                             val normY = ((activePointer.position.y / cardSize.height.toFloat()) - 0.5f) * 2f
-                            targetTouchRoll = normX.coerceIn(-1f, 1f)
-                            targetTouchPitch = (-normY).coerceIn(-1f, 1f)
-                        } else {
+                            if (normX.isFinite() && normY.isFinite()) {
+                                targetTouchRoll = normX.coerceIn(-1f, 1f)
+                                targetTouchPitch = (-normY).coerceIn(-1f, 1f)
+                            }
+                        } else if (isTouched) {
                             isTouched = false
                             targetTouchRoll = 0f
                             targetTouchPitch = 0f
@@ -341,51 +362,50 @@ fun Floating3DDepthCard(
                     }
                 }
             }
+            // Lightweight multi-plane 3D floating backplates (Plane -2 & Plane -1) drawn directly behind card
+            .drawBehind {
+                if (size.width <= 1f || size.height <= 1f) return@drawBehind
+                val pitch = cardTilt.combinedPitch
+                val roll = cardTilt.combinedRoll
+                val press = cardTilt.pressProgress
+                val cr = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx())
+                val strokePx = 1.dp.toPx()
+
+                // Plane -2: Deep floating ambient shadow & glowing backplate
+                val p2Dx = (-roll * 8.dp.toPx() * tiltMultiplier)
+                val p2Dy = (pitch * 8.dp.toPx() * tiltMultiplier) + (6.dp.toPx() * (1f - press * 0.35f))
+                drawRoundRect(
+                    color = shadowSlabColor.copy(alpha = 0.56f),
+                    topLeft = Offset(p2Dx, p2Dy),
+                    size = size,
+                    cornerRadius = cr
+                )
+                drawRoundRect(
+                    color = accentColor.copy(alpha = 0.22f),
+                    topLeft = Offset(p2Dx, p2Dy),
+                    size = size,
+                    cornerRadius = cr,
+                    style = Stroke(width = strokePx)
+                )
+
+                // Plane -1: Mid-extruded holographic glass stratum
+                val p1Dx = (-roll * 3.8.dp.toPx() * tiltMultiplier)
+                val p1Dy = (pitch * 3.8.dp.toPx() * tiltMultiplier) + (2.8.dp.toPx() * (1f - press * 0.35f))
+                drawRoundRect(
+                    color = containerColor.copy(alpha = 0.42f),
+                    topLeft = Offset(p1Dx, p1Dy),
+                    size = size,
+                    cornerRadius = cr
+                )
+                drawRoundRect(
+                    color = accentColor.copy(alpha = 0.30f),
+                    topLeft = Offset(p1Dx, p1Dy),
+                    size = size,
+                    cornerRadius = cr,
+                    style = Stroke(width = strokePx)
+                )
+            }
     ) {
-        // Plane -2: Deep floating ambient shadow & glowing backplate (shifts opposite to tilt)
-        Surface(
-            modifier = Modifier
-                .matchParentSize()
-                .graphicsLayer {
-                    val pitch = cardTilt.combinedPitch
-                    val roll = cardTilt.combinedRoll
-                    val press = cardTilt.pressProgress
-                    cameraDistance = 12f * density
-                    rotationX = (-pitch * maxTiltDeg * tiltMultiplier * 0.92f).coerceIn(-12f, 12f)
-                    rotationY = (roll * maxTiltDeg * tiltMultiplier * 0.92f).coerceIn(-12f, 12f)
-                    translationX = (-roll * 11.dp.toPx() * tiltMultiplier)
-                    translationY = (pitch * 11.dp.toPx() * tiltMultiplier) + (7.dp.toPx() * (1f - press * 0.35f))
-                    val s = 0.962f + press * 0.01f
-                    scaleX = s
-                    scaleY = s
-                },
-            shape = shape,
-            color = shadowSlabColor.copy(alpha = 0.58f),
-            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.24f))
-        ) {}
-
-        // Plane -1: Mid-extruded holographic glass stratum (creates crisp physical thickness)
-        Surface(
-            modifier = Modifier
-                .matchParentSize()
-                .graphicsLayer {
-                    val pitch = cardTilt.combinedPitch
-                    val roll = cardTilt.combinedRoll
-                    val press = cardTilt.pressProgress
-                    cameraDistance = 12f * density
-                    rotationX = (-pitch * maxTiltDeg * tiltMultiplier * 0.96f).coerceIn(-12f, 12f)
-                    rotationY = (roll * maxTiltDeg * tiltMultiplier * 0.96f).coerceIn(-12f, 12f)
-                    translationX = (-roll * 5.dp.toPx() * tiltMultiplier)
-                    translationY = (pitch * 5.dp.toPx() * tiltMultiplier) + (3.2.dp.toPx() * (1f - press * 0.35f))
-                    val s = 0.984f + press * 0.005f
-                    scaleX = s
-                    scaleY = s
-                },
-            shape = shape,
-            color = containerColor.copy(alpha = 0.44f),
-            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.34f))
-        ) {}
-
         // Plane 0: Primary Interactive 3D Perspective Card Surface
         Card(
             modifier = Modifier
@@ -394,15 +414,16 @@ fun Floating3DDepthCard(
                     val pitch = cardTilt.combinedPitch
                     val roll = cardTilt.combinedRoll
                     val press = cardTilt.pressProgress
-                    cameraDistance = 12f * density
+                    cameraDistance = (12f * density).coerceAtLeast(8f)
                     rotationX = (-pitch * maxTiltDeg * tiltMultiplier).coerceIn(-13f, 13f)
                     rotationY = (roll * maxTiltDeg * tiltMultiplier).coerceIn(-13f, 13f)
-                    val s = 1f - press * 0.014f
+                    val s = (1f - press * 0.012f).coerceIn(0.95f, 1.05f)
                     scaleX = s
                     scaleY = s
                 }
                 .drawWithContent {
                     drawContent()
+                    if (size.width <= 1f || size.height <= 1f) return@drawWithContent
                     val pitch = cardTilt.combinedPitch
                     val roll = cardTilt.combinedRoll
                     val press = cardTilt.pressProgress
@@ -412,15 +433,16 @@ fun Floating3DDepthCard(
                     // Dynamic specular 3D spotlight sweeping across the card as it tilts
                     val lightX = size.width * (0.5f + roll * 0.46f)
                     val lightY = size.height * (0.30f - pitch * 0.42f)
+                    val gradRadius = (size.maxDimension * 0.82f).coerceAtLeast(1f)
                     drawRoundRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                accentColor.copy(alpha = 0.14f + press * 0.06f),
-                                Color.White.copy(alpha = 0.06f + press * 0.04f),
+                                accentColor.copy(alpha = (0.14f + press * 0.06f).coerceIn(0f, 1f)),
+                                Color.White.copy(alpha = (0.06f + press * 0.04f).coerceIn(0f, 1f)),
                                 Color.Transparent
                             ),
                             center = Offset(lightX, lightY),
-                            radius = size.maxDimension * 0.82f
+                            radius = gradRadius
                         ),
                         cornerRadius = cr
                     )
@@ -431,7 +453,7 @@ fun Floating3DDepthCard(
                         brush = Brush.linearGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color.White.copy(alpha = 0.055f + press * 0.035f),
+                                Color.White.copy(alpha = (0.055f + press * 0.035f).coerceIn(0f, 1f)),
                                 accentColor.copy(alpha = 0.09f),
                                 Color.Transparent
                             ),
@@ -492,12 +514,13 @@ fun Modifier.depthLayer3D(
 
     val shadowModifier = if (castShadowColor != null) {
         this.drawBehind {
+            if (size.width <= 1f || size.height <= 1f) return@drawBehind
             val pitch = cardTilt?.combinedPitch ?: globalTilt.pitch
             val roll = cardTilt?.combinedRoll ?: globalTilt.roll
             val offsetX = -roll * (elevationLevel * 3.5f).dp.toPx()
             val offsetY = (pitch * (elevationLevel * 3.5f).dp.toPx()) + (elevationLevel * 2.5f).dp.toPx()
             drawRoundRect(
-                color = castShadowColor.copy(alpha = (0.14f * elevationLevel).coerceAtMost(0.30f)),
+                color = castShadowColor.copy(alpha = (0.14f * elevationLevel).coerceIn(0f, 0.30f)),
                 topLeft = Offset(offsetX, offsetY),
                 size = size,
                 cornerRadius = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx())
@@ -513,10 +536,10 @@ fun Modifier.depthLayer3D(
         val press = cardTilt?.pressProgress ?: 0f
         val parallaxPx = (elevationLevel * 4.5f).dp.toPx()
 
-        cameraDistance = 12f * density
+        cameraDistance = (12f * density).coerceAtLeast(8f)
         translationX = roll * parallaxPx
         translationY = -pitch * parallaxPx
-        val popScale = 1f + (elevationLevel * 0.006f) + (press * elevationLevel * 0.005f)
+        val popScale = (1f + (elevationLevel * 0.006f) + (press * elevationLevel * 0.005f)).coerceIn(0.95f, 1.08f)
         scaleX = popScale
         scaleY = popScale
     }
@@ -534,25 +557,24 @@ fun Modifier.entrance3D(
     val progress = remember { Animatable(0f) }
 
     LaunchedEffect(Unit) {
-        val staggerDelay = (index.coerceIn(0, 10) * 42L)
+        val staggerDelay = (index.coerceIn(0, 8) * 32L)
         if (staggerDelay > 0L) delay(staggerDelay)
         progress.animateTo(
             targetValue = 1f,
             animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessLow
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
             )
         )
     }
 
     this.graphicsLayer {
-        val p = progress.value
-        val clampedAlpha = p.coerceIn(0f, 1f)
-        cameraDistance = 14f * density
-        alpha = clampedAlpha
+        val p = progress.value.coerceIn(0f, 1.15f)
+        cameraDistance = (14f * density).coerceAtLeast(8f)
+        alpha = p.coerceIn(0f, 1f)
         rotationX = (1f - p) * initialRotationX
         translationY = (1f - p) * initialOffsetY
-        val scale = 0.93f + 0.07f * p
+        val scale = (0.94f + 0.06f * p).coerceIn(0.9f, 1.05f)
         scaleX = scale
         scaleY = scale
         transformOrigin = TransformOrigin(0.5f, 0.25f)
@@ -571,26 +593,26 @@ fun Modifier.press3D(
 ): Modifier = composed {
     var isPressed by remember { mutableStateOf(false) }
 
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (isPressed) pressScale else 1f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
+            dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMedium
         ),
         label = "press3d_scale"
     )
-    val rotX by animateFloatAsState(
+    val rotXState = animateFloatAsState(
         targetValue = if (isPressed) pressRotationX else 0f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
+            dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMedium
         ),
         label = "press3d_rotX"
     )
-    val transY by animateFloatAsState(
+    val transYState = animateFloatAsState(
         targetValue = if (isPressed) pressTranslationY else 0f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
+            dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMedium
         ),
         label = "press3d_transY"
@@ -601,16 +623,20 @@ fun Modifier.press3D(
             awaitPointerEventScope {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
-                    isPressed = event.changes.any { it.pressed }
+                    val pressedNow = event.changes.any { it.pressed }
+                    if (pressedNow != isPressed) {
+                        isPressed = pressedNow
+                    }
                 }
             }
         }
         .graphicsLayer {
-            cameraDistance = 12f * density
-            scaleX = scale
-            scaleY = scale
-            rotationX = rotX
-            translationY = transY
+            cameraDistance = (12f * density).coerceAtLeast(8f)
+            val s = scaleState.value.coerceIn(0.85f, 1.15f)
+            scaleX = s
+            scaleY = s
+            rotationX = rotXState.value
+            translationY = transYState.value
         }
 }
 
@@ -624,7 +650,7 @@ fun Modifier.floating3D(
     durationMillis: Int = 3600
 ): Modifier = composed {
     val infiniteTransition = rememberInfiniteTransition(label = "floating_3d")
-    val angle by infiniteTransition.animateFloat(
+    val angleState = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
@@ -635,8 +661,8 @@ fun Modifier.floating3D(
     )
 
     this.graphicsLayer {
-        val rad = angle + phaseOffset
-        cameraDistance = 12f * density
+        val rad = angleState.value + phaseOffset
+        cameraDistance = (12f * density).coerceAtLeast(8f)
         translationY = sin(rad.toDouble()).toFloat() * amplitudeDp.toPx()
         rotationY = cos(rad.toDouble()).toFloat() * maxRotationDeg
         rotationX = sin(rad.toDouble() * 0.7).toFloat() * (maxRotationDeg * 0.6f)
@@ -648,7 +674,7 @@ fun Modifier.floating3D(
  * Pops forward in Z-space and spins cleanly into focus when selected.
  */
 fun Modifier.selected3DNavIcon(selected: Boolean): Modifier = composed {
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (selected) 1.18f else 0.96f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -656,7 +682,7 @@ fun Modifier.selected3DNavIcon(selected: Boolean): Modifier = composed {
         ),
         label = "nav3d_scale"
     )
-    val rotY by animateFloatAsState(
+    val rotYState = animateFloatAsState(
         targetValue = if (selected) 360f else 0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioLowBouncy,
@@ -664,7 +690,7 @@ fun Modifier.selected3DNavIcon(selected: Boolean): Modifier = composed {
         ),
         label = "nav3d_rotY"
     )
-    val liftY by animateFloatAsState(
+    val liftYState = animateFloatAsState(
         targetValue = if (selected) -3f else 0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -674,11 +700,12 @@ fun Modifier.selected3DNavIcon(selected: Boolean): Modifier = composed {
     )
 
     this.graphicsLayer {
-        cameraDistance = 10f * density
-        scaleX = scale
-        scaleY = scale
-        rotationY = rotY
-        translationY = liftY
+        cameraDistance = (10f * density).coerceAtLeast(8f)
+        val s = scaleState.value.coerceIn(0.85f, 1.3f)
+        scaleX = s
+        scaleY = s
+        rotationY = rotYState.value
+        translationY = liftYState.value
     }
 }
 
@@ -726,14 +753,14 @@ fun <T> AnimatedContent3D(
             swing.animateTo(
                 targetValue = 0f,
                 animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessLow
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
                 )
             )
         }
         Box(
             modifier = Modifier.graphicsLayer {
-                cameraDistance = 16f * density
+                cameraDistance = (16f * density).coerceAtLeast(8f)
                 rotationY = swing.value
                 transformOrigin = TransformOrigin(0.5f, 0.5f)
             }

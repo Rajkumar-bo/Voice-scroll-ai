@@ -12,7 +12,10 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,14 +31,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderShared
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Visibility
@@ -50,8 +58,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,44 +77,80 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.data.MountedPhoneFile
+import com.example.data.DeviceDownloadEntry
+import com.example.data.DeviceDownloadSource
+import com.example.data.DownloadsRenderer3DConfig
 import com.example.data.MountedPhoneFolder
 import com.example.ui.theme.MonoFontFamily
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private const val DEFAULT_VISIBLE_DOWNLOADS = 8
 
 /**
- * 3D-animated dashboard card for Play-Policy-compliant Android SAF Downloads Vault & Phone Search.
+ * 3D-animated dashboard card for Play-Policy-compliant Device Downloads & Phone Search.
  *
- * Improvements:
- * - Stabilized 3D card tilt so file rows and data previews stay crisp and never clip or over-zoom.
- * - Full-width readable file rows with cached Vault badges, tap-to-preview inline file data,
- *   and dedicated 48dp remove buttons (no more accidental deletion on chip tap).
+ * - Displays actual persisted & live-scanned files from the device Downloads directory
+ *   (`MediaStore.Downloads`, mounted SAF subfolders, picked SAF files, and `downloads_bridge/` Vault)
+ *   with crisp, non-zoomed filenames and real metadata (exact byte size, MIME/type label,
+ *   last-modified timestamp, relative folder path, and source pill).
+ * - Each file badge floats subtly in 3D space via draw-phase `graphicsLayer` transforms while
+ *   keeping `LazyColumn` scroll performance crash-free and responsive.
  */
 @Composable
 fun PhoneSearchAccessCard(
+    deviceDownloads: List<DeviceDownloadEntry>,
     mountedFolders: List<MountedPhoneFolder>,
-    mountedFiles: List<MountedPhoneFile>,
+    isScanningDownloads: Boolean,
+    downloadsLastSyncedMs: Long,
     isSearching: Boolean,
     searchResultText: String?,
     previewFileTitle: String?,
     previewFileContent: String?,
     isLoadingPreview: Boolean,
+    rendererConfig: DownloadsRenderer3DConfig,
+    onRefreshDownloads: () -> Unit,
     onPickPhoneFiles: () -> Unit,
-    onPreviewPhoneFile: (MountedPhoneFile) -> Unit,
+    onPreviewDownload: (DeviceDownloadEntry) -> Unit,
     onCloseFilePreview: () -> Unit,
-    onRemovePhoneFile: (String) -> Unit,
+    onRemoveDownload: (DeviceDownloadEntry) -> Unit,
     onMountPhoneFolder: () -> Unit,
     onRemovePhoneFolder: (String) -> Unit,
     onOpenSafGuide: () -> Unit,
     onRunPhoneSearch: (query: String, searchInsideApks: Boolean) -> Unit,
     onClearSearchResult: () -> Unit,
+    onCommitRendererConfig: (DownloadsRenderer3DConfig) -> Unit,
+    onResetRendererConfig: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
     var deepApkScan by rememberSaveable { mutableStateOf(false) }
+    var showAllDownloads by rememberSaveable { mutableStateOf(false) }
+    var selectedRendererIndex by rememberSaveable { mutableIntStateOf(0) }
+    var liveOrbitSens by remember { mutableFloatStateOf(rendererConfig.orbitSensitivity) }
 
-    val hasMounts = mountedFolders.isNotEmpty() || mountedFiles.isNotEmpty()
-    val accentColor = if (hasMounts) {
+    LaunchedEffect(rendererConfig.orbitSensitivity) {
+        liveOrbitSens = rendererConfig.orbitSensitivity
+    }
+    LaunchedEffect(deviceDownloads.size) {
+        if (deviceDownloads.isNotEmpty() && selectedRendererIndex >= deviceDownloads.size) {
+            selectedRendererIndex = 0
+        }
+    }
+    LaunchedEffect(previewFileTitle, deviceDownloads) {
+        if (!previewFileTitle.isNullOrBlank() && deviceDownloads.isNotEmpty()) {
+            val matched = deviceDownloads.indexOfFirst { it.displayName == previewFileTitle }
+            if (matched >= 0) selectedRendererIndex = matched
+        }
+    }
+
+    val safeRendererIndex = if (deviceDownloads.isEmpty()) 0 else selectedRendererIndex.coerceIn(0, deviceDownloads.lastIndex)
+    val selectedRendererEntry = deviceDownloads.getOrNull(safeRendererIndex)
+
+    val hasContent = deviceDownloads.isNotEmpty() || mountedFolders.isNotEmpty()
+    val accentColor = if (hasContent) {
         MaterialTheme.colorScheme.secondary
     } else {
         MaterialTheme.colorScheme.primary
@@ -116,8 +164,8 @@ fun PhoneSearchAccessCard(
         accentColor = accentColor,
         borderColor = accentColor.copy(alpha = 0.45f),
         borderWidth = 1.15.dp,
-        tiltMultiplier = 0.55f,
-        maxTiltDeg = 4.5f
+        tiltMultiplier = 0.45f,
+        maxTiltDeg = 3.8f
     ) {
         Column(
             modifier = Modifier
@@ -129,9 +177,9 @@ fun PhoneSearchAccessCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .depthLayer3D(1.2f),
+                    .depthLayer3D(1.1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SignalBeacon3D(
                     color = accentColor,
@@ -154,6 +202,27 @@ fun PhoneSearchAccessCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                IconButton(
+                    onClick = onRefreshDownloads,
+                    enabled = !isScanningDownloads,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("refresh_downloads_button")
+                ) {
+                    if (isScanningDownloads) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = accentColor
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = stringResource(R.string.downloads_refresh_desc),
+                            tint = accentColor
+                        )
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = accentColor.copy(alpha = 0.16f),
@@ -170,7 +239,7 @@ fun PhoneSearchAccessCard(
                 }
             }
 
-            // Downloads Vault & Mounted Folders section (crisp, non-distorted inner container)
+            // Downloads Directory & Vault section
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
@@ -188,18 +257,30 @@ fun PhoneSearchAccessCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = stringResource(
-                                R.string.downloads_vault_counts,
-                                mountedFiles.size,
-                                mountedFolders.size
-                            ),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(
+                                    R.string.downloads_vault_counts,
+                                    deviceDownloads.size,
+                                    mountedFolders.size
+                                ),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (downloadsLastSyncedMs > 0L) {
+                                Text(
+                                    text = "Synced ${formatTimestampCompact(downloadsLastSyncedMs)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f),
@@ -357,24 +438,78 @@ fun PhoneSearchAccessCard(
                         }
                     }
 
-                    // Held Downloads Files (full-width readable rows, tap to preview, explicit delete)
-                    if (mountedFiles.isNotEmpty()) {
+                    // Interactive 3D Download File Renderer + Custom Lighting & Orbit Sensitivity Controls
+                    DownloadsFile3DRendererView(
+                        selectedEntry = selectedRendererEntry,
+                        selectedIndex = safeRendererIndex,
+                        totalCount = deviceDownloads.size,
+                        rendererConfig = rendererConfig,
+                        onSelectPrevious = {
+                            if (deviceDownloads.isNotEmpty()) {
+                                selectedRendererIndex =
+                                    if (safeRendererIndex <= 0) deviceDownloads.lastIndex else safeRendererIndex - 1
+                            }
+                        },
+                        onSelectNext = {
+                            if (deviceDownloads.isNotEmpty()) {
+                                selectedRendererIndex = (safeRendererIndex + 1) % deviceDownloads.size
+                            }
+                        },
+                        onCommitConfig = onCommitRendererConfig,
+                        onResetConfig = onResetRendererConfig,
+                        onLiveOrbitSensChanged = { liveOrbitSens = it }
+                    )
+
+                    // Real Device Downloads & Vault File List (3D floating badges, crisp filenames & full metadata)
+                    if (deviceDownloads.isNotEmpty()) {
+                        val visibleEntries = if (showAllDownloads) {
+                            deviceDownloads
+                        } else {
+                            deviceDownloads.take(DEFAULT_VISIBLE_DOWNLOADS)
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = stringResource(R.string.downloads_held_files_header),
+                                text = stringResource(R.string.downloads_device_files_header),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = MonoFontFamily,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            mountedFiles.forEach { file ->
-                                MountedFileRow(
-                                    file = file,
-                                    isSelectedForPreview = previewFileTitle == file.displayName,
-                                    onPreview = { onPreviewPhoneFile(file) },
-                                    onRemove = { onRemovePhoneFile(file.uri) }
+                            visibleEntries.forEachIndexed { idx, entry ->
+                                DeviceDownloadFileRow(
+                                    entry = entry,
+                                    index = idx,
+                                    orbitSensitivity = liveOrbitSens,
+                                    isSelectedForPreview = previewFileTitle == entry.displayName ||
+                                        selectedRendererEntry?.id == entry.id,
+                                    onPreview = {
+                                        selectedRendererIndex = idx
+                                        onPreviewDownload(entry)
+                                    },
+                                    onRemove = { onRemoveDownload(entry) }
                                 )
                             }
+                            if (deviceDownloads.size > DEFAULT_VISIBLE_DOWNLOADS) {
+                                OutlinedButton(
+                                    onClick = { showAllDownloads = !showAllDownloads },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .press3D()
+                                        .testTag("toggle_all_downloads_btn")
+                                ) {
+                                    Text(
+                                        text = if (showAllDownloads) {
+                                            stringResource(R.string.downloads_show_fewer_btn)
+                                        } else {
+                                            stringResource(R.string.downloads_show_all_btn, deviceDownloads.size)
+                                        },
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
                         }
+                    } else {
+                        DownloadsEmptyOrScanningState(isScanning = isScanningDownloads)
                     }
 
                     // Inline file data preview drawer
@@ -423,8 +558,8 @@ fun PhoneSearchAccessCard(
                                         if (!previewFileContent.isNullOrBlank()) {
                                             IconButton(
                                                 onClick = {
-                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                    cm.setPrimaryClip(ClipData.newPlainText("File Preview", previewFileContent))
+                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                    cm?.setPrimaryClip(ClipData.newPlainText("File Preview", previewFileContent))
                                                     Toast.makeText(context, context.getString(R.string.copied), Toast.LENGTH_SHORT).show()
                                                 },
                                                 modifier = Modifier
@@ -468,17 +603,21 @@ fun PhoneSearchAccessCard(
                                         )
                                     }
                                 } else if (!previewFileContent.isNullOrBlank()) {
-                                    Text(
-                                        text = previewFileContent.take(4000),
-                                        fontFamily = MonoFontFamily,
-                                        fontSize = 11.5.sp,
-                                        lineHeight = 16.sp,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(max = 220.dp)
                                             .verticalScroll(rememberScrollState())
-                                    )
+                                    ) {
+                                        Text(
+                                            text = previewFileContent.take(4000),
+                                            fontFamily = MonoFontFamily,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 16.sp,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -587,18 +726,78 @@ fun PhoneSearchAccessCard(
                                 )
                             }
                         }
-                        Text(
-                            text = searchResultText.take(2800),
-                            fontFamily = MonoFontFamily,
-                            fontSize = 11.sp,
-                            lineHeight = 15.5.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 200.dp)
                                 .verticalScroll(rememberScrollState())
-                        )
+                        ) {
+                            Text(
+                                text = searchResultText.take(2800),
+                                fontFamily = MonoFontFamily,
+                                fontSize = 11.sp,
+                                lineHeight = 15.5.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadsEmptyOrScanningState(isScanning: Boolean) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("downloads_empty_state")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (isScanning) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp),
+                    strokeWidth = 2.4.dp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = stringResource(R.string.downloads_scanning_status),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.FolderOpen,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .floating3D(amplitudeDp = 2.dp, maxRotationDeg = 6f)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.downloads_empty_title),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.downloads_empty_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 16.sp
+                    )
                 }
             }
         }
@@ -663,27 +862,54 @@ private fun MountedFolderRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MountedFileRow(
-    file: MountedPhoneFile,
+private fun DeviceDownloadFileRow(
+    entry: DeviceDownloadEntry,
+    index: Int,
+    orbitSensitivity: Float,
     isSelectedForPreview: Boolean,
     onPreview: () -> Unit,
     onRemove: () -> Unit
 ) {
-    val isCached = file.cachedBridgeFileName.isNotBlank() || file.uri.startsWith("bridge:")
-    val isApk = file.displayName.lowercase().endsWith(".apk") ||
-        file.mimeType == "application/vnd.android.package-archive"
+    val ext = remember(entry.displayName) {
+        entry.displayName.substringAfterLast('.', "").uppercase().take(4).ifBlank { "FILE" }
+    }
+    val lowerName = entry.displayName.lowercase()
+    val isApk = lowerName.endsWith(".apk") || entry.mimeType == "application/vnd.android.package-archive"
+    val isArchive = lowerName.endsWith(".zip") || lowerName.endsWith(".tar") || lowerName.endsWith(".gz") ||
+        entry.mimeType == "application/zip"
+    val isPdf = lowerName.endsWith(".pdf") || entry.mimeType == "application/pdf"
+    val isCode = lowerName.endsWith(".json") || lowerName.endsWith(".xml") || lowerName.endsWith(".kt") ||
+        lowerName.endsWith(".sh") || lowerName.endsWith(".py") || entry.mimeType == "application/json"
+
     val fileIcon = when {
         isApk -> Icons.Rounded.Android
-        file.mimeType.startsWith("text/") || file.displayName.contains('.') -> Icons.Rounded.Description
+        isArchive -> Icons.Rounded.FolderZip
+        isPdf -> Icons.Rounded.PictureAsPdf
+        isCode -> Icons.Rounded.Code
+        entry.mimeType.startsWith("text/") || lowerName.endsWith(".txt") || lowerName.endsWith(".md") ->
+            Icons.Rounded.Description
         else -> Icons.Rounded.InsertDriveFile
     }
+
+    val badgeColor = when (entry.source) {
+        DeviceDownloadSource.VAULT_CACHED -> MaterialTheme.colorScheme.secondary
+        DeviceDownloadSource.SAF_FOLDER -> MaterialTheme.colorScheme.tertiary
+        DeviceDownloadSource.SAF_PICKED -> MaterialTheme.colorScheme.primary
+        DeviceDownloadSource.DOWNLOADS_DIR -> MaterialTheme.colorScheme.primary
+    }
+
     val borderColor = if (isSelectedForPreview) {
         MaterialTheme.colorScheme.secondary
-    } else if (isCached) {
-        MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
     } else {
-        MaterialTheme.colorScheme.outlineVariant
+        badgeColor.copy(alpha = 0.34f)
+    }
+
+    val formattedSize = remember(entry.sizeBytes) { formatFileSizeExact(entry.sizeBytes) }
+    val formattedDate = remember(entry.lastModifiedMs) { formatTimestampCompact(entry.lastModifiedMs) }
+    val mimeLabel = remember(entry.mimeType, entry.displayName) {
+        formatMimeLabel(entry.mimeType, entry.displayName)
     }
 
     Surface(
@@ -698,107 +924,187 @@ private fun MountedFileRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onPreview)
-            .testTag("mounted_file_row_${file.displayName}")
+            .testTag("download_file_row_${entry.displayName}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                imageVector = fileIcon,
-                contentDescription = null,
-                tint = if (isCached) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
+            // Subtle 3D floating animated file type cube badge (pure draw-phase transform)
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = badgeColor.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.42f)),
+                modifier = Modifier
+                    .size(width = 42.dp, height = 44.dp)
+                    .floating3D(
+                        phaseOffset = (index % 8) * 0.48f,
+                        amplitudeDp = (1.5f * orbitSensitivity.coerceIn(0.4f, 2.0f)).dp,
+                        maxRotationDeg = (5.5f * orbitSensitivity.coerceIn(0.35f, 2.2f)),
+                        durationMillis = 3400
+                    )
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(2.dp)
+                ) {
+                    Icon(
+                        imageVector = fileIcon,
+                        contentDescription = null,
+                        tint = badgeColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = ext,
+                        fontFamily = MonoFontFamily,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeColor,
+                        maxLines = 1
+                    )
+                }
+            }
+
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
+                // Crisp, full-width non-zoomed real filename
                 Text(
-                    text = file.displayName,
+                    text = entry.displayName,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontSize = 13.sp,
+                    fontSize = 13.5.sp,
                     lineHeight = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                // Real metadata strip: exact byte size • MIME type • modified timestamp
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = formattedSize,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = MonoFontFamily,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "• $mimeLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (formattedDate.isNotEmpty()) {
+                        Text(
+                            text = "• $formattedDate",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = MonoFontFamily,
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                // Folder/relative path + source pill
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = formatFileSizeCompact(file.sizeBytes),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = MonoFontFamily,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = if (isCached) {
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f)
-                        } else {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                        }
+                        color = badgeColor.copy(alpha = 0.14f)
                     ) {
                         Text(
-                            text = if (isCached) {
-                                stringResource(R.string.downloads_status_cached)
-                            } else {
-                                stringResource(R.string.downloads_status_linked)
-                            },
+                            text = entry.source.label,
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isCached) {
-                                MaterialTheme.colorScheme.secondary
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
+                            color = badgeColor,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
+                    Text(
+                        text = entry.relativePath,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = MonoFontFamily,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
+
             IconButton(
                 onClick = onPreview,
                 modifier = Modifier
                     .size(48.dp)
-                    .testTag("preview_file_btn_${file.displayName}")
+                    .testTag("preview_file_btn_${entry.displayName}")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Visibility,
-                    contentDescription = stringResource(R.string.downloads_preview_file_desc, file.displayName),
+                    contentDescription = stringResource(R.string.downloads_preview_file_desc, entry.displayName),
                     tint = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.size(18.dp)
                 )
             }
-            IconButton(
-                onClick = onRemove,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("remove_file_btn_${file.displayName}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = stringResource(R.string.downloads_remove_file_desc, file.displayName),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
+            if (entry.canRemove) {
+                IconButton(
+                    onClick = onRemove,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("remove_file_btn_${entry.displayName}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = stringResource(R.string.downloads_remove_file_desc, entry.displayName),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }
 }
 
-private fun formatFileSizeCompact(bytes: Long): String {
-    if (bytes <= 0L) return "Ready"
+private fun formatFileSizeExact(bytes: Long): String {
+    val safe = bytes.coerceAtLeast(0L)
     return when {
-        bytes < 1024L -> "$bytes B"
-        bytes < 1024L * 1024L -> "${"%.1f".format(bytes / 1024.0)} KB"
-        else -> "${"%.2f".format(bytes / (1024.0 * 1024.0))} MB"
+        safe < 1024L -> "$safe B"
+        safe < 1024L * 1024L -> "${"%.1f".format(Locale.US, safe / 1024.0)} KB"
+        safe < 1024L * 1024L * 1024L -> "${"%.2f".format(Locale.US, safe / (1024.0 * 1024.0))} MB"
+        else -> "${"%.2f".format(Locale.US, safe / (1024.0 * 1024.0 * 1024.0))} GB"
+    }
+}
+
+private fun formatTimestampCompact(timeMs: Long): String {
+    if (timeMs <= 0L) return ""
+    return runCatching {
+        SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(timeMs))
+    }.getOrDefault("")
+}
+
+private fun formatMimeLabel(mimeType: String, fileName: String): String {
+    val ext = fileName.substringAfterLast('.', "").lowercase()
+    return when {
+        mimeType == "application/vnd.android.package-archive" || ext == "apk" -> "APK Package"
+        mimeType == "application/json" || ext == "json" -> "JSON"
+        mimeType == "application/zip" || ext == "zip" -> "ZIP Archive"
+        mimeType == "application/pdf" || ext == "pdf" -> "PDF"
+        mimeType == "text/markdown" || ext == "md" -> "Markdown"
+        mimeType == "text/csv" || ext == "csv" -> "CSV"
+        mimeType.startsWith("text/") || ext in setOf("txt", "log", "kt", "java", "py", "sh") -> "Text"
+        mimeType.startsWith("image/") -> mimeType.substringAfter('/').uppercase() + " Image"
+        mimeType.startsWith("video/") -> mimeType.substringAfter('/').uppercase() + " Video"
+        mimeType.startsWith("audio/") -> mimeType.substringAfter('/').uppercase() + " Audio"
+        ext.isNotEmpty() -> ext.uppercase()
+        else -> "File"
     }
 }

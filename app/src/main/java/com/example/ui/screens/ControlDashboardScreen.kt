@@ -82,12 +82,15 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.AuthMode
 import com.example.data.AutonomousWorkflowRun
+import com.example.data.DeviceDownloadEntry
 import com.example.data.DeviceReadiness
-import com.example.data.MountedPhoneFile
+import com.example.data.DownloadsRenderer3DConfig
 import com.example.data.OAuthPendingApproval
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
 import com.example.data.TermuxBridgeStatus
+import com.example.data.TermuxCommandHistoryItem
+import com.example.data.TermuxPacketLog
 import com.example.data.TokenOptimizationLevel
 import com.example.data.TunnelMode
 import com.example.data.TunnelStatus
@@ -176,27 +179,39 @@ fun ControlDashboardScreen(
     onExportVfsZip: (String) -> Unit,
     onClearVfsScratch: () -> Unit,
     onDismissVfsFeedback: () -> Unit,
+    deviceDownloads: List<DeviceDownloadEntry>,
+    isScanningDownloads: Boolean,
+    downloadsLastSyncedMs: Long,
     isPhoneSearching: Boolean,
     phoneSearchResult: String?,
     phoneFilePreviewTitle: String?,
     phoneFilePreviewContent: String?,
     isLoadingPhoneFilePreview: Boolean,
+    onRefreshDeviceDownloads: () -> Unit,
     onPickPhoneFiles: () -> Unit,
-    onPreviewPhoneFile: (MountedPhoneFile) -> Unit,
+    onPreviewDeviceDownload: (DeviceDownloadEntry) -> Unit,
     onClosePhoneFilePreview: () -> Unit,
-    onRemovePhoneFile: (String) -> Unit,
+    onRemoveDeviceDownload: (DeviceDownloadEntry) -> Unit,
     onMountPhoneFolder: () -> Unit,
     onRemovePhoneFolder: (String) -> Unit,
     onOpenSafGuide: () -> Unit,
     onRunPhoneSearch: (String, Boolean) -> Unit,
     onClearPhoneSearchResult: () -> Unit,
+    onCommitDownloadsRenderer3D: (DownloadsRenderer3DConfig) -> Unit,
+    onResetDownloadsRenderer3D: () -> Unit,
     termuxBridgeStatus: TermuxBridgeStatus,
+    termuxPacketLogs: List<TermuxPacketLog>,
+    termuxCommandHistory: List<TermuxCommandHistoryItem>,
     onToggleTermuxBridgeEnabled: (Boolean) -> Unit,
+    onToggleTermuxAutoMonitor: (Boolean) -> Unit,
     onTestTermuxBridge: () -> Unit,
     onOpenTermuxApp: () -> Unit,
     onRegenerateTermuxToken: () -> Unit,
     onRunTermuxOrPhoneShell: (String) -> Unit,
     onClearTermuxOutput: () -> Unit,
+    onClearTermuxPackets: () -> Unit,
+    onRemoveTermuxHistoryItem: (String) -> Unit,
+    onClearTermuxHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -206,11 +221,12 @@ fun ControlDashboardScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 680.dp),
+                .widthIn(max = 680.dp)
+                .testTag("dashboard_lazy_column"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            item {
+            item(key = "account_status_bar") {
                 AccountStatusBar(
                     isSignedIn = isSignedIn,
                     isSigningIn = isSigningIn,
@@ -225,7 +241,7 @@ fun ControlDashboardScreen(
                 )
             }
 
-            item {
+            item(key = "server_power_hero") {
                 ServerPowerHeroCard(
                     config = config,
                     stats = stats,
@@ -242,7 +258,7 @@ fun ControlDashboardScreen(
                 )
             }
 
-            item {
+            item(key = "oauth_pending_approvals") {
                 AnimatedVisibility(
                     visible = pendingApprovals.isNotEmpty(),
                     enter = fadeIn() + expandVertically(),
@@ -260,11 +276,11 @@ fun ControlDashboardScreen(
                 }
             }
 
-            item {
+            item(key = "metrics_strip") {
                 MetricsStrip(stats = stats, config = config)
             }
 
-            item {
+            item(key = "device_screen_preview") {
                 DeviceScreenPreviewCard(
                     telemetry = accessibilityTelemetry,
                     snapshot = latestScreenSnapshot,
@@ -282,7 +298,7 @@ fun ControlDashboardScreen(
                 )
             }
 
-            item {
+            item(key = "autonomous_workflows") {
                 AutonomousWorkflowCard(
                     workflowRuns = workflowRuns,
                     readOnlyMode = config.readOnlyMode,
@@ -297,7 +313,7 @@ fun ControlDashboardScreen(
                 )
             }
 
-            item {
+            item(key = "vfs_explorer") {
                 VfsExplorerCard(
                     vfsState = vfsState,
                     currentPath = vfsCurrentPath,
@@ -318,42 +334,54 @@ fun ControlDashboardScreen(
                 )
             }
 
-            item {
+            item(key = "phone_search_access") {
                 PhoneSearchAccessCard(
+                    deviceDownloads = deviceDownloads,
                     mountedFolders = config.mountedPhoneFolders,
-                    mountedFiles = config.mountedPhoneFiles,
+                    isScanningDownloads = isScanningDownloads,
+                    downloadsLastSyncedMs = downloadsLastSyncedMs,
                     isSearching = isPhoneSearching,
                     searchResultText = phoneSearchResult,
                     previewFileTitle = phoneFilePreviewTitle,
                     previewFileContent = phoneFilePreviewContent,
                     isLoadingPreview = isLoadingPhoneFilePreview,
+                    rendererConfig = config.downloadsRenderer3D,
+                    onRefreshDownloads = onRefreshDeviceDownloads,
                     onPickPhoneFiles = onPickPhoneFiles,
-                    onPreviewPhoneFile = onPreviewPhoneFile,
+                    onPreviewDownload = onPreviewDeviceDownload,
                     onCloseFilePreview = onClosePhoneFilePreview,
-                    onRemovePhoneFile = onRemovePhoneFile,
+                    onRemoveDownload = onRemoveDeviceDownload,
                     onMountPhoneFolder = onMountPhoneFolder,
                     onRemovePhoneFolder = onRemovePhoneFolder,
                     onOpenSafGuide = onOpenSafGuide,
                     onRunPhoneSearch = onRunPhoneSearch,
-                    onClearSearchResult = onClearPhoneSearchResult
+                    onClearSearchResult = onClearPhoneSearchResult,
+                    onCommitRendererConfig = onCommitDownloadsRenderer3D,
+                    onResetRendererConfig = onResetDownloadsRenderer3D
                 )
             }
 
-            item {
+            item(key = "termux_shell_bridge") {
                 TermuxShellBridgeCard(
                     bridgeConfig = config.termuxBridge,
                     bridgeStatus = termuxBridgeStatus,
+                    packetLogs = termuxPacketLogs,
+                    commandHistory = termuxCommandHistory,
                     readOnlyMode = config.readOnlyMode,
                     onToggleEnabled = onToggleTermuxBridgeEnabled,
+                    onToggleAutoMonitor = onToggleTermuxAutoMonitor,
                     onTestConnection = onTestTermuxBridge,
                     onOpenTermux = onOpenTermuxApp,
                     onRegenerateToken = onRegenerateTermuxToken,
                     onRunShellCommand = onRunTermuxOrPhoneShell,
-                    onClearOutput = onClearTermuxOutput
+                    onClearOutput = onClearTermuxOutput,
+                    onClearPackets = onClearTermuxPackets,
+                    onRemoveHistoryItem = onRemoveTermuxHistoryItem,
+                    onClearHistory = onClearTermuxHistory
                 )
             }
 
-            item {
+            item(key = "readiness_checklist") {
                 ReadinessChecklistCard(
                     readiness = readiness,
                     accessibilityTelemetry = accessibilityTelemetry,
@@ -365,7 +393,7 @@ fun ControlDashboardScreen(
                 )
             }
 
-            item {
+            item(key = "quick_guardrails") {
                 QuickGuardrailsCard(
                     config = config,
                     onToggleReadOnly = onToggleReadOnly,
@@ -374,7 +402,7 @@ fun ControlDashboardScreen(
                 )
             }
 
-            item {
+            item(key = "dashboard_app_update") {
                 DashboardAppUpdateCard(
                     config = config,
                     updateState = updateState,
@@ -384,7 +412,7 @@ fun ControlDashboardScreen(
                 )
             }
 
-            item { Spacer(Modifier.height(12.dp)) }
+            item(key = "bottom_spacer") { Spacer(Modifier.height(12.dp)) }
         }
     }
 }
@@ -438,6 +466,8 @@ private fun ServerPowerHeroCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .drawBehind {
+                    if (size.width <= 1f || size.height <= 1f) return@drawBehind
+                    val glowRadius = (size.width * 0.65f).coerceAtLeast(1f)
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
@@ -445,10 +475,10 @@ private fun ServerPowerHeroCard(
                                 glowColor.copy(alpha = 0f)
                             ),
                             center = Offset(size.width * 0.88f, size.height * 0.18f),
-                            radius = size.width * 0.65f
+                            radius = glowRadius
                         ),
                         center = Offset(size.width * 0.88f, size.height * 0.18f),
-                        radius = size.width * 0.65f
+                        radius = glowRadius
                     )
                 }
                 .padding(20.dp),

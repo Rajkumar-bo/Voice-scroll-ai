@@ -151,6 +151,7 @@ fun CyberGrid3DBackground(
     ) {
         val w = size.width
         val h = size.height
+        if (w <= 1f || h <= 1f) return@Canvas
         val rollShift = tilt.roll * w * 0.06f
         val pitchShift = tilt.pitch * h * 0.04f
 
@@ -169,7 +170,7 @@ fun CyberGrid3DBackground(
                     Color.Transparent
                 ),
                 center = Offset(vanishX, horizonY * 0.78f),
-                radius = w.coerceAtLeast(h) * 0.72f
+                radius = (w.coerceAtLeast(h) * 0.72f).coerceAtLeast(1f)
             )
         )
 
@@ -181,7 +182,7 @@ fun CyberGrid3DBackground(
                     Color.Transparent
                 ),
                 center = Offset(w * 0.85f - rollShift, h * 0.16f + pitchShift),
-                radius = w * 0.65f
+                radius = (w * 0.65f).coerceAtLeast(1f)
             )
         )
 
@@ -336,14 +337,17 @@ fun McpCore3DOrb(
             contentDescription = if (isLive) "3D active MCP server holographic core" else "3D standby MCP server core"
         }
     ) {
+        if (size.width <= 1f || size.height <= 1f) return@Canvas
         val cx = size.width / 2f
         val cy = size.height / 2f
         val radius = size.minDimension * 0.34f
+        if (radius <= 1f) return@Canvas
         val rx = spin * 0.65f + tilt.pitch * 0.55f
         val ry = spin + tilt.roll * 0.75f
         val rz = spin * 0.35f
 
         // Holographic energy aura
+        val auraRadius = (radius * 1.48f * pulse).coerceAtLeast(1f)
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
@@ -352,9 +356,9 @@ fun McpCore3DOrb(
                     Color.Transparent
                 ),
                 center = Offset(cx, cy),
-                radius = radius * 1.48f * pulse
+                radius = auraRadius
             ),
-            radius = radius * 1.48f * pulse,
+            radius = auraRadius,
             center = Offset(cx, cy)
         )
 
@@ -495,13 +499,16 @@ fun AiNeural3DSphere(
             contentDescription = if (isActive) "3D active AI neural sphere" else "3D AI neural sphere"
         }
     ) {
+        if (size.width <= 1f || size.height <= 1f) return@Canvas
         val cx = size.width / 2f
         val cy = size.height / 2f
         val radius = size.minDimension * 0.40f
+        if (radius <= 1f) return@Canvas
         val rx = spin * 0.45f + tilt.pitch * 0.6f
         val ry = spin + tilt.roll * 0.7f
 
         // Glowing neural core halo
+        val haloRadius = (radius * 1.32f).coerceAtLeast(1f)
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
@@ -509,9 +516,9 @@ fun AiNeural3DSphere(
                     Color.Transparent
                 ),
                 center = Offset(cx, cy),
-                radius = radius * 1.32f
+                radius = haloRadius
             ),
-            radius = radius * 1.32f,
+            radius = haloRadius,
             center = Offset(cx, cy)
         )
 
@@ -602,9 +609,11 @@ fun VfsCube3DMatrix(
             contentDescription = "3D sandboxed virtual file system storage cube"
         }
     ) {
+        if (size.width <= 1f || size.height <= 1f) return@Canvas
         val cx = size.width / 2f
         val cy = size.height / 2f
         val radius = size.minDimension * 0.28f
+        if (radius <= 1f) return@Canvas
         val rx = 0.52f + sin(spin * 0.5f) * 0.24f + tilt.pitch * 0.45f
         val ry = spin + tilt.roll * 0.65f
         val rz = 0.14f
@@ -614,13 +623,14 @@ fun VfsCube3DMatrix(
         val projInner = inner.map { project3D(rotateVec3(it, -rx * 0.8f, -ry * 1.2f, rz), cx, cy, radius) }
 
         // Soft core glow
+        val glowRadius = (radius * 1.8f).coerceAtLeast(1f)
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(primaryColor.copy(alpha = 0.24f), Color.Transparent),
                 center = Offset(cx, cy),
-                radius = radius * 1.8f
+                radius = glowRadius
             ),
-            radius = radius * 1.8f,
+            radius = glowRadius,
             center = Offset(cx, cy)
         )
 
@@ -743,19 +753,22 @@ fun SecurityShield3DPrism(
             contentDescription = if (isProtected) "3D active security shield crystal" else "3D security shield standby"
         }
     ) {
+        if (size.width <= 1f || size.height <= 1f) return@Canvas
         val cx = size.width / 2f
         val cy = size.height / 2f
         val radius = size.minDimension * 0.34f
+        if (radius <= 1f) return@Canvas
         val rx = 0.25f + tilt.pitch * 0.45f
         val ry = spin + tilt.roll * 0.7f
 
+        val prismGlow = (radius * 1.45f).coerceAtLeast(1f)
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(mainColor.copy(alpha = 0.30f), Color.Transparent),
                 center = Offset(cx, cy),
-                radius = radius * 1.45f
+                radius = prismGlow
             ),
-            radius = radius * 1.45f,
+            radius = prismGlow,
             center = Offset(cx, cy)
         )
 
@@ -826,6 +839,7 @@ fun Terminal3DWaveGrid(
             contentDescription = "3D undulating holographic waveform mesh"
         }
     ) {
+        if (size.width <= 1f || size.height <= 1f) return@Canvas
         val cx = size.width / 2f
         val cy = size.height * 0.56f
         val scaleX = size.width * 0.34f
@@ -903,9 +917,11 @@ fun SignalBeacon3D(
             contentDescription = if (active) "3D active signal beacon" else "3D standby signal beacon"
         }
     ) {
+        if (size.width <= 1f || size.height <= 1f) return@Canvas
         val cx = size.width / 2f
         val cy = size.height / 2f
         val radius = size.minDimension * 0.40f
+        if (radius <= 0.5f) return@Canvas
 
         // Dual spinning 3D gimbal rings
         for (ring in 0..1) {
