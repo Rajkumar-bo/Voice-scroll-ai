@@ -458,23 +458,25 @@ class DeviceSearchManager(
             )
         }
         val fileArr = JSONArray()
+        val cachedBridgeNames = hashSetOf<String>()
         files.forEach { file ->
+            val cachedFile = file.cachedBridgeFileName.takeIf { it.isNotBlank() }
+                ?.let { DownloadsBridgeHelper.resolveBridgeFileSafe(context, it) }
+            if (cachedFile != null) cachedBridgeNames.add(cachedFile.name)
             fileArr.put(
                 JSONObject().apply {
-                    put("id", "saf:${file.uri}")
+                    put("id", if (file.uri.startsWith("bridge:")) file.uri else "saf:${file.uri}")
                     put("display_name", file.displayName)
                     put("content_uri", file.uri)
                     put("mime_type", file.mimeType)
-                    put("size_bytes", file.sizeBytes)
-                    put("has_read_permission", file.uri in persistedUris)
+                    put("size_bytes", cachedFile?.length() ?: file.sizeBytes)
+                    put("cached_in_vault", cachedFile != null)
+                    put("has_read_permission", (file.uri in persistedUris) || (cachedFile != null))
                 }
             )
         }
-        val bridgeFiles = DownloadsBridgeHelper.getSharedBridgeDir(context)
-            .listFiles()
-            .orEmpty()
-            .filter { it.isFile }
-            .sortedByDescending { it.lastModified() }
+        val bridgeFiles = DownloadsBridgeHelper.listBridgeFiles(context)
+            .filterNot { it.name in cachedBridgeNames }
         val bridgeArr = JSONArray()
         bridgeFiles.forEach { file ->
             bridgeArr.put(
@@ -594,14 +596,21 @@ class DeviceSearchManager(
         val uri = runCatching { Uri.parse(uriStr) }.getOrNull()
             ?: return ToolExecutionResult(false, "Invalid content_uri: $uriStr")
 
+        val matchedMounted = AppStateRegistry.config.value.mountedPhoneFiles.firstOrNull {
+            it.uri == uriStr || it.displayName == uriStr
+        }
+        val cachedFallbackFile = matchedMounted?.cachedBridgeFileName
+            ?.takeIf { it.isNotBlank() }
+            ?.let { DownloadsBridgeHelper.resolveBridgeFileSafe(context, it) }
+
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
             DocumentsContract.Document.COLUMN_SIZE
         )
-        var displayName = uri.lastPathSegment.orEmpty()
-        var mimeType = context.contentResolver.getType(uri).orEmpty()
-        var sizeBytes = -1L
+        var displayName = matchedMounted?.displayName?.ifBlank { null } ?: uri.lastPathSegment.orEmpty()
+        var mimeType = matchedMounted?.mimeType?.ifBlank { null } ?: context.contentResolver.getType(uri).orEmpty()
+        var sizeBytes = cachedFallbackFile?.length() ?: matchedMounted?.sizeBytes?.takeIf { it > 0L } ?: -1L
 
         runCatching {
             context.contentResolver.query(uri, projection, null, null, null)?.use { c ->
@@ -613,18 +622,24 @@ class DeviceSearchManager(
             }
         }
 
-        // If it's an APK file, inspect its archive contents directly!
+        // If it's an APK file, inspect its archive contents directly (preferring durable vault copy if present)
         if (displayName.lowercase().endsWith(".apk") || mimeType == "application/vnd.android.package-archive") {
+            val apkTargetUri = if (cachedFallbackFile != null && cachedFallbackFile.isFile) {
+                Uri.fromFile(cachedFallbackFile).toString()
+            } else {
+                uriStr
+            }
             return apkInspector.inspectApk(
                 JSONObject()
-                    .put("content_uri", uriStr)
+                    .put("content_uri", apkTargetUri)
                     .put("entry_query", args.optString("entry_query", ""))
                     .put("max_entries", args.optInt("max_entries", 80))
             )
         }
 
         val maxBytes = args.optInt("max_bytes", MAX_TEXT_READ_BYTES).coerceIn(1024, MAX_TEXT_READ_BYTES)
-        val rawBytes = runCatching {
+        var readSource = "saf_live"
+        val liveBytes = runCatching {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(4096)
@@ -637,22 +652,47 @@ class DeviceSearchManager(
                 }
                 out.toByteArray()
             }
-        }.getOrNull() ?: return ToolExecutionResult(false, "Unable to open '$displayName'. Ensure its folder permission is still active.")
+        }.getOrNull()
+
+        val rawBytes = liveBytes ?: if (cachedFallbackFile != null && cachedFallbackFile.isFile) {
+            readSource = "downloads_vault_cache"
+            runCatching {
+                cachedFallbackFile.inputStream().use { stream ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(4096)
+                    var total = 0
+                    while (total < maxBytes) {
+                        val r = stream.read(buf, 0, minOf(buf.size, maxBytes - total))
+                        if (r <= 0) break
+                        out.write(buf, 0, r)
+                        total += r
+                    }
+                    out.toByteArray()
+                }
+            }.getOrNull()
+        } else {
+            null
+        } ?: return ToolExecutionResult(
+            false,
+            "Unable to open '$displayName'. Re-pick it from Downloads or Share -> Remote MCP to cache its data in the Downloads Vault."
+        )
 
         val isBinary = rawBytes.take(512).any { it == 0.toByte() }
+        val effectiveSize = if (sizeBytes >= 0) sizeBytes else rawBytes.size.toLong()
         val payload = JSONObject().apply {
             put("id", "saf:$uriStr")
             put("content_uri", uriStr)
             put("display_name", displayName)
             put("mime_type", mimeType)
-            put("size_bytes", if (sizeBytes >= 0) sizeBytes else rawBytes.size)
+            put("size_bytes", effectiveSize)
+            put("source", readSource)
             if (isBinary) {
                 put("is_binary", true)
                 put("content", "[Binary file (${rawBytes.size} bytes read). Metadata retrieved cleanly.]")
             } else {
                 put("is_binary", false)
                 put("content", String(rawBytes, Charsets.UTF_8))
-                if (sizeBytes > rawBytes.size) put("truncated", true)
+                if (effectiveSize > rawBytes.size) put("truncated", true)
             }
         }
         return ToolExecutionResult(true, payload.toString(2))
@@ -694,34 +734,48 @@ class DeviceSearchManager(
             Regex(escaped, RegexOption.IGNORE_CASE)
         } else null
 
-        // 1. Search individual user-picked SAF files & APKs (works directly inside Downloads!)
+        // 1. Search individual user-picked & cached Downloads Vault files
+        val coveredBridgeFiles = hashSetOf<String>()
         if (folderFilter.isEmpty() || "picked".contains(folderFilter.lowercase()) || "downloads".contains(folderFilter.lowercase())) {
             for (file in mountedFiles) {
                 if (matches.length() >= maxResults) break
-                val docUri = runCatching { Uri.parse(file.uri) }.getOrNull() ?: continue
+                val cachedLocal = file.cachedBridgeFileName.takeIf { it.isNotBlank() }
+                    ?.let { DownloadsBridgeHelper.resolveBridgeFileSafe(context, it) }
+                if (cachedLocal != null) coveredBridgeFiles.add(cachedLocal.name)
+                val docUri = runCatching { Uri.parse(file.uri) }.getOrNull()
+                if (docUri == null && cachedLocal == null) continue
                 scanned++
                 if (nameRegex != null && !nameRegex.containsMatchIn(file.displayName)) continue
 
+                val effectiveSize = cachedLocal?.length() ?: file.sizeBytes
                 val nameHit = qLower.isEmpty() || file.displayName.lowercase().contains(qLower)
                 var snippet = ""
                 var contentHit = false
                 if (!nameHit && searchContents && qLower.isNotEmpty() &&
-                    isSearchableTextFile(file.displayName, file.mimeType, file.sizeBytes.coerceAtLeast(1L))
+                    isSearchableTextFile(file.displayName, file.mimeType, effectiveSize.coerceAtLeast(1L))
                 ) {
-                    snippet = searchDocumentTextSnippet(docUri, qLower)
+                    snippet = if (cachedLocal != null) {
+                        searchLocalFileTextSnippet(cachedLocal, qLower)
+                    } else if (docUri != null) {
+                        searchDocumentTextSnippet(docUri, qLower)
+                    } else {
+                        ""
+                    }
                     contentHit = snippet.isNotEmpty()
                 }
                 if (nameHit || contentHit) {
                     seenUris.add(file.uri)
+                    val isBridgePrimary = file.uri.startsWith("bridge:")
                     matches.put(
                         JSONObject().apply {
-                            put("id", "saf:${file.uri}")
-                            put("folder", "Picked Files")
+                            put("id", if (isBridgePrimary) file.uri else "saf:${file.uri}")
+                            put("folder", if (cachedLocal != null) "Downloads Vault" else "Picked Files")
                             put("name", file.displayName)
                             put("relative_path", file.displayName)
                             put("mime_type", file.mimeType)
-                            put("size_bytes", file.sizeBytes)
+                            put("size_bytes", effectiveSize)
                             put("content_uri", file.uri)
+                            put("cached_in_vault", cachedLocal != null)
                             if (snippet.isNotEmpty()) put("snippet", snippet)
                         }
                     )
@@ -729,13 +783,10 @@ class DeviceSearchManager(
             }
         }
 
-        // 1b. Search durable Share-to-Claude downloads_bridge files (Share -> Remote MCP)
+        // 1b. Search any remaining Share-to-Claude downloads_bridge files not already listed above
         if (folderFilter.isEmpty() || "downloads".contains(folderFilter.lowercase()) || "shared".contains(folderFilter.lowercase())) {
-            val bridgeFiles = DownloadsBridgeHelper.getSharedBridgeDir(context)
-                .listFiles()
-                .orEmpty()
-                .filter { it.isFile }
-                .sortedByDescending { it.lastModified() }
+            val bridgeFiles = DownloadsBridgeHelper.listBridgeFiles(context)
+                .filterNot { it.name in coveredBridgeFiles }
             for (file in bridgeFiles) {
                 if (matches.length() >= maxResults || scanned >= MAX_SAF_NODES_SCANNED) break
                 val bridgeId = "bridge:${file.name}"
@@ -929,6 +980,19 @@ class DeviceSearchManager(
                 }
                 ""
             } ?: ""
+        }.getOrDefault("")
+    }
+
+    private fun searchLocalFileTextSnippet(file: File, queryLower: String): String {
+        return runCatching {
+            file.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                lines.forEachIndexed { idx, line ->
+                    if (line.lowercase().contains(queryLower)) {
+                        return@useLines "Line ${idx + 1}: ${line.trim().take(200)}"
+                    }
+                }
+                ""
+            }
         }.getOrDefault("")
     }
 }

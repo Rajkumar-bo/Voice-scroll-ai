@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.SecureRandom
 import java.util.UUID
 
 private val Context.remoteMcpDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -64,6 +65,17 @@ class SettingsRepository(private val context: Context) {
         val GESTURE_HAPTICS_ENABLED = booleanPreferencesKey("gesture_haptics_enabled")
         val MOUNTED_PHONE_FOLDERS_JSON = stringPreferencesKey("mounted_phone_folders_json")
         val MOUNTED_PHONE_FILES_JSON = stringPreferencesKey("mounted_phone_files_json")
+
+        val TERMUX_BRIDGE_ENABLED = booleanPreferencesKey("termux_bridge_enabled")
+        val TERMUX_BRIDGE_PORT = intPreferencesKey("termux_bridge_port")
+        val TERMUX_BRIDGE_TOKEN = stringPreferencesKey("termux_bridge_token")
+    }
+
+    private fun generateTermuxToken(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        val hex = bytes.joinToString("") { "%02x".format(it) }
+        return "tmx_$hex"
     }
 
     val configFlow: Flow<ServerConfig> = context.remoteMcpDataStore.data.map { prefs ->
@@ -132,15 +144,26 @@ class SettingsRepository(private val context: Context) {
             gestureAudioEnabled = prefs[Keys.GESTURE_AUDIO_ENABLED] ?: true,
             gestureHapticsEnabled = prefs[Keys.GESTURE_HAPTICS_ENABLED] ?: true,
             mountedPhoneFolders = parseMountedFolders(prefs[Keys.MOUNTED_PHONE_FOLDERS_JSON].orEmpty()),
-            mountedPhoneFiles = parseMountedFiles(prefs[Keys.MOUNTED_PHONE_FILES_JSON].orEmpty())
+            mountedPhoneFiles = parseMountedFiles(prefs[Keys.MOUNTED_PHONE_FILES_JSON].orEmpty()),
+            termuxBridge = TermuxBridgeConfig(
+                enabled = prefs[Keys.TERMUX_BRIDGE_ENABLED] ?: false,
+                port = (prefs[Keys.TERMUX_BRIDGE_PORT] ?: 8765).coerceIn(1024, 65535),
+                authToken = prefs[Keys.TERMUX_BRIDGE_TOKEN]?.takeIf { it.isNotBlank() } ?: generateTermuxToken()
+            )
         )
     }
 
     suspend fun ensureInitialized(): ServerConfig {
         val current = context.remoteMcpDataStore.data.first()
-        if (current[Keys.BEARER_TOKEN] == null) {
-            val generated = "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}"
-            context.remoteMcpDataStore.edit { it[Keys.BEARER_TOKEN] = generated }
+        if (current[Keys.BEARER_TOKEN] == null || current[Keys.TERMUX_BRIDGE_TOKEN].isNullOrBlank()) {
+            val generatedBearer = current[Keys.BEARER_TOKEN]
+                ?: "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}"
+            val generatedTermux = current[Keys.TERMUX_BRIDGE_TOKEN]?.takeIf { it.isNotBlank() }
+                ?: generateTermuxToken()
+            context.remoteMcpDataStore.edit {
+                it[Keys.BEARER_TOKEN] = generatedBearer
+                it[Keys.TERMUX_BRIDGE_TOKEN] = generatedTermux
+            }
         }
         val config = configFlow.first()
         AppStateRegistry.updateConfig(config)
@@ -185,6 +208,9 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.GESTURE_HAPTICS_ENABLED] = updated.gestureHapticsEnabled
             prefs[Keys.MOUNTED_PHONE_FOLDERS_JSON] = encodeMountedFolders(updated.mountedPhoneFolders)
             prefs[Keys.MOUNTED_PHONE_FILES_JSON] = encodeMountedFiles(updated.mountedPhoneFiles)
+            prefs[Keys.TERMUX_BRIDGE_ENABLED] = updated.termuxBridge.enabled
+            prefs[Keys.TERMUX_BRIDGE_PORT] = updated.termuxBridge.port.coerceIn(1024, 65535)
+            prefs[Keys.TERMUX_BRIDGE_TOKEN] = updated.termuxBridge.authToken.ifBlank { generateTermuxToken() }
         }
         AppStateRegistry.updateConfig(updated)
     }
@@ -233,7 +259,17 @@ class SettingsRepository(private val context: Context) {
                     val mime = obj.optString("mimeType", "")
                     val size = obj.optLong("sizeBytes", 0L)
                     val addedAt = obj.optLong("addedAtMs", System.currentTimeMillis())
-                    add(MountedPhoneFile(uri = uri, displayName = name, mimeType = mime, sizeBytes = size, addedAtMs = addedAt))
+                    val cachedName = obj.optString("cachedBridgeFileName", "")
+                    add(
+                        MountedPhoneFile(
+                            uri = uri,
+                            displayName = name,
+                            mimeType = mime,
+                            sizeBytes = size,
+                            addedAtMs = addedAt,
+                            cachedBridgeFileName = cachedName
+                        )
+                    )
                 }
             }
         }.getOrDefault(emptyList())
@@ -249,6 +285,9 @@ class SettingsRepository(private val context: Context) {
                     put("mimeType", f.mimeType)
                     put("sizeBytes", f.sizeBytes)
                     put("addedAtMs", f.addedAtMs)
+                    if (f.cachedBridgeFileName.isNotBlank()) {
+                        put("cachedBridgeFileName", f.cachedBridgeFileName)
+                    }
                 }
             )
         }
@@ -329,6 +368,12 @@ class SettingsRepository(private val context: Context) {
     suspend fun regenerateBearerToken(): String {
         val fresh = "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}"
         saveConfig { it.copy(bearerToken = fresh) }
+        return fresh
+    }
+
+    suspend fun regenerateTermuxBridgeToken(): String {
+        val fresh = generateTermuxToken()
+        saveConfig { it.copy(termuxBridge = it.termuxBridge.copy(authToken = fresh)) }
         return fresh
     }
 }

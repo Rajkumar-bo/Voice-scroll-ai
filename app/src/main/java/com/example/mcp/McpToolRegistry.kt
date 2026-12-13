@@ -592,12 +592,29 @@ object McpToolRegistry {
         ),
         McpToolDescriptor(
             name = "run_shell",
-            title = "Run Sandboxed Workspace Shell",
-            description = "Executes sandboxed POSIX shell commands confined to the on-device project workspace (ls, tree, pwd, cat, head, tail, wc, stat, mkdir, touch, cp, mv, rm, echo, find, grep, zip, unzip, sha256sum, du, df, uname, date, sort, diff, sed, awk, tar, etc.).",
+            title = "Run Workspace, /downloads & Termux Shell",
+            description = "Executes POSIX shell commands across the on-device workspace AND read-only /downloads & /phone virtual mounts (ls, tree, pwd, cat, head, tail, wc, stat, mkdir, touch, cp, mv, rm, echo, find, grep, zip, unzip, sha256sum, du, df, uname, date, sort, diff, sed, awk, tar, etc.). Pass target='termux' or 'auto' to route whole-phone commands through the authenticated Termux loopback bridge.",
             category = ToolCategory.FILES_SHELL,
             isWriteAction = true,
-            inputSchemaJson = """{"type":"object","properties":{"command":{"type":"string","description":"Command line or command name (supports && and ; chains, e.g. 'ls -la' or 'mkdir -p app/src && tree app')"},"args":{"type":"array","items":{"type":"string"},"description":"Optional explicit argument list when 'command' is a single binary/builtin name"},"cwd":{"type":"string","default":"","description":"Optional relative working directory inside workspace"},"timeout_ms":{"type":"integer","minimum":1000,"maximum":60000,"default":15000}},"required":["command"],"additionalProperties":false}""",
-            sampleArgsJson = """{"command":"ls -la && df"}"""
+            inputSchemaJson = """{"type":"object","properties":{"command":{"type":"string","description":"Command line or command name (supports && and ; chains, e.g. 'ls -la /downloads' or 'mkdir -p app/src && tree app')"},"args":{"type":"array","items":{"type":"string"},"description":"Optional explicit argument list when 'command' is a single binary/builtin name"},"cwd":{"type":"string","default":"","description":"Optional working directory (relative workspace path, '/downloads', or Termux path when target=termux)"},"target":{"type":"string","enum":["workspace","termux","auto"],"default":"workspace","description":"Execution target: built-in workspace+/downloads shell, whole-phone Termux bridge, or auto-detect"},"timeout_ms":{"type":"integer","minimum":1000,"maximum":60000,"default":15000}},"required":["command"],"additionalProperties":false}""",
+            sampleArgsJson = """{"command":"ls -la /downloads && df"}"""
+        ),
+        McpToolDescriptor(
+            name = "termux_status",
+            title = "Whole-Phone Termux Bridge Status",
+            description = "Checks whether Termux is installed, whether the authenticated 127.0.0.1 Termux Whole-Phone Shell Bridge is enabled and online, its latency, and whether ~/storage/downloads is ready.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}"""
+        ),
+        McpToolDescriptor(
+            name = "run_termux_shell",
+            title = "Run Whole-Phone Termux Shell Command",
+            description = "Runs a shell command across the whole phone inside the user's linked Termux environment (accessing ~/storage/downloads, /sdcard, python3, node, git, pkg, etc.) via the authenticated 127.0.0.1 loopback bridge. Requires Termux Bridge enabled on the dashboard.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"command":{"type":"string","description":"Shell command to execute in Termux (e.g. 'ls -la ~/storage/downloads')"},"cwd":{"type":"string","default":"","description":"Optional Termux working directory (defaults to ~)"},"timeout_ms":{"type":"integer","minimum":1000,"maximum":60000,"default":20000}},"required":["command"],"additionalProperties":false}""",
+            sampleArgsJson = """{"command":"ls -la ~/storage/downloads"}"""
         ),
         McpToolDescriptor(
             name = "vfs_status",

@@ -330,6 +330,10 @@ private fun RemoteMcpAppShell(
     val vfsFeedback by vm.vfsFeedback.collectAsStateWithLifecycle()
     val isPhoneSearching by vm.isPhoneSearching.collectAsStateWithLifecycle()
     val phoneSearchResult by vm.phoneSearchResult.collectAsStateWithLifecycle()
+    val phoneFilePreviewTitle by vm.phoneFilePreviewTitle.collectAsStateWithLifecycle()
+    val phoneFilePreviewContent by vm.phoneFilePreviewContent.collectAsStateWithLifecycle()
+    val isLoadingPhoneFilePreview by vm.isLoadingPhoneFilePreview.collectAsStateWithLifecycle()
+    val termuxBridgeStatus by vm.termuxBridgeStatus.collectAsStateWithLifecycle()
 
     val mergedAuditLogs = remember(localAuditLogs, cloudAuditLogsState) {
         val cloudEntries = (cloudAuditLogsState as? CloudUiState.Success)?.data.orEmpty().map { doc ->
@@ -648,13 +652,25 @@ private fun RemoteMcpAppShell(
                             onDismissVfsFeedback = vm::dismissVfsFeedback,
                             isPhoneSearching = isPhoneSearching,
                             phoneSearchResult = phoneSearchResult,
+                            phoneFilePreviewTitle = phoneFilePreviewTitle,
+                            phoneFilePreviewContent = phoneFilePreviewContent,
+                            isLoadingPhoneFilePreview = isLoadingPhoneFilePreview,
                             onPickPhoneFiles = { pickPhoneFilesLauncher.launch(arrayOf("*/*")) },
+                            onPreviewPhoneFile = vm::previewPhoneFile,
+                            onClosePhoneFilePreview = vm::closePhoneFilePreview,
                             onRemovePhoneFile = vm::removePhoneFile,
                             onMountPhoneFolder = ::launchSafeDownloadsFolderPicker,
                             onRemovePhoneFolder = vm::removePhoneFolder,
                             onOpenSafGuide = { showSafPermissionGuide = true },
                             onRunPhoneSearch = vm::runQuickPhoneSearch,
-                            onClearPhoneSearchResult = vm::clearPhoneSearchResult
+                            onClearPhoneSearchResult = vm::clearPhoneSearchResult,
+                            termuxBridgeStatus = termuxBridgeStatus,
+                            onToggleTermuxBridgeEnabled = vm::toggleTermuxBridgeEnabled,
+                            onTestTermuxBridge = vm::checkTermuxBridgeStatus,
+                            onOpenTermuxApp = vm::openTermuxApp,
+                            onRegenerateTermuxToken = vm::regenerateTermuxBridgeToken,
+                            onRunTermuxOrPhoneShell = vm::runDashboardShellCommand,
+                            onClearTermuxOutput = vm::clearTermuxCommandOutput
                         )
 
                         AppDestination.AGENT -> AiAgentScreen(

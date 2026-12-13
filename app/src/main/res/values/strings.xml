@@ -141,4 +141,48 @@
     <string name="apk_diag_ring_scanning">VERIFYING APK</string>
     <string name="apk_diag_ring_review">CHECK DETAILS</string>
     <string name="update_dialog_conflict_tip">Seeing an install conflict over an older build? Uninstall the legacy build once via App Info so future updates share the same signing key and upgrade cleanly in place.</string>
+
+    <!-- Downloads Vault & Phone Search Card -->
+    <string name="downloads_vault_title">Downloads Vault &amp; Phone Search</string>
+    <string name="downloads_vault_subtitle">Durably holds picked &amp; shared Downloads files for Claude, MCP tools &amp; /downloads shell.</string>
+    <string name="downloads_vault_badge">VAULT READY</string>
+    <string name="downloads_vault_counts">Held Files (%1$d) • Folders (%2$d)</string>
+    <string name="downloads_allow_folder_btn">Allow Downloads</string>
+    <string name="downloads_allow_folder_desc">Allow Downloads RemoteMCP subfolder for Claude</string>
+    <string name="downloads_pick_files_btn">Pick Files / APKs</string>
+    <string name="downloads_pick_files_desc">Pick files or APKs directly inside Downloads</string>
+    <string name="downloads_vault_info_banner">Picked or shared Downloads files are automatically cached in the local Downloads Vault so Claude never loses their data. Tap any file row below to inspect its contents.</string>
+    <string name="downloads_mounted_folders_header">MOUNTED SAF FOLDERS</string>
+    <string name="downloads_held_files_header">HELD DOWNLOADS FILES (TAP TO PREVIEW)</string>
+    <string name="downloads_folder_saf_badge">SAF Subfolder • Persistent Read Access</string>
+    <string name="downloads_unmount_folder_desc">Unmount %1$s</string>
+    <string name="downloads_status_cached">Vault Cached</string>
+    <string name="downloads_status_linked">SAF Linked</string>
+    <string name="downloads_preview_file_desc">Preview %1$s</string>
+    <string name="downloads_remove_file_desc">Remove %1$s</string>
+    <string name="downloads_preview_label">FILE DATA PREVIEW</string>
+    <string name="downloads_preview_loading">Reading file contents…</string>
+    <string name="downloads_search_placeholder">Search APKs, Downloads, apps…</string>
+    <string name="downloads_search_btn_desc">Search phone and APKs</string>
+    <string name="downloads_deep_apk_on">Deep APK Archive Scan: ON</string>
+    <string name="downloads_deep_apk_off">Deep APK Archive Scan: OFF</string>
+    <string name="downloads_search_result_header">LIVE MCP SEARCH RESULT</string>
+    <string name="downloads_clear_search_desc">Clear search output</string>
+
+    <!-- Whole-Phone Termux & Shell Bridge -->
+    <string name="termux_card_title">Whole-Phone Termux Bridge</string>
+    <string name="termux_card_subtitle">Link Termux over loopback 127.0.0.1 for whole-phone CLI &amp; /sdcard/Download access</string>
+    <string name="termux_badge_connected">CONNECTED</string>
+    <string name="termux_badge_enabled">ENABLED</string>
+    <string name="termux_badge_standby">STANDBY</string>
+    <string name="termux_readonly_notice">Read-Only Mode ON: mutating whole-phone shell commands are blocked.</string>
+    <string name="termux_copy_setup_btn">Copy Setup</string>
+    <string name="termux_setup_copied">Termux bridge setup command copied! Paste it into Termux and press Enter.</string>
+    <string name="termux_open_app_btn">Open Termux</string>
+    <string name="termux_test_bridge_btn">Test Bridge</string>
+    <string name="termux_rotate_token_btn">Rotate Key</string>
+    <string name="termux_command_placeholder">e.g. ls -la ~/storage/downloads or ls /downloads</string>
+    <string name="termux_run_cmd_desc">Run shell command</string>
+    <string name="termux_output_header">SHELL OUTPUT</string>
+    <string name="termux_fallback_hint">Even without Termux, built-in shell supports /downloads and /phone paths immediately (e.g. ls -la /downloads).</string>
 </resources>

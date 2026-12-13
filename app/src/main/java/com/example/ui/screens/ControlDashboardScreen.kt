@@ -83,9 +83,11 @@ import com.example.R
 import com.example.data.AuthMode
 import com.example.data.AutonomousWorkflowRun
 import com.example.data.DeviceReadiness
+import com.example.data.MountedPhoneFile
 import com.example.data.OAuthPendingApproval
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
+import com.example.data.TermuxBridgeStatus
 import com.example.data.TokenOptimizationLevel
 import com.example.data.TunnelMode
 import com.example.data.TunnelStatus
@@ -96,6 +98,7 @@ import com.example.ui.components.DeviceScreenPreviewCard
 import com.example.ui.components.Floating3DDepthCard
 import com.example.ui.components.McpCore3DOrb
 import com.example.ui.components.PhoneSearchAccessCard
+import com.example.ui.components.TermuxShellBridgeCard
 import com.example.ui.components.VfsExplorerCard
 import com.example.ui.components.depthLayer3D
 import com.example.ui.components.entrance3D
@@ -175,13 +178,25 @@ fun ControlDashboardScreen(
     onDismissVfsFeedback: () -> Unit,
     isPhoneSearching: Boolean,
     phoneSearchResult: String?,
+    phoneFilePreviewTitle: String?,
+    phoneFilePreviewContent: String?,
+    isLoadingPhoneFilePreview: Boolean,
     onPickPhoneFiles: () -> Unit,
+    onPreviewPhoneFile: (MountedPhoneFile) -> Unit,
+    onClosePhoneFilePreview: () -> Unit,
     onRemovePhoneFile: (String) -> Unit,
     onMountPhoneFolder: () -> Unit,
     onRemovePhoneFolder: (String) -> Unit,
     onOpenSafGuide: () -> Unit,
     onRunPhoneSearch: (String, Boolean) -> Unit,
     onClearPhoneSearchResult: () -> Unit,
+    termuxBridgeStatus: TermuxBridgeStatus,
+    onToggleTermuxBridgeEnabled: (Boolean) -> Unit,
+    onTestTermuxBridge: () -> Unit,
+    onOpenTermuxApp: () -> Unit,
+    onRegenerateTermuxToken: () -> Unit,
+    onRunTermuxOrPhoneShell: (String) -> Unit,
+    onClearTermuxOutput: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -309,13 +324,32 @@ fun ControlDashboardScreen(
                     mountedFiles = config.mountedPhoneFiles,
                     isSearching = isPhoneSearching,
                     searchResultText = phoneSearchResult,
+                    previewFileTitle = phoneFilePreviewTitle,
+                    previewFileContent = phoneFilePreviewContent,
+                    isLoadingPreview = isLoadingPhoneFilePreview,
                     onPickPhoneFiles = onPickPhoneFiles,
+                    onPreviewPhoneFile = onPreviewPhoneFile,
+                    onCloseFilePreview = onClosePhoneFilePreview,
                     onRemovePhoneFile = onRemovePhoneFile,
                     onMountPhoneFolder = onMountPhoneFolder,
                     onRemovePhoneFolder = onRemovePhoneFolder,
                     onOpenSafGuide = onOpenSafGuide,
                     onRunPhoneSearch = onRunPhoneSearch,
                     onClearSearchResult = onClearPhoneSearchResult
+                )
+            }
+
+            item {
+                TermuxShellBridgeCard(
+                    bridgeConfig = config.termuxBridge,
+                    bridgeStatus = termuxBridgeStatus,
+                    readOnlyMode = config.readOnlyMode,
+                    onToggleEnabled = onToggleTermuxBridgeEnabled,
+                    onTestConnection = onTestTermuxBridge,
+                    onOpenTermux = onOpenTermuxApp,
+                    onRegenerateToken = onRegenerateTermuxToken,
+                    onRunShellCommand = onRunTermuxOrPhoneShell,
+                    onClearOutput = onClearTermuxOutput
                 )
             }
 

@@ -38,6 +38,7 @@ import com.example.data.OAuthSecurityPolicy
 import com.example.data.PiiCategory
 import com.example.data.ServerConfig
 import com.example.data.SettingsRepository
+import com.example.data.TermuxBridgeStatus
 import com.example.data.TokenOptimizationLevel
 import com.example.data.ToolCallTrace
 import com.example.data.TunnelMode
@@ -48,6 +49,7 @@ import com.example.mcp.DownloadsBridgeHelper
 import com.example.mcp.LoopbackTestResult
 import com.example.mcp.McpToolExecutor
 import com.example.mcp.McpToolRegistry
+import com.example.mcp.TermuxBridgeClient
 import com.example.mcp.TunnelLatencyTester
 import com.example.mcp.TunnelProbeState
 import com.example.mcp.WorkspaceFileManager
@@ -177,6 +179,20 @@ class MainViewModel(
 
     private val _phoneSearchResult = MutableStateFlow<String?>(null)
     val phoneSearchResult: StateFlow<String?> = _phoneSearchResult.asStateFlow()
+
+    private val _phoneFilePreviewTitle = MutableStateFlow<String?>(null)
+    val phoneFilePreviewTitle: StateFlow<String?> = _phoneFilePreviewTitle.asStateFlow()
+
+    private val _phoneFilePreviewContent = MutableStateFlow<String?>(null)
+    val phoneFilePreviewContent: StateFlow<String?> = _phoneFilePreviewContent.asStateFlow()
+
+    private val _isLoadingPhoneFilePreview = MutableStateFlow(false)
+    val isLoadingPhoneFilePreview: StateFlow<Boolean> = _isLoadingPhoneFilePreview.asStateFlow()
+
+    private val _termuxBridgeStatus = MutableStateFlow(
+        TermuxBridgeStatus(isTermuxInstalled = TermuxBridgeClient.isTermuxInstalled(appContext))
+    )
+    val termuxBridgeStatus: StateFlow<TermuxBridgeStatus> = _termuxBridgeStatus.asStateFlow()
 
     private val _workflowBackend = MutableStateFlow(AutonomousWorkflowEngine.resolveBackend(appContext))
     val workflowBackend: StateFlow<AutonomousWorkflowEngine.WorkflowBackend> = _workflowBackend.asStateFlow()
@@ -334,6 +350,8 @@ class MainViewModel(
             launch(Dispatchers.IO) {
                 DownloadsBridgeHelper.ensureSafeDownloadsSubfolder(appContext)
                 syncPersistedSafPermissions()
+                val health = TermuxBridgeClient.checkHealth(appContext, loaded.termuxBridge)
+                _termuxBridgeStatus.value = health
             }
             if (isSignedIn) {
                 syncProfileToCloud(loaded)
@@ -1031,47 +1049,115 @@ class MainViewModel(
                             }
                         }
                     }
+                    // Mirror a durable local copy into downloads_bridge/ so Claude & previews never lose file data
+                    val cached = DownloadsBridgeHelper.importSharedUriToBridge(
+                        context = appContext,
+                        uri = uri,
+                        preferredName = displayName
+                    )
                     MountedPhoneFile(
                         uri = uri.toString(),
                         displayName = displayName,
                         mimeType = mime,
-                        sizeBytes = sizeBytes
+                        sizeBytes = cached?.length() ?: sizeBytes,
+                        cachedBridgeFileName = cached?.name.orEmpty()
                     )
                 }
             }
             settingsRepo.saveConfig { cfg ->
                 val incomingUris = resolved.map { it.uri }.toSet()
-                val kept = cfg.mountedPhoneFiles.filterNot { it.uri in incomingUris }
+                val incomingCachedNames = resolved.mapNotNull { it.cachedBridgeFileName.ifBlank { null } }.toSet()
+                val kept = cfg.mountedPhoneFiles.filterNot {
+                    it.uri in incomingUris || (it.cachedBridgeFileName.isNotBlank() && it.cachedBridgeFileName in incomingCachedNames)
+                }
                 cfg.copy(mountedPhoneFiles = kept + resolved)
             }
+            val cachedCount = resolved.count { it.cachedBridgeFileName.isNotBlank() }
             val names = resolved.joinToString(", ") { it.displayName }
-            _phoneSearchResult.value = "Added ${resolved.size} file(s) for Claude & MCP search: $names"
+            _phoneSearchResult.value =
+                "Held ${resolved.size} file(s) ($cachedCount cached in Downloads Vault) for Claude & /downloads shell: $names"
         }
     }
 
     fun removePhoneFile(uriStr: String) {
-        runCatching {
-            appContext.contentResolver.releasePersistableUriPermission(
-                Uri.parse(uriStr),
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
+        val existing = config.value.mountedPhoneFiles.firstOrNull { it.uri == uriStr }
+        if (!uriStr.startsWith("bridge:")) {
+            runCatching {
+                appContext.contentResolver.releasePersistableUriPermission(
+                    Uri.parse(uriStr),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
         }
         viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val cachedName = existing?.cachedBridgeFileName?.takeIf { it.isNotBlank() }
+                    ?: uriStr.takeIf { it.startsWith("bridge:") }?.removePrefix("bridge:")
+                if (!cachedName.isNullOrBlank()) {
+                    DownloadsBridgeHelper.deleteBridgeFile(appContext, cachedName)
+                }
+            }
+            if (existing != null && _phoneFilePreviewTitle.value == existing.displayName) {
+                closePhoneFilePreview()
+            }
             settingsRepo.saveConfig { cfg ->
                 cfg.copy(mountedPhoneFiles = cfg.mountedPhoneFiles.filterNot { it.uri == uriStr })
             }
         }
     }
 
+    fun previewPhoneFile(file: MountedPhoneFile) {
+        if (_isLoadingPhoneFilePreview.value) return
+        viewModelScope.launch {
+            _isLoadingPhoneFilePreview.value = true
+            _phoneFilePreviewTitle.value = file.displayName
+            _phoneFilePreviewContent.value = null
+            val targetUri = if (file.cachedBridgeFileName.isNotBlank()) {
+                "bridge:${file.cachedBridgeFileName}"
+            } else {
+                file.uri
+            }
+            val result = withContext(Dispatchers.IO) {
+                toolExecutor.execute(
+                    toolName = "read_phone_file",
+                    args = JSONObject()
+                        .put("content_uri", targetUri)
+                        .put("max_bytes", 32768),
+                    source = "Dashboard File Preview"
+                )
+            }
+            val formatted = runCatching {
+                val obj = JSONObject(result.text)
+                if (obj.has("content")) {
+                    val header = buildString {
+                        append("Source: ${obj.optString("source", "downloads_vault")} • ")
+                        append("${obj.optLong("size_bytes", file.sizeBytes)} bytes")
+                        if (obj.optBoolean("truncated", false)) append(" (preview truncated)")
+                    }
+                    "$header\n────────────────────────────────\n${obj.optString("content")}"
+                } else {
+                    result.text
+                }
+            }.getOrDefault(result.text)
+            _phoneFilePreviewContent.value = formatted
+            _isLoadingPhoneFilePreview.value = false
+        }
+    }
+
+    fun closePhoneFilePreview() {
+        _phoneFilePreviewTitle.value = null
+        _phoneFilePreviewContent.value = null
+        _isLoadingPhoneFilePreview.value = false
+    }
+
     /**
      * Automatically restores any already-granted Android SAF folder or file URI permissions
-     * persisted by the OS so Claude retains Downloads/folder access automatically across app launches.
+     * AND indexes durably cached Downloads Vault files so Claude and the UI never lose files across launches.
      */
     private suspend fun syncPersistedSafPermissions() {
         val persisted = runCatching {
             appContext.contentResolver.persistedUriPermissions.filter { it.isReadPermission }
         }.getOrDefault(emptyList())
-        if (persisted.isEmpty()) return
 
         val restoredFolders = mutableListOf<MountedPhoneFolder>()
         val restoredFiles = mutableListOf<MountedPhoneFile>()
@@ -1105,29 +1191,54 @@ class MainViewModel(
                         }
                     }
                 }
+                val existingLocal = DownloadsBridgeHelper.resolveBridgeFileSafe(appContext, displayName)
+                    ?: DownloadsBridgeHelper.importSharedUriToBridge(appContext, uri, displayName)
                 restoredFiles.add(
                     MountedPhoneFile(
                         uri = uriStr,
                         displayName = displayName,
                         mimeType = mime,
-                        sizeBytes = sizeBytes
+                        sizeBytes = existingLocal?.length() ?: sizeBytes,
+                        cachedBridgeFileName = existingLocal?.name.orEmpty()
                     )
                 )
             }
         }
 
-        if (restoredFolders.isEmpty() && restoredFiles.isEmpty()) return
+        // Also surface any files cached in downloads_bridge/ (e.g. from Share -> Remote MCP)
+        val bridgeFiles = DownloadsBridgeHelper.listBridgeFiles(appContext)
         settingsRepo.saveConfig { cfg ->
             val existingFolderUris = cfg.mountedPhoneFolders.map { it.uri }.toSet()
             val existingFileUris = cfg.mountedPhoneFiles.map { it.uri }.toSet()
+            val existingCachedNames = cfg.mountedPhoneFiles
+                .mapNotNull { it.cachedBridgeFileName.ifBlank { null } }
+                .toMutableSet()
+
             val newFolders = restoredFolders.filterNot { it.uri in existingFolderUris }
-            val newFiles = restoredFiles.filterNot { it.uri in existingFileUris }
-            if (newFolders.isEmpty() && newFiles.isEmpty()) {
+            val newSafFiles = restoredFiles.filterNot { it.uri in existingFileUris }
+            newSafFiles.forEach { f ->
+                if (f.cachedBridgeFileName.isNotBlank()) existingCachedNames.add(f.cachedBridgeFileName)
+            }
+
+            val newBridgeEntries = bridgeFiles
+                .filterNot { it.name in existingCachedNames || "bridge:${it.name}" in existingFileUris }
+                .map { f ->
+                    MountedPhoneFile(
+                        uri = "bridge:${f.name}",
+                        displayName = f.name,
+                        mimeType = "",
+                        sizeBytes = f.length(),
+                        addedAtMs = f.lastModified(),
+                        cachedBridgeFileName = f.name
+                    )
+                }
+
+            if (newFolders.isEmpty() && newSafFiles.isEmpty() && newBridgeEntries.isEmpty()) {
                 cfg
             } else {
                 cfg.copy(
                     mountedPhoneFolders = cfg.mountedPhoneFolders + newFolders,
-                    mountedPhoneFiles = cfg.mountedPhoneFiles + newFiles
+                    mountedPhoneFiles = cfg.mountedPhoneFiles + newSafFiles + newBridgeEntries
                 )
             }
         }
@@ -1135,19 +1246,37 @@ class MainViewModel(
 
     /**
      * Imports files/APKs shared from Downloads, Chrome, or Files via Android's Share Sheet
-     * ("Share -> Remote MCP") so Claude can automatically search, read, and inspect them.
+     * ("Share -> Remote MCP") so Claude can automatically search, read, and inspect them,
+     * and surfaces them directly inside the 3D Downloads Vault file list.
      */
     fun importSharedFilesForClaude(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            val importedNames = withContext(Dispatchers.IO) {
+            val importedFiles = withContext(Dispatchers.IO) {
                 uris.mapNotNull { uri ->
-                    DownloadsBridgeHelper.importSharedUriToBridge(appContext, uri)?.name
+                    DownloadsBridgeHelper.importSharedUriToBridge(appContext, uri)
                 }
             }
-            if (importedNames.isNotEmpty()) {
+            if (importedFiles.isNotEmpty()) {
+                val entries = importedFiles.map { f ->
+                    MountedPhoneFile(
+                        uri = "bridge:${f.name}",
+                        displayName = f.name,
+                        mimeType = "",
+                        sizeBytes = f.length(),
+                        addedAtMs = f.lastModified(),
+                        cachedBridgeFileName = f.name
+                    )
+                }
+                settingsRepo.saveConfig { cfg ->
+                    val incomingNames = entries.map { it.cachedBridgeFileName }.toSet()
+                    val kept = cfg.mountedPhoneFiles.filterNot {
+                        it.cachedBridgeFileName in incomingNames || it.uri in entries.map { e -> e.uri }.toSet()
+                    }
+                    cfg.copy(mountedPhoneFiles = kept + entries)
+                }
                 _phoneSearchResult.value =
-                    "Auto-shared ${importedNames.size} file(s) from Downloads/Share for Claude: ${importedNames.joinToString(", ")}"
+                    "Held ${entries.size} shared file(s) in Downloads Vault for Claude: ${entries.joinToString(", ") { it.displayName }}"
             }
         }
     }
@@ -1173,6 +1302,108 @@ class MainViewModel(
 
     fun clearPhoneSearchResult() {
         _phoneSearchResult.value = null
+    }
+
+    // ==================== WHOLE-PHONE TERMUX & MOUNTED SHELL BRIDGE ====================
+
+    fun toggleTermuxBridgeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { cfg ->
+                cfg.copy(termuxBridge = cfg.termuxBridge.copy(enabled = enabled))
+            }
+            if (enabled) {
+                checkTermuxBridgeStatus()
+            } else {
+                _termuxBridgeStatus.update {
+                    it.copy(statusMessage = "Termux Whole-Phone Bridge disabled. Built-in /downloads & /phone shell remains available.")
+                }
+            }
+        }
+    }
+
+    fun checkTermuxBridgeStatus() {
+        if (_termuxBridgeStatus.value.isChecking) return
+        viewModelScope.launch {
+            val prevOut = _termuxBridgeStatus.value.lastCommandOutput
+            _termuxBridgeStatus.update { it.copy(isChecking = true) }
+            val health = TermuxBridgeClient.checkHealth(appContext, config.value.termuxBridge)
+            _termuxBridgeStatus.value = health.copy(lastCommandOutput = prevOut)
+        }
+    }
+
+    fun openTermuxApp() {
+        val opened = TermuxBridgeClient.openTermuxApp(appContext)
+        if (!opened) {
+            _termuxBridgeStatus.update {
+                it.copy(
+                    isTermuxInstalled = false,
+                    statusMessage = "Termux app is not installed yet. Install Termux from F-Droid or GitHub Releases, then paste the 1-tap setup command."
+                )
+            }
+        }
+    }
+
+    fun regenerateTermuxBridgeToken() {
+        viewModelScope.launch {
+            settingsRepo.regenerateTermuxBridgeToken()
+            _termuxBridgeStatus.update {
+                it.copy(
+                    isConnected = false,
+                    statusMessage = "Rotated bridge bearer key. Tap 'Copy Setup' and re-run it in Termux to reconnect."
+                )
+            }
+        }
+    }
+
+    fun runDashboardShellCommand(rawCommand: String) {
+        val cmd = rawCommand.trim()
+        if (cmd.isEmpty() || _termuxBridgeStatus.value.isRunningCommand) return
+        viewModelScope.launch {
+            _termuxBridgeStatus.update { it.copy(isRunningCommand = true) }
+            val cfg = config.value
+            val useVirtualLocalShell = cmd.contains("/downloads") || cmd.startsWith("ls /phone") || !cfg.termuxBridge.enabled
+            val result = withContext(Dispatchers.IO) {
+                if (useVirtualLocalShell) {
+                    toolExecutor.execute(
+                        toolName = "run_shell",
+                        args = JSONObject()
+                            .put("command", cmd)
+                            .put("target", "workspace"),
+                        source = "Dashboard Shell"
+                    )
+                } else {
+                    toolExecutor.execute(
+                        toolName = "run_termux_shell",
+                        args = JSONObject().put("command", cmd),
+                        source = "Dashboard Termux Bridge"
+                    )
+                }
+            }
+            val formatted = runCatching {
+                val obj = JSONObject(result.text)
+                val targetLabel = obj.optString("target", "workspace+/downloads")
+                val exit = obj.optInt("exit_code", if (result.success) 0 else 1)
+                val stdout = obj.optString("stdout", "")
+                val stderr = obj.optString("stderr", "")
+                buildString {
+                    appendLine("[$targetLabel • exit=$exit]")
+                    if (stdout.isNotBlank()) appendLine(stdout.trimEnd())
+                    if (stderr.isNotBlank()) appendLine("STDERR: ${stderr.trimEnd()}")
+                }.trimEnd()
+            }.getOrDefault(result.text)
+
+            _termuxBridgeStatus.update {
+                it.copy(
+                    isRunningCommand = false,
+                    isConnected = if (!useVirtualLocalShell && result.success) true else it.isConnected,
+                    lastCommandOutput = formatted
+                )
+            }
+        }
+    }
+
+    fun clearTermuxCommandOutput() {
+        _termuxBridgeStatus.update { it.copy(lastCommandOutput = null) }
     }
 
     fun toggleServer() {

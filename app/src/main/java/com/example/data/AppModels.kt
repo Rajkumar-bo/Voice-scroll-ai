@@ -168,7 +168,26 @@ data class MountedPhoneFile(
     val displayName: String,
     val mimeType: String = "",
     val sizeBytes: Long = 0L,
-    val addedAtMs: Long = System.currentTimeMillis()
+    val addedAtMs: Long = System.currentTimeMillis(),
+    val cachedBridgeFileName: String = ""
+)
+
+data class TermuxBridgeConfig(
+    val enabled: Boolean = false,
+    val port: Int = 8765,
+    val authToken: String = "tmx_${UUID.randomUUID().toString().replace("-", "").take(24)}"
+)
+
+data class TermuxBridgeStatus(
+    val isTermuxInstalled: Boolean = false,
+    val isChecking: Boolean = false,
+    val isConnected: Boolean = false,
+    val isRunningCommand: Boolean = false,
+    val latencyMs: Long? = null,
+    val termuxHome: String = "",
+    val storageReady: Boolean = false,
+    val statusMessage: String = "Bridge standby. Copy setup command and run it in Termux.",
+    val lastCommandOutput: String? = null
 )
 
 data class ServerConfig(
@@ -196,7 +215,8 @@ data class ServerConfig(
     val gestureAudioEnabled: Boolean = true,
     val gestureHapticsEnabled: Boolean = true,
     val mountedPhoneFolders: List<MountedPhoneFolder> = emptyList(),
-    val mountedPhoneFiles: List<MountedPhoneFile> = emptyList()
+    val mountedPhoneFiles: List<MountedPhoneFile> = emptyList(),
+    val termuxBridge: TermuxBridgeConfig = TermuxBridgeConfig()
 ) {
     fun effectiveBaseUrl(localIp: String, liveTunnelUrl: String = ""): String {
         val activeBuiltIn = liveTunnelUrl.trim().trimEnd('/')

@@ -1,6 +1,8 @@
 package com.example.mcp
 
+import android.content.Context
 import android.os.Build
+import com.example.data.AppStateRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -20,17 +22,17 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
- * Sandboxed local shell executor strictly confined to [WorkspaceFileManager.workspaceRoot].
- *
- * Security & Play Policy guarantees:
- * - Never invokes `/system/bin/sh -c` or `Runtime.exec(String)` (eliminating shell injection).
- * - Implements core POSIX developer utilities directly in Kotlin with canonical path confinement
- *   so commands behave identically across all Android devices and cannot escape the workspace.
- * - Optionally delegates safe read/text/archive utilities to allowlisted `/system/bin` binaries
- *   using explicit `ProcessBuilder(argv)` with argument path validation, timeouts, and output caps.
- * - Blocks privilege escalation and dynamic code loading binaries (`su`, `sh`, `dalvikvm`, etc.).
+ * Sandboxed local shell executor for Remote MCP:
+ * - Operates inside [WorkspaceFileManager.workspaceRoot] AND provides safe read-only virtual mounts
+ *   for `/downloads` (durable Downloads Vault files) and `/phone` (phone storage summary).
+ * - When `target = "termux"` (or `target = "auto"` with Termux Bridge enabled), seamlessly routes
+ *   whole-phone commands over loopback `127.0.0.1` to the user's authenticated Termux bridge.
+ * - Never invokes `/system/bin/sh -c` or `Runtime.exec(String)` locally, preventing shell injection.
  */
-class WorkspaceShellExecutor(private val fileManager: WorkspaceFileManager) {
+class WorkspaceShellExecutor(
+    private val context: Context,
+    private val fileManager: WorkspaceFileManager
+) {
 
     companion object {
         private const val MAX_OUTPUT_BYTES = 64 * 1024
@@ -65,18 +67,43 @@ class WorkspaceShellExecutor(private val fileManager: WorkspaceFileManager) {
         val startMs = System.currentTimeMillis()
         val rawCommand = args.optString("command", "").trim()
         if (rawCommand.isEmpty()) {
-            return@withContext ToolExecutionResult(false, "Parameter 'command' is required (e.g. 'ls -la', 'tree', 'mkdir -p my-app/src', 'cat README.md').")
+            return@withContext ToolExecutionResult(false, "Parameter 'command' is required (e.g. 'ls -la /downloads', 'tree', 'mkdir -p my-app/src', 'cat README.md').")
         }
 
+        val target = args.optString("target", "workspace").trim().lowercase()
+        val timeoutMs = args.optLong("timeout_ms", DEFAULT_TIMEOUT_MS).coerceIn(1_000L, MAX_TIMEOUT_MS)
         val cwdRel = args.optString("cwd", "").trim()
-        val cwdDir = fileManager.resolveSafePath(cwdRel).getOrElse {
+        val appConfig = AppStateRegistry.config.value
+
+        val shouldRouteToTermux = target == "termux" || (
+            target == "auto" && appConfig.termuxBridge.enabled && (
+                rawCommand.contains("/sdcard") ||
+                    rawCommand.contains("/storage/emulated") ||
+                    rawCommand.contains("~/") ||
+                    rawCommand.startsWith("pkg ") ||
+                    rawCommand.startsWith("python") ||
+                    rawCommand.startsWith("node ") ||
+                    rawCommand.startsWith("git ") ||
+                    rawCommand.startsWith("termux-")
+                )
+            )
+        if (shouldRouteToTermux) {
+            return@withContext TermuxBridgeClient.executeCommand(
+                config = appConfig.termuxBridge,
+                command = rawCommand,
+                cwd = cwdRel,
+                timeoutMs = timeoutMs,
+                readOnlyMode = appConfig.readOnlyMode
+            )
+        }
+
+        val cwdDir = resolveCwdDirectory(cwdRel).getOrElse {
             return@withContext ToolExecutionResult(false, it.localizedMessage ?: "Invalid working directory.")
         }
         if (!cwdDir.exists() || !cwdDir.isDirectory) {
             return@withContext ToolExecutionResult(false, "Working directory does not exist: '${cwdRel.ifBlank { "." }}'")
         }
 
-        val timeoutMs = args.optLong("timeout_ms", DEFAULT_TIMEOUT_MS).coerceIn(1_000L, MAX_TIMEOUT_MS)
         val explicitArgs = args.optJSONArray("args")?.let { arr ->
             List(arr.length()) { idx -> arr.optString(idx) }
         }
@@ -153,11 +180,12 @@ class WorkspaceShellExecutor(private val fileManager: WorkspaceFileManager) {
         return when (name) {
             "help" -> CommandResult(
                 0,
-                "Sandboxed Remote MCP Shell (confined to workspace).\n" +
+                "Remote MCP Shell (workspace + /downloads vault + /phone virtual view; use target='termux' or run_termux_shell for whole-phone Termux CLI).\n" +
+                    "Virtual mounts: /downloads (cached Downloads Vault files), /phone (mounted phone folders & files).\n" +
                     "Built-ins: ${BUILT_IN_COMMANDS.sorted().joinToString(", ")}\n" +
                     "Allowlisted system utils: ${ALLOWLISTED_SYSTEM_BINARIES.sorted().joinToString(", ")}"
             )
-            "pwd" -> CommandResult(0, cwd.absolutePath)
+            "pwd" -> CommandResult(0, displayPathOf(cwd))
             "ls" -> cmdLs(cmdArgs, cwd)
             "tree" -> cmdTree(cmdArgs, cwd)
             "cat" -> cmdCat(cmdArgs, cwd)
@@ -180,20 +208,79 @@ class WorkspaceShellExecutor(private val fileManager: WorkspaceFileManager) {
             "df" -> cmdDf(cwd)
             "uname" -> CommandResult(0, "Linux Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}")
             "date" -> CommandResult(0, SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).format(Date()))
-            "env" -> CommandResult(0, "WORKSPACE=${fileManager.workspaceRoot.absolutePath}\nPWD=${cwd.absolutePath}\nANDROID_SDK=${Build.VERSION.SDK_INT}")
+            "env" -> CommandResult(0, "WORKSPACE=${fileManager.workspaceRoot.absolutePath}\nDOWNLOADS_VAULT=/downloads\nPWD=${displayPathOf(cwd)}\nANDROID_SDK=${Build.VERSION.SDK_INT}")
             "which" -> cmdWhich(cmdArgs)
             in ALLOWLISTED_SYSTEM_BINARIES -> runAllowlistedSystemBinary(name, cmdArgs, cwd, timeoutMs)
             else -> CommandResult(
                 exitCode = 127,
                 stdout = "",
-                stderr = "Command '$name' is not available in the sandboxed shell. Run 'help' to see supported commands."
+                stderr = "Command '$name' is not available in the built-in shell. Run 'help' or link the Termux Bridge (run_termux_shell) for full whole-phone Linux commands."
             )
+        }
+    }
+
+    private fun downloadsVaultRoot(): File = DownloadsBridgeHelper.getSharedBridgeDir(context).canonicalFile
+
+    private fun isInsideDownloadsVault(file: File): Boolean {
+        val vaultRoot = downloadsVaultRoot()
+        val canonical = runCatching { file.canonicalFile }.getOrElse { file }
+        return canonical.path == vaultRoot.path || canonical.path.startsWith(vaultRoot.path + File.separator)
+    }
+
+    private fun displayPathOf(file: File): String {
+        val vaultRoot = downloadsVaultRoot()
+        val canonical = runCatching { file.canonicalFile }.getOrElse { file }
+        return when {
+            canonical.path == vaultRoot.path -> "/downloads"
+            canonical.path.startsWith(vaultRoot.path + File.separator) ->
+                "/downloads/" + canonical.path.removePrefix(vaultRoot.path + File.separator)
+            else -> fileManager.relativePathOf(canonical).ifEmpty { "/" }
+        }
+    }
+
+    private fun resolveCwdDirectory(cwdRel: String): Result<File> {
+        val clean = cwdRel.trim()
+        if (clean == "/downloads" || clean == "downloads" || clean == "/phone/downloads") {
+            return Result.success(downloadsVaultRoot())
+        }
+        return fileManager.resolveSafePath(clean)
+    }
+
+    private fun resolveDownloadsVirtualPath(rawPath: String): Result<File>? {
+        val norm = rawPath.trim().trimEnd('/')
+        val vaultRoot = downloadsVaultRoot()
+        val rel = when {
+            norm == "/downloads" || norm == "/phone/downloads" -> ""
+            norm.startsWith("/downloads/") -> norm.removePrefix("/downloads/")
+            norm.startsWith("/phone/downloads/") -> norm.removePrefix("/phone/downloads/")
+            else -> return null
+        }
+        if (rel.isEmpty()) return Result.success(vaultRoot)
+        return runCatching {
+            val candidate = File(vaultRoot, rel).canonicalFile
+            if (candidate.path == vaultRoot.path || candidate.path.startsWith(vaultRoot.path + File.separator)) {
+                candidate
+            } else {
+                throw SecurityException("Path escapes /downloads vault boundary: '$rawPath'")
+            }
         }
     }
 
     private fun resolveFromCwd(cwd: File, rawPath: String): Result<File> {
         val trimmed = rawPath.trim()
         if (trimmed.isEmpty() || trimmed == ".") return Result.success(cwd)
+        resolveDownloadsVirtualPath(trimmed)?.let { return it }
+        if (isInsideDownloadsVault(cwd) && !trimmed.startsWith("/")) {
+            val vaultRoot = downloadsVaultRoot()
+            return runCatching {
+                val candidate = File(cwd, trimmed).canonicalFile
+                if (candidate.path == vaultRoot.path || candidate.path.startsWith(vaultRoot.path + File.separator)) {
+                    candidate
+                } else {
+                    throw SecurityException("Path escapes /downloads vault boundary: '$rawPath'")
+                }
+            }
+        }
         val combinedRel = if (trimmed.startsWith("/")) {
             trimmed.trimStart('/')
         } else {
@@ -211,6 +298,20 @@ class WorkspaceShellExecutor(private val fileManager: WorkspaceFileManager) {
         val out = StringBuilder()
 
         for (t in targets) {
+            val normalizedTarget = t.trim().trimEnd('/')
+            if (normalizedTarget == "/phone") {
+                val cfg = AppStateRegistry.config.value
+                val vaultCount = DownloadsBridgeHelper.listBridgeFiles(context).size
+                if (targets.size > 1) out.appendLine("/phone:")
+                out.appendLine("downloads/  ($vaultCount cached vault file(s) — run 'ls -la /downloads')")
+                cfg.mountedPhoneFolders.forEach { folder ->
+                    out.appendLine("saf/${folder.displayName}/  (mounted phone folder — use search_phone_storage)")
+                }
+                if (cfg.termuxBridge.enabled) {
+                    out.appendLine("termux/  (Whole-phone Termux Bridge ENABLED on 127.0.0.1:${cfg.termuxBridge.port} — use run_termux_shell)")
+                }
+                continue
+            }
             val file = resolveFromCwd(cwd, t).getOrElse { return CommandResult(1, "", it.localizedMessage ?: "Invalid path") }
             if (!file.exists()) return CommandResult(1, "", "ls: cannot access '$t': No such file or directory")
             if (targets.size > 1) out.appendLine("$t:")
@@ -329,11 +430,11 @@ class WorkspaceShellExecutor(private val fileManager: WorkspaceFileManager) {
         val file = resolveFromCwd(cwd, p).getOrElse { return CommandResult(1, "", it.localizedMessage ?: "Invalid path") }
         if (!file.exists()) return CommandResult(1, "", "stat: cannot stat '$p': No such file or directory")
         val info = JSONObject().apply {
-            put("path", fileManager.relativePathOf(file).ifEmpty { "." })
+            put("path", displayPathOf(file))
             put("type", if (file.isDirectory) "directory" else "file")
             put("size_bytes", file.length())
             put("readable", file.canRead())
-            put("writable", file.canWrite())
+            put("writable", file.canWrite() && !isInsideDownloadsVault(file))
             put("modified_ms", file.lastModified())
         }
         return CommandResult(0, info.toString(2))
@@ -344,6 +445,9 @@ class WorkspaceShellExecutor(private val fileManager: WorkspaceFileManager) {
         if (paths.isEmpty()) return CommandResult(1, "", "mkdir: missing operand")
         for (p in paths) {
             val dir = resolveFromCwd(cwd, p).getOrElse { return CommandResult(1, "", it.localizedMessage ?: "Invalid path") }
+            if (isInsideDownloadsVault(dir)) {
+                return CommandResult(1, "", "mkdir: /downloads is a read-only vault mount; write inside workspace or use Termux Bridge.")
+            }
             if (!dir.exists() && !dir.mkdirs()) {
                 return CommandResult(1, "", "mkdir: cannot create directory '$p'")
             }
@@ -357,6 +461,9 @@ class WorkspaceShellExecutor(private val fileManager: WorkspaceFileManager) {
         val now = System.currentTimeMillis()
         for (p in paths) {
             val file = resolveFromCwd(cwd, p).getOrElse { return CommandResult(1, "", it.localizedMessage ?: "Invalid path") }
+            if (isInsideDownloadsVault(file)) {
+                return CommandResult(1, "", "touch: /downloads is read-only; copy to workspace or use Termux Bridge.")
+            }
             file.parentFile?.mkdirs()
             if (!file.exists()) file.createNewFile()
             file.setLastModified(now)
@@ -371,6 +478,9 @@ class WorkspaceShellExecutor(private val fileManager: WorkspaceFileManager) {
         val src = resolveFromCwd(cwd, paths[0]).getOrElse { return CommandResult(1, "", it.localizedMessage ?: "Invalid source") }
         val dstRaw = resolveFromCwd(cwd, paths[1]).getOrElse { return CommandResult(1, "", it.localizedMessage ?: "Invalid destination") }
         if (!src.exists()) return CommandResult(1, "", "cp: '${paths[0]}' not found")
+        if (isInsideDownloadsVault(dstRaw)) {
+            return CommandResult(1, "", "cp: /downloads is read-only; copy files from /downloads into workspace instead.")
+        }
         val dst = if (dstRaw.exists() && dstRaw.isDirectory) File(dstRaw, src.name) else dstRaw
         if (src.isDirectory) {
             if (!recursive) return CommandResult(1, "", "cp: -r not specified; omitting directory '${paths[0]}'")
@@ -379,7 +489,7 @@ class WorkspaceShellExecutor(private val fileManager: WorkspaceFileManager) {
             dst.parentFile?.mkdirs()
             src.copyTo(dst, overwrite = true)
         }
-        return CommandResult(0, "Copied ${fileManager.relativePathOf(src)} -> ${fileManager.relativePathOf(dst)}")
+        return CommandResult(0, "Copied ${displayPathOf(src)} -> ${displayPathOf(dst)}")
     }
 
     private fun cmdMv(args: List<String>, cwd: File): CommandResult {
@@ -389,13 +499,16 @@ class WorkspaceShellExecutor(private val fileManager: WorkspaceFileManager) {
         val dstRaw = resolveFromCwd(cwd, paths[1]).getOrElse { return CommandResult(1, "", it.localizedMessage ?: "Invalid destination") }
         if (!src.exists()) return CommandResult(1, "", "mv: '${paths[0]}' not found")
         if (src == fileManager.workspaceRoot) return CommandResult(1, "", "mv: cannot move workspace root")
+        if (isInsideDownloadsVault(src) || isInsideDownloadsVault(dstRaw)) {
+            return CommandResult(1, "", "mv: /downloads is read-only; use 'cp' to copy files into workspace.")
+        }
         val dst = if (dstRaw.exists() && dstRaw.isDirectory) File(dstRaw, src.name) else dstRaw
         dst.parentFile?.mkdirs()
         if (!src.renameTo(dst)) {
             if (src.isDirectory) src.copyRecursively(dst, overwrite = true) else src.copyTo(dst, overwrite = true)
             src.deleteRecursively()
         }
-        return CommandResult(0, "Moved ${paths[0]} -> ${fileManager.relativePathOf(dst)}")
+        return CommandResult(0, "Moved ${paths[0]} -> ${displayPathOf(dst)}")
     }
 
     private fun cmdRm(args: List<String>, cwd: File): CommandResult {
@@ -407,6 +520,9 @@ class WorkspaceShellExecutor(private val fileManager: WorkspaceFileManager) {
         for (p in paths) {
             val target = resolveFromCwd(cwd, p).getOrElse { return CommandResult(1, "", it.localizedMessage ?: "Invalid path") }
             if (target == fileManager.workspaceRoot) return CommandResult(1, "", "rm: refusing to remove workspace root")
+            if (isInsideDownloadsVault(target)) {
+                return CommandResult(1, "", "rm: /downloads is read-only in shell; remove files from the Downloads Vault card.")
+            }
             if (!target.exists()) {
                 if (force) continue
                 return CommandResult(1, "", "rm: cannot remove '$p': No such file or directory")

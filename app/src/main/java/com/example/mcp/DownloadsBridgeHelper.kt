@@ -85,19 +85,52 @@ object DownloadsBridgeHelper {
         }.getOrDefault(false)
     }
 
-    /** Directory holding files imported via Android Share Sheet ("Share -> Remote MCP"). */
+    /** Directory holding durably cached Downloads & Share-to-Claude files. */
     fun getSharedBridgeDir(context: Context): File {
         return File(context.filesDir, BRIDGE_DIR_NAME).apply { if (!exists()) mkdirs() }
     }
 
-    /**
-     * Copies a file shared to Remote MCP via `ACTION_SEND` / `ACTION_SEND_MULTIPLE` into
-     * `filesDir/downloads_bridge/` so Claude retains persistent access even after temporary
-     * share URI grants expire.
-     */
-    fun importSharedUriToBridge(context: Context, uri: Uri): File? {
+    /** Resolves a filename inside downloads_bridge/ while blocking path traversal outside the vault. */
+    fun resolveBridgeFileSafe(context: Context, fileName: String): File? {
+        val clean = fileName.trim()
+        if (clean.isEmpty() || clean.contains('/') || clean.contains('\\')) return null
         return runCatching {
-            var displayName = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
+            val baseDir = getSharedBridgeDir(context).canonicalFile
+            val candidate = File(baseDir, clean).canonicalFile
+            if (candidate.path.startsWith(baseDir.path + File.separator) && candidate.isFile) {
+                candidate
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    /** Lists all durably cached files currently held in the Downloads Vault, newest first. */
+    fun listBridgeFiles(context: Context): List<File> {
+        return getSharedBridgeDir(context)
+            .listFiles()
+            .orEmpty()
+            .filter { it.isFile }
+            .sortedByDescending { it.lastModified() }
+    }
+
+    /** Safely removes a cached file from downloads_bridge/ if it exists inside the vault boundary. */
+    fun deleteBridgeFile(context: Context, fileName: String): Boolean {
+        val target = resolveBridgeFileSafe(context, fileName) ?: return false
+        return runCatching { target.delete() }.getOrDefault(false)
+    }
+
+    /**
+     * Copies a picked or shared Downloads file into `filesDir/downloads_bridge/` so Claude and the
+     * dashboard retain durable access to the actual file data even if Android expires temporary
+     * provider URI permissions.
+     */
+    fun importSharedUriToBridge(context: Context, uri: Uri, preferredName: String? = null): File? {
+        return runCatching {
+            var displayName = preferredName?.trim().orEmpty()
+            if (displayName.isEmpty()) {
+                displayName = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
+            }
             var reportedSize = -1L
             context.contentResolver.query(
                 uri,
@@ -110,7 +143,8 @@ object DownloadsBridgeHelper {
                     val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
                     if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
-                        displayName = cursor.getString(nameIdx).orEmpty()
+                        val queried = cursor.getString(nameIdx).orEmpty().trim()
+                        if (queried.isNotEmpty()) displayName = queried
                     }
                     if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
                         reportedSize = cursor.getLong(sizeIdx)
@@ -121,11 +155,15 @@ object DownloadsBridgeHelper {
 
             val safeName = displayName
                 .replace(Regex("[^A-Za-z0-9._\\- ]"), "_")
-                .trim()
-                .ifBlank { "shared_${System.currentTimeMillis()}.bin" }
+                .replace("..", "_")
+                .trim(' ', '.')
+                .ifBlank { "download_${System.currentTimeMillis()}.bin" }
                 .take(120)
 
-            val outFile = File(getSharedBridgeDir(context), safeName)
+            val baseDir = getSharedBridgeDir(context).canonicalFile
+            val outFile = File(baseDir, safeName).canonicalFile
+            if (!outFile.path.startsWith(baseDir.path + File.separator)) return null
+
             var totalCopied = 0L
             context.contentResolver.openInputStream(uri)?.use { input ->
                 outFile.outputStream().use { output ->

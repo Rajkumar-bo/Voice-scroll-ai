@@ -39,7 +39,7 @@ class McpToolExecutor(private val context: Context) {
 
     private val deviceHandlers = DeviceActionHandlers(context)
     private val workspaceFiles = WorkspaceFileManager(context)
-    private val workspaceShell = WorkspaceShellExecutor(workspaceFiles)
+    private val workspaceShell = WorkspaceShellExecutor(context, workspaceFiles)
     private val deviceSearch = DeviceSearchManager(context, workspaceFiles)
 
     suspend fun execute(
@@ -195,6 +195,8 @@ class McpToolExecutor(private val context: Context) {
                 "scaffold_project" -> workspaceFiles.scaffoldProject(args)
                 "export_project_zip" -> workspaceFiles.exportProjectZip(args)
                 "run_shell" -> workspaceShell.execute(args)
+                "termux_status" -> handleTermuxStatus()
+                "run_termux_shell" -> handleRunTermuxShell(args)
                 "vfs_status" -> workspaceFiles.vfsStatus()
                 "vfs_batch_write" -> workspaceFiles.vfsBatchWrite(args, source)
                 "vfs_move_or_copy" -> workspaceFiles.vfsMoveOrCopy(args, source)
@@ -743,6 +745,37 @@ class McpToolExecutor(private val context: Context) {
         ).fold(
             onSuccess = { json -> ToolExecutionResult(true, json) },
             onFailure = { err -> ToolExecutionResult(false, err.localizedMessage ?: "Gemini screen analysis failed.") }
+        )
+    }
+
+    private suspend fun handleTermuxStatus(): ToolExecutionResult {
+        val cfg = AppStateRegistry.config.value
+        val status = TermuxBridgeClient.checkHealth(context, cfg.termuxBridge)
+        val payload = JSONObject().apply {
+            put("bridge_enabled", cfg.termuxBridge.enabled)
+            put("loopback_endpoint", "http://127.0.0.1:${cfg.termuxBridge.port}")
+            put("termux_installed", status.isTermuxInstalled)
+            put("connected", status.isConnected)
+            status.latencyMs?.let { put("latency_ms", it) }
+            if (status.termuxHome.isNotBlank()) put("termux_home", status.termuxHome)
+            put("storage_downloads_ready", status.storageReady)
+            put("read_only_mode", cfg.readOnlyMode)
+            put("message", status.statusMessage)
+        }
+        return ToolExecutionResult(true, payload.toString(2))
+    }
+
+    private suspend fun handleRunTermuxShell(args: JSONObject): ToolExecutionResult {
+        val cfg = AppStateRegistry.config.value
+        val command = args.optString("command", "").trim()
+        val cwd = args.optString("cwd", "").trim()
+        val timeoutMs = args.optLong("timeout_ms", 20_000L)
+        return TermuxBridgeClient.executeCommand(
+            config = cfg.termuxBridge,
+            command = command,
+            cwd = cwd,
+            timeoutMs = timeoutMs,
+            readOnlyMode = cfg.readOnlyMode
         )
     }
 
