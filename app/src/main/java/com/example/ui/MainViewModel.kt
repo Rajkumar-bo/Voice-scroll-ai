@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -29,6 +30,7 @@ import com.example.data.CloudAuditLogDoc
 import com.example.data.CloudSyncRepository
 import com.example.data.CloudUiState
 import com.example.data.DeviceReadiness
+import com.example.data.MountedPhoneFile
 import com.example.data.MountedPhoneFolder
 import com.example.data.OAuthClientType
 import com.example.data.OAuthScope
@@ -996,6 +998,62 @@ class MainViewModel(
         viewModelScope.launch {
             settingsRepo.saveConfig { cfg ->
                 cfg.copy(mountedPhoneFolders = cfg.mountedPhoneFolders.filterNot { it.uri == uriStr })
+            }
+        }
+    }
+
+    fun mountPhoneFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                uris.map { uri ->
+                    var displayName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "Phone File" } ?: "Phone File"
+                    var sizeBytes = 0L
+                    val mime = appContext.contentResolver.getType(uri).orEmpty()
+                    runCatching {
+                        appContext.contentResolver.query(
+                            uri,
+                            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                            null,
+                            null,
+                            null
+                        )?.use { c ->
+                            if (c.moveToFirst()) {
+                                val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                                if (nameIdx >= 0 && !c.isNull(nameIdx)) displayName = c.getString(nameIdx)
+                                if (sizeIdx >= 0 && !c.isNull(sizeIdx)) sizeBytes = c.getLong(sizeIdx)
+                            }
+                        }
+                    }
+                    MountedPhoneFile(
+                        uri = uri.toString(),
+                        displayName = displayName,
+                        mimeType = mime,
+                        sizeBytes = sizeBytes
+                    )
+                }
+            }
+            settingsRepo.saveConfig { cfg ->
+                val incomingUris = resolved.map { it.uri }.toSet()
+                val kept = cfg.mountedPhoneFiles.filterNot { it.uri in incomingUris }
+                cfg.copy(mountedPhoneFiles = kept + resolved)
+            }
+            val names = resolved.joinToString(", ") { it.displayName }
+            _phoneSearchResult.value = "Added ${resolved.size} file(s) for Claude & MCP search: $names"
+        }
+    }
+
+    fun removePhoneFile(uriStr: String) {
+        runCatching {
+            appContext.contentResolver.releasePersistableUriPermission(
+                Uri.parse(uriStr),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        viewModelScope.launch {
+            settingsRepo.saveConfig { cfg ->
+                cfg.copy(mountedPhoneFiles = cfg.mountedPhoneFiles.filterNot { it.uri == uriStr })
             }
         }
     }

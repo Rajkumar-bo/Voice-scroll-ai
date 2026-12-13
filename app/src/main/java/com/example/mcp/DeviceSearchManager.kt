@@ -1,9 +1,12 @@
 package com.example.mcp
 
 import android.content.ClipboardManager
+import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import com.example.data.AppStateRegistry
 import com.example.service.RemoteControlAccessibilityService
 import org.json.JSONArray
@@ -146,11 +149,12 @@ class DeviceSearchManager(
             put("query", query)
             put("total_results", flatResults.length())
             put("mounted_phone_folders", unified.optInt("mounted_phone_folders"))
+            put("mounted_phone_files", AppStateRegistry.config.value.mountedPhoneFiles.size)
             put("results", flatResults)
-            if (unified.optInt("mounted_phone_folders") == 0) {
+            if (unified.optInt("mounted_phone_folders") == 0 && AppStateRegistry.config.value.mountedPhoneFiles.isEmpty()) {
                 put(
                     "tip",
-                    "To also search Downloads, Documents, or external phone folders, ask the user to tap 'Mount Phone Folder' on the Remote MCP Control Dashboard."
+                    "To search files or APKs inside Downloads (Android 11+ blocks mounting the root Downloads folder), ask the user to tap 'Pick Files / APKs' or 'Mount Subfolder' on the Remote MCP Control Dashboard."
                 )
             }
         }
@@ -434,11 +438,13 @@ class DeviceSearchManager(
     // ==================== SAF MOUNTED PHONE FOLDERS ====================
 
     fun listPhoneFolders(): ToolExecutionResult {
-        val folders = AppStateRegistry.config.value.mountedPhoneFolders
+        val cfg = AppStateRegistry.config.value
+        val folders = cfg.mountedPhoneFolders
+        val files = cfg.mountedPhoneFiles
         val persistedUris = context.contentResolver.persistedUriPermissions.map { it.uri.toString() }.toSet()
-        val arr = JSONArray()
+        val folderArr = JSONArray()
         folders.forEach { folder ->
-            arr.put(
+            folderArr.put(
                 JSONObject().apply {
                     put("display_name", folder.displayName)
                     put("tree_uri", folder.uri)
@@ -447,13 +453,28 @@ class DeviceSearchManager(
                 }
             )
         }
+        val fileArr = JSONArray()
+        files.forEach { file ->
+            fileArr.put(
+                JSONObject().apply {
+                    put("id", "saf:${file.uri}")
+                    put("display_name", file.displayName)
+                    put("content_uri", file.uri)
+                    put("mime_type", file.mimeType)
+                    put("size_bytes", file.sizeBytes)
+                    put("has_read_permission", file.uri in persistedUris)
+                }
+            )
+        }
         val payload = JSONObject().apply {
-            put("mounted_count", arr.length())
-            put("folders", arr)
-            if (arr.length() == 0) {
+            put("mounted_count", folderArr.length())
+            put("mounted_files_count", fileArr.length())
+            put("folders", folderArr)
+            put("mounted_files", fileArr)
+            if (folderArr.length() == 0 && fileArr.length() == 0) {
                 put(
                     "setup_hint",
-                    "No shared phone folders are mounted yet. Open Remote MCP -> Control Dashboard -> Phone & APK Search -> tap 'Mount Phone Folder' to grant read access to Downloads, Documents, or any folder via Android's folder picker."
+                    "Android 11+ blocks mounting the root Downloads folder directly. Open Remote MCP -> Control Dashboard -> Phone & APK Search -> tap 'Pick Files / APKs' to select any files/APKs straight from Downloads, OR tap 'Mount Subfolder' to grant a subfolder inside Downloads or Documents."
                 )
             }
         }
@@ -467,21 +488,7 @@ class DeviceSearchManager(
         val searchContents = args.optBoolean("search_contents", true)
         val maxResults = args.optInt("max_results", 50).coerceIn(1, 150)
 
-        val mounted = AppStateRegistry.config.value.mountedPhoneFolders
-        if (mounted.isEmpty()) {
-            return ToolExecutionResult(
-                true,
-                JSONObject().apply {
-                    put("mounted_count", 0)
-                    put("matches", JSONArray())
-                    put(
-                        "message",
-                        "No phone folders are mounted yet. Tap 'Mount Phone Folder' on the Remote MCP Control Dashboard to grant access to Downloads, Documents, or any phone folder (zero broad storage permissions required)."
-                    )
-                }.toString(2)
-            )
-        }
-
+        val cfg = AppStateRegistry.config.value
         val (matches, scanned) = searchMountedFoldersInternal(
             folderFilter = folderFilter,
             query = query,
@@ -492,10 +499,17 @@ class DeviceSearchManager(
         val payload = JSONObject().apply {
             put("query", query)
             put("name_pattern", namePattern)
-            put("mounted_folders", mounted.size)
+            put("mounted_folders", cfg.mountedPhoneFolders.size)
+            put("mounted_files", cfg.mountedPhoneFiles.size)
             put("files_scanned", scanned)
             put("match_count", matches.length())
             put("matches", matches)
+            if (matches.length() == 0 && cfg.mountedPhoneFolders.isEmpty() && cfg.mountedPhoneFiles.isEmpty()) {
+                put(
+                    "message",
+                    "No phone files or subfolders are mounted yet. Android 11+ blocks mounting the root Downloads folder; tap 'Pick Files / APKs' on the Remote MCP Control Dashboard to select files/APKs directly from Downloads, or mount a subfolder."
+                )
+            }
         }
         return ToolExecutionResult(true, payload.toString(2))
     }
@@ -591,12 +605,14 @@ class DeviceSearchManager(
         searchContents: Boolean,
         maxResults: Int
     ): Pair<JSONArray, Int> {
-        val folders = AppStateRegistry.config.value.mountedPhoneFolders.filter {
+        val cfg = AppStateRegistry.config.value
+        val folders = cfg.mountedPhoneFolders.filter {
             folderFilter.isEmpty() || it.displayName.lowercase().contains(folderFilter.lowercase())
         }
+        val mountedFiles = cfg.mountedPhoneFiles
         val matches = JSONArray()
+        val seenUris = hashSetOf<String>()
         var scanned = 0
-        if (folders.isEmpty()) return matches to 0
 
         val qLower = query.lowercase()
         val nameRegex = if (namePattern.isNotEmpty()) {
@@ -604,6 +620,42 @@ class DeviceSearchManager(
             Regex(escaped, RegexOption.IGNORE_CASE)
         } else null
 
+        // 1. Search individual user-picked SAF files & APKs (works directly inside Downloads!)
+        if (folderFilter.isEmpty() || "picked".contains(folderFilter.lowercase()) || "downloads".contains(folderFilter.lowercase())) {
+            for (file in mountedFiles) {
+                if (matches.length() >= maxResults) break
+                val docUri = runCatching { Uri.parse(file.uri) }.getOrNull() ?: continue
+                scanned++
+                if (nameRegex != null && !nameRegex.containsMatchIn(file.displayName)) continue
+
+                val nameHit = qLower.isEmpty() || file.displayName.lowercase().contains(qLower)
+                var snippet = ""
+                var contentHit = false
+                if (!nameHit && searchContents && qLower.isNotEmpty() &&
+                    isSearchableTextFile(file.displayName, file.mimeType, file.sizeBytes.coerceAtLeast(1L))
+                ) {
+                    snippet = searchDocumentTextSnippet(docUri, qLower)
+                    contentHit = snippet.isNotEmpty()
+                }
+                if (nameHit || contentHit) {
+                    seenUris.add(file.uri)
+                    matches.put(
+                        JSONObject().apply {
+                            put("id", "saf:${file.uri}")
+                            put("folder", "Picked Files")
+                            put("name", file.displayName)
+                            put("relative_path", file.displayName)
+                            put("mime_type", file.mimeType)
+                            put("size_bytes", file.sizeBytes)
+                            put("content_uri", file.uri)
+                            if (snippet.isNotEmpty()) put("snippet", snippet)
+                        }
+                    )
+                }
+            }
+        }
+
+        // 2. Search mounted SAF subfolders via OpenDocumentTree
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -639,6 +691,8 @@ class DeviceSearchManager(
                             }
 
                             val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                            val docUriStr = docUri.toString()
+                            if (docUriStr in seenUris) continue
                             val nameHit = qLower.isEmpty() ||
                                 name.lowercase().contains(qLower) ||
                                 relPath.lowercase().contains(qLower)
@@ -651,15 +705,16 @@ class DeviceSearchManager(
                             }
 
                             if (nameHit || contentHit) {
+                                seenUris.add(docUriStr)
                                 matches.put(
                                     JSONObject().apply {
-                                        put("id", "saf:$docUri")
+                                        put("id", "saf:$docUriStr")
                                         put("folder", folder.displayName)
                                         put("name", name)
                                         put("relative_path", relPath)
                                         put("mime_type", mime)
                                         put("size_bytes", size)
-                                        put("content_uri", docUri.toString())
+                                        put("content_uri", docUriStr)
                                         if (snippet.isNotEmpty()) put("snippet", snippet)
                                     }
                                 )
@@ -671,6 +726,68 @@ class DeviceSearchManager(
 
             traverse(rootDocId, "", 0)
         }
+
+        // 3. Search zero-permission MediaStore.Downloads entries accessible to this app (Android 10+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            matches.length() < maxResults &&
+            (folderFilter.isEmpty() || "downloads".contains(folderFilter.lowercase()))
+        ) {
+            runCatching {
+                val dlProj = arrayOf(
+                    MediaStore.Downloads._ID,
+                    MediaStore.Downloads.DISPLAY_NAME,
+                    MediaStore.Downloads.MIME_TYPE,
+                    MediaStore.Downloads.SIZE,
+                    MediaStore.Downloads.RELATIVE_PATH
+                )
+                context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    dlProj,
+                    null,
+                    null,
+                    "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+                )?.use { c ->
+                    while (c.moveToNext() && matches.length() < maxResults && scanned < MAX_SAF_NODES_SCANNED) {
+                        val id = c.getLong(0)
+                        val name = c.getString(1) ?: continue
+                        val mime = c.getString(2).orEmpty()
+                        val size = c.getLong(3)
+                        val rel = (c.getString(4).orEmpty().trimEnd('/') + "/" + name).trimStart('/')
+                        val itemUri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+                        val uriStr = itemUri.toString()
+                        if (uriStr in seenUris) continue
+                        scanned++
+
+                        if (nameRegex != null && !nameRegex.containsMatchIn(name) && !nameRegex.containsMatchIn(rel)) {
+                            continue
+                        }
+                        val nameHit = qLower.isEmpty() || name.lowercase().contains(qLower) || rel.lowercase().contains(qLower)
+                        var snippet = ""
+                        var contentHit = false
+                        if (!nameHit && searchContents && qLower.isNotEmpty() && isSearchableTextFile(name, mime, size)) {
+                            snippet = searchDocumentTextSnippet(itemUri, qLower)
+                            contentHit = snippet.isNotEmpty()
+                        }
+                        if (nameHit || contentHit) {
+                            seenUris.add(uriStr)
+                            matches.put(
+                                JSONObject().apply {
+                                    put("id", "saf:$uriStr")
+                                    put("folder", "Downloads (App-Accessible)")
+                                    put("name", name)
+                                    put("relative_path", rel)
+                                    put("mime_type", mime)
+                                    put("size_bytes", size)
+                                    put("content_uri", uriStr)
+                                    if (snippet.isNotEmpty()) put("snippet", snippet)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         return matches to scanned
     }
 

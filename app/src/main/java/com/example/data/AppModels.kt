@@ -163,6 +163,14 @@ data class MountedPhoneFolder(
     val addedAtMs: Long = System.currentTimeMillis()
 )
 
+data class MountedPhoneFile(
+    val uri: String,
+    val displayName: String,
+    val mimeType: String = "",
+    val sizeBytes: Long = 0L,
+    val addedAtMs: Long = System.currentTimeMillis()
+)
+
 data class ServerConfig(
     val port: Int = 8080,
     val bindAllInterfaces: Boolean = true,
@@ -187,7 +195,8 @@ data class ServerConfig(
     val oauthSecurity: OAuthSecurityPolicy = OAuthSecurityPolicy(),
     val gestureAudioEnabled: Boolean = true,
     val gestureHapticsEnabled: Boolean = true,
-    val mountedPhoneFolders: List<MountedPhoneFolder> = emptyList()
+    val mountedPhoneFolders: List<MountedPhoneFolder> = emptyList(),
+    val mountedPhoneFiles: List<MountedPhoneFile> = emptyList()
 ) {
     fun effectiveBaseUrl(localIp: String, liveTunnelUrl: String = ""): String {
         val activeBuiltIn = liveTunnelUrl.trim().trimEnd('/')

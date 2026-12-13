@@ -91,4 +91,33 @@
     <string name="workflow_paste_google_services">Paste Firebase JSON</string>
     <string name="workflow_open_ai_keys">AI Keys</string>
     <string name="workflow_activate_firebase">Initialize Firebase AI</string>
+
+    <!-- Interactive SAF Permission Guide -->
+    <string name="saf_guide_open_button">SAF Guide</string>
+    <string name="saf_guide_banner_cta">Open Step-by-Step Guide</string>
+    <string name="saf_guide_title">SAF Storage Access Guide</string>
+    <string name="saf_guide_subtitle">Grant Downloads &amp; folder access without Android security warnings</string>
+    <string name="saf_guide_close_desc">Close SAF permission guide</string>
+    <string name="saf_guide_step_indicator">Step %1$d of %2$d</string>
+    <string name="saf_guide_back">Back</string>
+    <string name="saf_guide_next">Next Step</string>
+    <string name="saf_guide_done">Done</string>
+
+    <string name="saf_step1_tab">Why Blocked</string>
+    <string name="saf_step1_title">Why Android Blocks Root Downloads</string>
+    <string name="saf_step1_body">Android 11+ restricts folder-tree access on top-level Downloads, internal storage root, and Android/data to protect privacy. Tap the folders in the 3D simulator below to test which paths trigger a warning versus which grant safe access.</string>
+
+    <string name="saf_step2_tab">Pick Files</string>
+    <string name="saf_step2_title">Fastest Way: Pick Files &amp; APKs Inside Downloads</string>
+    <string name="saf_step2_body">Android lets you select individual or multiple files directly inside Downloads with zero security warnings. Long-press in the system picker to select multiple APKs, PDFs, or ZIPs at once.</string>
+    <string name="saf_step2_action">Launch File &amp; APK Picker</string>
+
+    <string name="saf_step3_tab">Subfolder</string>
+    <string name="saf_step3_title">Mount a Subfolder Inside Downloads</string>
+    <string name="saf_step3_body">Want Claude or AI tools to search an entire folder automatically? Open Downloads in the picker, tap the + New Folder icon (e.g. AI_Shared), open that subfolder, and tap USE THIS FOLDER.</string>
+    <string name="saf_step3_action">Launch Subfolder Picker</string>
+
+    <string name="saf_step4_tab">Verify</string>
+    <string name="saf_step4_title">Live Access &amp; Privacy Status</string>
+    <string name="saf_step4_body">All granted items use Android\'s official Storage Access Framework with zero broad storage permissions. You can revoke any file or folder in one tap on the dashboard anytime.</string>
 </resources>

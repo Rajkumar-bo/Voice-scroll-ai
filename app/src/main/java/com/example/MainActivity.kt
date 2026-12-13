@@ -78,6 +78,7 @@ import com.example.ui.components.AccessibilityInspectorSheet
 import com.example.ui.components.AnimatedContent3D
 import com.example.ui.components.CyberGrid3DBackground
 import com.example.ui.components.ProvideTilt3DSensor
+import com.example.ui.components.SafPermissionGuideSheet
 import com.example.ui.components.TunnelStatusHeaderBar
 import com.example.ui.components.UpdatePromptDialog
 import com.example.ui.components.press3D
@@ -203,6 +204,7 @@ private fun RemoteMcpAppShell(
 
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
+    var showSafPermissionGuide by rememberSaveable { mutableStateOf(false) }
 
     fun triggerGoogleSignIn() {
         if (isSigningIn) return
@@ -309,6 +311,22 @@ private fun RemoteMcpAppShell(
         }
     }
 
+    val pickPhoneFilesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            uris.forEach { uri ->
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            }
+            vm.mountPhoneFiles(uris)
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -365,6 +383,16 @@ private fun RemoteMcpAppShell(
             onClearGestures = vm::clearGestureVisualEvents,
             onOpenAccessibilitySettings = { launchSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
             onDismiss = vm::closeAccessibilityInspector
+        )
+    }
+
+    if (showSafPermissionGuide) {
+        SafPermissionGuideSheet(
+            mountedFolders = config.mountedPhoneFolders,
+            mountedFiles = config.mountedPhoneFiles,
+            onPickPhoneFiles = { pickPhoneFilesLauncher.launch(arrayOf("*/*")) },
+            onMountPhoneFolder = { mountPhoneFolderLauncher.launch(null) },
+            onDismiss = { showSafPermissionGuide = false }
         )
     }
 
@@ -544,8 +572,11 @@ private fun RemoteMcpAppShell(
                             onDismissVfsFeedback = vm::dismissVfsFeedback,
                             isPhoneSearching = isPhoneSearching,
                             phoneSearchResult = phoneSearchResult,
+                            onPickPhoneFiles = { pickPhoneFilesLauncher.launch(arrayOf("*/*")) },
+                            onRemovePhoneFile = vm::removePhoneFile,
                             onMountPhoneFolder = { mountPhoneFolderLauncher.launch(null) },
                             onRemovePhoneFolder = vm::removePhoneFolder,
+                            onOpenSafGuide = { showSafPermissionGuide = true },
                             onRunPhoneSearch = vm::runQuickPhoneSearch,
                             onClearPhoneSearchResult = vm::clearPhoneSearchResult
                         )

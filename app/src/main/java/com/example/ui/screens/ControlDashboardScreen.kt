@@ -175,8 +175,11 @@ fun ControlDashboardScreen(
     onDismissVfsFeedback: () -> Unit,
     isPhoneSearching: Boolean,
     phoneSearchResult: String?,
+    onPickPhoneFiles: () -> Unit,
+    onRemovePhoneFile: (String) -> Unit,
     onMountPhoneFolder: () -> Unit,
     onRemovePhoneFolder: (String) -> Unit,
+    onOpenSafGuide: () -> Unit,
     onRunPhoneSearch: (String, Boolean) -> Unit,
     onClearPhoneSearchResult: () -> Unit,
     modifier: Modifier = Modifier
@@ -303,10 +306,14 @@ fun ControlDashboardScreen(
             item {
                 PhoneSearchAccessCard(
                     mountedFolders = config.mountedPhoneFolders,
+                    mountedFiles = config.mountedPhoneFiles,
                     isSearching = isPhoneSearching,
                     searchResultText = phoneSearchResult,
+                    onPickPhoneFiles = onPickPhoneFiles,
+                    onRemovePhoneFile = onRemovePhoneFile,
                     onMountPhoneFolder = onMountPhoneFolder,
                     onRemovePhoneFolder = onRemovePhoneFolder,
+                    onOpenSafGuide = onOpenSafGuide,
                     onRunPhoneSearch = onRunPhoneSearch,
                     onClearSearchResult = onClearPhoneSearchResult
                 )

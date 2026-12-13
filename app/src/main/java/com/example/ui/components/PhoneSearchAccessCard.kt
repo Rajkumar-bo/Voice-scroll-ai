@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,10 +18,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.FolderShared
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -38,26 +44,35 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.data.MountedPhoneFile
 import com.example.data.MountedPhoneFolder
 import com.example.ui.theme.MonoFontFamily
 
 /**
- * 3D-animated dashboard card for managing Play-Policy-compliant Android SAF phone folder grants
- * (OpenDocumentTree) and testing universal Phone & APK MCP Search directly on-device.
+ * 3D-animated dashboard card for Play-Policy-compliant Android SAF file/APK picking
+ * (OpenMultipleDocuments — works directly inside Downloads with zero OS privacy block)
+ * and subfolder mounting (OpenDocumentTree), plus an on-device Phone & APK MCP search tester.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PhoneSearchAccessCard(
     mountedFolders: List<MountedPhoneFolder>,
+    mountedFiles: List<MountedPhoneFile>,
     isSearching: Boolean,
     searchResultText: String?,
+    onPickPhoneFiles: () -> Unit,
+    onRemovePhoneFile: (String) -> Unit,
     onMountPhoneFolder: () -> Unit,
     onRemovePhoneFolder: (String) -> Unit,
+    onOpenSafGuide: () -> Unit,
     onRunPhoneSearch: (query: String, searchInsideApks: Boolean) -> Unit,
     onClearSearchResult: () -> Unit,
     modifier: Modifier = Modifier
@@ -65,7 +80,8 @@ fun PhoneSearchAccessCard(
     var query by rememberSaveable { mutableStateOf("") }
     var deepApkScan by rememberSaveable { mutableStateOf(false) }
 
-    val accentColor = if (mountedFolders.isNotEmpty()) {
+    val hasMounts = mountedFolders.isNotEmpty() || mountedFiles.isNotEmpty()
+    val accentColor = if (hasMounts) {
         MaterialTheme.colorScheme.secondary
     } else {
         MaterialTheme.colorScheme.primary
@@ -109,7 +125,7 @@ fun PhoneSearchAccessCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Claude & AI clients can search installed APKs, APK archives, VFS, notifications, screen & mounted phone folders.",
+                        text = "Claude & AI clients can search installed APKs, APK archives, VFS, notifications, screen, and your picked files/folders.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
@@ -132,7 +148,7 @@ fun PhoneSearchAccessCard(
                 }
             }
 
-            // Mounted Phone Folders (SAF) section
+            // Pick Files / APKs & Mount Subfolder section
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -145,42 +161,150 @@ fun PhoneSearchAccessCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Mounted Phone Folders (${mountedFolders.size})",
+                            text = "Shared Files & Subfolders (${mountedFiles.size} • ${mountedFolders.size})",
                             style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                        Button(
-                            onClick = onMountPhoneFolder,
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)),
                             modifier = Modifier
-                                .press3D()
-                                .testTag("mount_phone_folder_button"),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                .press3D(pressScale = 0.94f)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onOpenSafGuide)
+                                .testTag("open_saf_guide_chip")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CreateNewFolder,
-                                contentDescription = "Mount a phone folder for MCP search",
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Mount Folder", style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Security,
+                                    contentDescription = stringResource(R.string.saf_guide_open_button),
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.saf_guide_open_button),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
                         }
                     }
 
-                    if (mountedFolders.isEmpty()) {
-                        Text(
-                            text = "Installed APKs, VFS files, screen & notifications are already searchable. Tap 'Mount Folder' to also let Claude/AI search Downloads, Documents, or any phone folder.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onPickPhoneFiles,
+                            modifier = Modifier
+                                .weight(1f)
+                                .press3D()
+                                .testTag("pick_phone_files_button"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FileOpen,
+                                contentDescription = "Pick files or APKs from Downloads",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Pick Files / APKs", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onMountPhoneFolder,
+                            modifier = Modifier
+                                .weight(1f)
+                                .press3D()
+                                .testTag("mount_phone_folder_button"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CreateNewFolder,
+                                contentDescription = "Mount a non-restricted phone subfolder",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Mount Subfolder", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
+                    }
+
+                    // Clickable Android 11+ privacy explanation launching the interactive SAF guide
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.40f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.38f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .press3D(pressScale = 0.98f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onOpenSafGuide)
+                            .testTag("saf_guide_banner_button")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Info,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Android blocks mounting the root Downloads folder directly. Tap 'Pick Files / APKs' for zero-warning Downloads access, or follow our interactive SAF walkthrough.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.saf_guide_banner_cta),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (mountedFolders.isNotEmpty() || mountedFiles.isNotEmpty()) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -209,6 +333,37 @@ fun PhoneSearchAccessCard(
                                     label = {
                                         Text(
                                             text = folder.displayName,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                )
+                            }
+                            mountedFiles.forEach { file ->
+                                InputChip(
+                                    selected = true,
+                                    onClick = { onRemovePhoneFile(file.uri) },
+                                    modifier = Modifier
+                                        .press3D()
+                                        .testTag("mounted_file_chip_${file.displayName}"),
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Description,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Remove ${file.displayName}",
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = file.displayName,
                                             style = MaterialTheme.typography.labelMedium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis

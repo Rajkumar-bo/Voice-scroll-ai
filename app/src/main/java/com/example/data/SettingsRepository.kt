@@ -63,6 +63,7 @@ class SettingsRepository(private val context: Context) {
         val GESTURE_AUDIO_ENABLED = booleanPreferencesKey("gesture_audio_enabled")
         val GESTURE_HAPTICS_ENABLED = booleanPreferencesKey("gesture_haptics_enabled")
         val MOUNTED_PHONE_FOLDERS_JSON = stringPreferencesKey("mounted_phone_folders_json")
+        val MOUNTED_PHONE_FILES_JSON = stringPreferencesKey("mounted_phone_files_json")
     }
 
     val configFlow: Flow<ServerConfig> = context.remoteMcpDataStore.data.map { prefs ->
@@ -130,7 +131,8 @@ class SettingsRepository(private val context: Context) {
             oauthSecurity = oauthPolicy,
             gestureAudioEnabled = prefs[Keys.GESTURE_AUDIO_ENABLED] ?: true,
             gestureHapticsEnabled = prefs[Keys.GESTURE_HAPTICS_ENABLED] ?: true,
-            mountedPhoneFolders = parseMountedFolders(prefs[Keys.MOUNTED_PHONE_FOLDERS_JSON].orEmpty())
+            mountedPhoneFolders = parseMountedFolders(prefs[Keys.MOUNTED_PHONE_FOLDERS_JSON].orEmpty()),
+            mountedPhoneFiles = parseMountedFiles(prefs[Keys.MOUNTED_PHONE_FILES_JSON].orEmpty())
         )
     }
 
@@ -182,6 +184,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.GESTURE_AUDIO_ENABLED] = updated.gestureAudioEnabled
             prefs[Keys.GESTURE_HAPTICS_ENABLED] = updated.gestureHapticsEnabled
             prefs[Keys.MOUNTED_PHONE_FOLDERS_JSON] = encodeMountedFolders(updated.mountedPhoneFolders)
+            prefs[Keys.MOUNTED_PHONE_FILES_JSON] = encodeMountedFiles(updated.mountedPhoneFiles)
         }
         AppStateRegistry.updateConfig(updated)
     }
@@ -211,6 +214,41 @@ class SettingsRepository(private val context: Context) {
                     put("uri", folder.uri)
                     put("displayName", folder.displayName)
                     put("addedAtMs", folder.addedAtMs)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun parseMountedFiles(raw: String): List<MountedPhoneFile> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val uri = obj.optString("uri").trim()
+                    if (uri.isEmpty()) continue
+                    val name = obj.optString("displayName").ifBlank { "Phone File" }
+                    val mime = obj.optString("mimeType", "")
+                    val size = obj.optLong("sizeBytes", 0L)
+                    val addedAt = obj.optLong("addedAtMs", System.currentTimeMillis())
+                    add(MountedPhoneFile(uri = uri, displayName = name, mimeType = mime, sizeBytes = size, addedAtMs = addedAt))
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeMountedFiles(files: List<MountedPhoneFile>): String {
+        val arr = JSONArray()
+        files.forEach { f ->
+            arr.put(
+                JSONObject().apply {
+                    put("uri", f.uri)
+                    put("displayName", f.displayName)
+                    put("mimeType", f.mimeType)
+                    put("sizeBytes", f.sizeBytes)
+                    put("addedAtMs", f.addedAtMs)
                 }
             )
         }
