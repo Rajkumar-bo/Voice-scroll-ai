@@ -89,8 +89,17 @@ import com.example.data.ServerRuntimeStats
 import com.example.data.TokenOptimizationLevel
 import com.example.data.TunnelMode
 import com.example.data.TunnelStatus
+import com.example.service.GestureVisualEvent
+import com.example.service.ScreenSnapshot
 import com.example.ui.components.AutonomousWorkflowCard
+import com.example.ui.components.DeviceScreenPreviewCard
+import com.example.ui.components.Floating3DDepthCard
+import com.example.ui.components.McpCore3DOrb
 import com.example.ui.components.VfsExplorerCard
+import com.example.ui.components.depthLayer3D
+import com.example.ui.components.entrance3D
+import com.example.ui.components.floating3D
+import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
 import com.example.update.UpdateCheckState
 import com.example.vfs.VfsEntry
@@ -125,15 +134,28 @@ fun ControlDashboardScreen(
     onSelectTokenOptimization: (TokenOptimizationLevel) -> Unit,
     onOpenConnectTab: () -> Unit,
     accessibilityTelemetry: com.example.service.AccessibilityTelemetry,
+    gestureVisualEvents: List<GestureVisualEvent>,
+    latestScreenSnapshot: ScreenSnapshot?,
+    onScanLiveScreen: () -> Unit,
+    onPreviewTap: (Float, Float) -> Unit,
+    onPreviewSwipe: (Float, Float, Float, Float) -> Unit,
+    onPreviewPinch: (Boolean) -> Unit,
+    onToggleGestureAudio: (Boolean) -> Unit,
+    onToggleGestureHaptics: (Boolean) -> Unit,
+    onClearGestureTrails: () -> Unit,
     onOpenAccessibilityInspector: () -> Unit,
     updateState: UpdateCheckState,
     onCheckForUpdates: () -> Unit,
     onOpenUpdatesSection: () -> Unit,
     onOpenUpdatePrompt: () -> Unit,
     workflowRuns: List<AutonomousWorkflowRun>,
+    workflowBackend: com.example.ai.AutonomousWorkflowEngine.WorkflowBackend,
+    firebaseImportFeedback: String?,
     onLaunchAutonomousWorkflow: (goal: String, dryRun: Boolean) -> Unit,
     onCancelAutonomousWorkflow: (runId: String?) -> Unit,
     onClearFinishedWorkflows: () -> Unit,
+    onImportGoogleServicesJson: (String) -> Unit,
+    onDismissFirebaseImportFeedback: () -> Unit,
     vfsState: VfsTelemetryState,
     vfsCurrentPath: String,
     vfsEntries: List<VfsEntry>,
@@ -160,8 +182,8 @@ fun ControlDashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 680.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             item {
                 AccountStatusBar(
@@ -218,12 +240,35 @@ fun ControlDashboardScreen(
             }
 
             item {
+                DeviceScreenPreviewCard(
+                    telemetry = accessibilityTelemetry,
+                    snapshot = latestScreenSnapshot,
+                    gestureEvents = gestureVisualEvents,
+                    gestureAudioEnabled = config.gestureAudioEnabled,
+                    gestureHapticsEnabled = config.gestureHapticsEnabled,
+                    onToggleGestureAudio = onToggleGestureAudio,
+                    onToggleGestureHaptics = onToggleGestureHaptics,
+                    onScanScreen = onScanLiveScreen,
+                    onPreviewTap = onPreviewTap,
+                    onPreviewSwipe = onPreviewSwipe,
+                    onPreviewPinch = onPreviewPinch,
+                    onClearGestures = onClearGestureTrails,
+                    onOpenInspector = onOpenAccessibilityInspector
+                )
+            }
+
+            item {
                 AutonomousWorkflowCard(
                     workflowRuns = workflowRuns,
                     readOnlyMode = config.readOnlyMode,
+                    workflowBackend = workflowBackend,
+                    firebaseImportFeedback = firebaseImportFeedback,
                     onLaunchWorkflow = onLaunchAutonomousWorkflow,
                     onCancelWorkflow = onCancelAutonomousWorkflow,
-                    onClearFinished = onClearFinishedWorkflows
+                    onClearFinished = onClearFinishedWorkflows,
+                    onImportGoogleServicesJson = onImportGoogleServicesJson,
+                    onDismissFirebaseFeedback = onDismissFirebaseImportFeedback,
+                    onOpenAiKeys = onOpenConnectTab
                 )
             }
 
@@ -313,18 +358,21 @@ private fun ServerPowerHeroCard(
         MaterialTheme.colorScheme.primary
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
+    Floating3DDepthCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .entrance3D(index = 1),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (stats.isRunning) {
-                MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            }
-        )
+        cornerRadius = 20.dp,
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        borderColor = if (stats.isRunning) {
+            MaterialTheme.colorScheme.secondary.copy(alpha = 0.58f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        accentColor = glowColor,
+        tiltMultiplier = 1.1f,
+        maxTiltDeg = 9.0f
     ) {
         Column(
             modifier = Modifier
@@ -347,7 +395,9 @@ private fun ServerPowerHeroCard(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .depthLayer3D(elevationLevel = 1.6f),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -405,16 +455,34 @@ private fun ServerPowerHeroCard(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Android Remote Control MCP",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Standalone on-device MCP server with built-in HTTPS tunnel for Claude, ChatGPT & Gemini.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .depthLayer3D(elevationLevel = 1.85f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Android Remote Control MCP",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Standalone on-device MCP server with built-in HTTPS tunnel for Claude, ChatGPT & Gemini.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                McpCore3DOrb(
+                    isLive = stats.isRunning,
+                    modifier = Modifier
+                        .size(90.dp)
+                        .depthLayer3D(elevationLevel = 3.0f)
+                        .floating3D(amplitudeDp = 4.dp, maxRotationDeg = 6f)
                 )
             }
 
@@ -422,6 +490,11 @@ private fun ServerPowerHeroCard(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .depthLayer3D(
+                        elevationLevel = 1.15f,
+                        castShadowColor = glowColor,
+                        cornerRadius = 14.dp
+                    )
                     .clip(MaterialTheme.shapes.medium)
                     .clickable(onClick = onCopyEndpoint),
                 shape = MaterialTheme.shapes.medium,
@@ -496,7 +569,9 @@ private fun ServerPowerHeroCard(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .depthLayer3D(elevationLevel = 0.95f)
                 ) {
                     Column(
                         modifier = Modifier
@@ -537,6 +612,7 @@ private fun ServerPowerHeroCard(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
+                                    .press3D()
                                     .testTag("copy_bearer_token_button"),
                                 contentPadding = PaddingValues(horizontal = 10.dp)
                             ) {
@@ -553,6 +629,7 @@ private fun ServerPowerHeroCard(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
+                                    .press3D()
                                     .testTag("copy_auth_url_button"),
                                 contentPadding = PaddingValues(horizontal = 10.dp)
                             ) {
@@ -589,7 +666,9 @@ private fun ServerPowerHeroCard(
                         )
                         OutlinedButton(
                             onClick = onStartTunnel,
-                            modifier = Modifier.padding(start = 8.dp)
+                            modifier = Modifier
+                                .padding(start = 8.dp)
+                                .press3D()
                         ) {
                             Text("Retry")
                         }
@@ -612,7 +691,9 @@ private fun ServerPowerHeroCard(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .depthLayer3D(elevationLevel = 1.9f),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Button(
@@ -620,6 +701,7 @@ private fun ServerPowerHeroCard(
                     modifier = Modifier
                         .weight(1f)
                         .height(50.dp)
+                        .press3D()
                         .testTag("server_toggle_button"),
                     shape = MaterialTheme.shapes.medium,
                     colors = if (stats.isRunning) {
@@ -650,6 +732,7 @@ private fun ServerPowerHeroCard(
                     onClick = onOpenConnectTab,
                     modifier = Modifier
                         .height(50.dp)
+                        .press3D()
                         .testTag("open_connect_guide_button"),
                     shape = MaterialTheme.shapes.medium
                 ) {
@@ -666,11 +749,18 @@ private fun OAuthApprovalBanner(
     onApprove: () -> Unit,
     onDeny: () -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
+    Floating3DDepthCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .entrance3D(index = 2),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.tertiary)
+        cornerRadius = 20.dp,
+        containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.92f),
+        borderColor = MaterialTheme.colorScheme.tertiary,
+        borderWidth = 1.5.dp,
+        accentColor = MaterialTheme.colorScheme.tertiary,
+        tiltMultiplier = 1.0f,
+        maxTiltDeg = 8.5f
     ) {
         Column(
             modifier = Modifier
@@ -686,9 +776,15 @@ private fun OAuthApprovalBanner(
                     imageVector = Icons.Rounded.VerifiedUser,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.tertiary,
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier
+                        .size(26.dp)
+                        .depthLayer3D(elevationLevel = 2.0f)
                 )
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .depthLayer3D(elevationLevel = 1.3f)
+                ) {
                     Text(
                         text = stringResource(R.string.oauth_approval_title),
                         style = MaterialTheme.typography.titleMedium,
@@ -701,6 +797,11 @@ private fun OAuthApprovalBanner(
                     )
                 }
                 Surface(
+                    modifier = Modifier.depthLayer3D(
+                        elevationLevel = 2.3f,
+                        castShadowColor = MaterialTheme.colorScheme.tertiary,
+                        cornerRadius = 14.dp
+                    ),
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surface
                 ) {
@@ -723,7 +824,9 @@ private fun OAuthApprovalBanner(
             )
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .depthLayer3D(elevationLevel = 1.6f),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
@@ -731,6 +834,7 @@ private fun OAuthApprovalBanner(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
+                        .press3D()
                         .testTag("deny_oauth_button")
                 ) {
                     Text(stringResource(R.string.deny))
@@ -740,6 +844,7 @@ private fun OAuthApprovalBanner(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
+                        .press3D()
                         .testTag("approve_oauth_button"),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.secondary,
@@ -756,7 +861,9 @@ private fun OAuthApprovalBanner(
 @Composable
 private fun MetricsStrip(stats: ServerRuntimeStats, config: ServerConfig) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .entrance3D(index = 2),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         MetricTile(
@@ -791,11 +898,15 @@ private fun MetricTile(
     accent: androidx.compose.ui.graphics.Color,
     modifier: Modifier = Modifier
 ) {
-    Surface(
+    Floating3DDepthCard(
         modifier = modifier,
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        cornerRadius = 14.dp,
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+        borderColor = MaterialTheme.colorScheme.outlineVariant,
+        accentColor = accent,
+        tiltMultiplier = 1.25f,
+        maxTiltDeg = 9.5f
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -804,13 +915,15 @@ private fun MetricTile(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.depthLayer3D(elevationLevel = 1.0f)
             )
             Text(
                 text = value,
                 style = MaterialTheme.typography.headlineSmall,
                 fontFamily = MonoFontFamily,
-                color = accent
+                color = accent,
+                modifier = Modifier.depthLayer3D(elevationLevel = 2.2f)
             )
         }
     }
@@ -826,18 +939,26 @@ private fun ReadinessChecklistCard(
     onOpenBatterySettings: () -> Unit,
     onRequestPostNotifications: () -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
+    Floating3DDepthCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .entrance3D(index = 5),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        cornerRadius = 20.dp,
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        borderColor = MaterialTheme.colorScheme.outlineVariant,
+        accentColor = MaterialTheme.colorScheme.primary,
+        tiltMultiplier = 0.9f,
+        maxTiltDeg = 7.5f
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .depthLayer3D(elevationLevel = 1.6f),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -850,6 +971,7 @@ private fun ReadinessChecklistCard(
                     onClick = onOpenAccessibilityInspector,
                     modifier = Modifier
                         .height(48.dp)
+                        .press3D()
                         .testTag("open_a11y_inspector_button"),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
                 ) {
@@ -921,6 +1043,8 @@ private fun ReadinessRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .depthLayer3D(elevationLevel = 0.95f)
+            .press3D(pressScale = 0.98f)
             .clip(MaterialTheme.shapes.medium)
             .clickable(onClick = onClick)
             .testTag(tag),
@@ -1007,11 +1131,17 @@ private fun QuickGuardrailsCard(
     onTogglePrivacy: (Boolean) -> Unit,
     onSelectTokenOptimization: (TokenOptimizationLevel) -> Unit
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
+    Floating3DDepthCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .entrance3D(index = 6),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        cornerRadius = 20.dp,
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        borderColor = MaterialTheme.colorScheme.outlineVariant,
+        accentColor = MaterialTheme.colorScheme.tertiary,
+        tiltMultiplier = 0.9f,
+        maxTiltDeg = 7.5f
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -1020,11 +1150,14 @@ private fun QuickGuardrailsCard(
             Text(
                 text = "Runtime Guardrails & Token Mode",
                 style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.depthLayer3D(elevationLevel = 1.6f)
             )
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .depthLayer3D(elevationLevel = 1.0f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -1127,18 +1260,26 @@ private fun AccountStatusBar(
     onSignInWithGoogle: () -> Unit,
     onSignOut: () -> Unit
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
+    Floating3DDepthCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .entrance3D(index = 0),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        cornerRadius = 16.dp,
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        borderColor = MaterialTheme.colorScheme.outlineVariant,
+        accentColor = if (isSignedIn) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+        tiltMultiplier = 0.85f,
+        maxTiltDeg = 7.5f
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .depthLayer3D(elevationLevel = 1.4f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {

@@ -251,6 +251,7 @@ class McpHttpServer(
                         it.status == WorkflowRunStatus.QUEUED || it.status == WorkflowRunStatus.RUNNING
                     }
                     val vfsState = AppStateRegistry.vfsState.value
+                    val aiBackend = AutonomousWorkflowEngine.resolveBackend(appContext)
                     val payload = JSONObject().apply {
                         put("status", "ok")
                         put("server", McpJsonRpcHandler.SERVER_NAME)
@@ -258,7 +259,9 @@ class McpHttpServer(
                         put("accessibility_connected", AppStateRegistry.accessibilityConnected.value)
                         put("privacy_mode", config.privacy.enabled)
                         put("auth_mode", config.authMode.name)
-                        put("autonomous_ai_enabled", true)
+                        put("autonomous_ai_enabled", aiBackend != AutonomousWorkflowEngine.WorkflowBackend.UNAVAILABLE)
+                        put("firebase_ai_ready", aiBackend == AutonomousWorkflowEngine.WorkflowBackend.FIREBASE_GEMINI)
+                        put("autonomous_ai_engine", aiBackend.id)
                         put("workspace_files_and_shell", true)
                         put("vfs_mounts", vfsState.mounts.size)
                         put("vfs_used_bytes", vfsState.usedBytes)

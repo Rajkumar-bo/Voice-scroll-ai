@@ -24,6 +24,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 
@@ -173,6 +174,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
                 cachedNodeCount = snapshot.nodeCount
             )
         }
+        AppStateRegistry.updateLatestScreenSnapshot(snapshot)
         return snapshot
     }
 
@@ -297,23 +299,58 @@ class RemoteControlAccessibilityService : AccessibilityService() {
     // ==================== REMOTE TOUCH & GESTURE SIMULATION ====================
 
     suspend fun performTap(x: Float, y: Float, durationMs: Long = 80L): Boolean {
+        return performTapInternal(x = x, y = y, durationMs = durationMs, emitVisual = true)
+    }
+
+    private suspend fun performTapInternal(
+        x: Float,
+        y: Float,
+        durationMs: Long,
+        emitVisual: Boolean
+    ): Boolean {
         val cx = clampX(x)
         val cy = clampY(y)
         val dur = durationMs.coerceIn(40L, 3000L)
         val path = Path().apply { moveTo(cx, cy) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        val label = if (dur >= 400L) "Long press (${cx.toInt()},${cy.toInt()}) ${dur}ms" else "Tap (${cx.toInt()},${cy.toInt()})"
-        return dispatchGestureSerialized(gesture, label, dur + 2000L)
+        val isLongPress = dur >= 400L
+        val label = if (isLongPress) "Long press (${cx.toInt()},${cy.toInt()}) ${dur}ms" else "Tap (${cx.toInt()},${cy.toInt()})"
+        val visualId = if (emitVisual) {
+            emitLiveGestureVisual(
+                type = if (isLongPress) GestureVisualType.LONG_PRESS else GestureVisualType.TAP,
+                label = label,
+                strokes = listOf(GestureStrokeSpec(listOf(GesturePoint(cx, cy)), 0L, dur)),
+                durationMs = dur,
+                holdDurationMs = if (isLongPress) dur else 0L
+            )
+        } else {
+            null
+        }
+        val ok = dispatchGestureSerialized(gesture, label, dur + 2000L)
+        visualId?.let { AppStateRegistry.completeGestureVisualEvent(it, ok) }
+        return ok
     }
 
     suspend fun performDoubleTap(x: Float, y: Float): Boolean {
         val cx = clampX(x)
         val cy = clampY(y)
-        val firstOk = performTap(cx, cy, 55L)
-        if (!firstOk) return false
+        val label = "Double tap (${cx.toInt()},${cy.toInt()})"
+        val visualId = emitLiveGestureVisual(
+            type = GestureVisualType.DOUBLE_TAP,
+            label = label,
+            strokes = listOf(GestureStrokeSpec(listOf(GesturePoint(cx, cy)), 0L, 220L)),
+            durationMs = 220L
+        )
+        val firstOk = performTapInternal(cx, cy, 55L, emitVisual = false)
+        if (!firstOk) {
+            AppStateRegistry.completeGestureVisualEvent(visualId, false)
+            return false
+        }
         delay(85L)
-        return performTap(cx, cy, 55L)
+        val secondOk = performTapInternal(cx, cy, 55L, emitVisual = false)
+        AppStateRegistry.completeGestureVisualEvent(visualId, secondOk)
+        return secondOk
     }
 
     suspend fun performSwipe(
@@ -334,11 +371,22 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return dispatchGestureSerialized(
-            gesture,
-            "Swipe (${sx.toInt()},${sy.toInt()})->(${ex.toInt()},${ey.toInt()})",
-            dur + 2000L
+        val label = "Swipe (${sx.toInt()},${sy.toInt()})->(${ex.toInt()},${ey.toInt()})"
+        val visualId = emitLiveGestureVisual(
+            type = GestureVisualType.SWIPE,
+            label = label,
+            strokes = listOf(
+                GestureStrokeSpec(
+                    points = listOf(GesturePoint(sx, sy), GesturePoint(ex, ey)),
+                    startTimeMs = 0L,
+                    durationMs = dur
+                )
+            ),
+            durationMs = dur
         )
+        val ok = dispatchGestureSerialized(gesture, label, dur + 2000L)
+        AppStateRegistry.completeGestureVisualEvent(visualId, ok)
+        return ok
     }
 
     /**
@@ -360,6 +408,19 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         val safeHold = holdMs.coerceIn(150L, 2000L)
         val safeDrag = dragMs.coerceIn(150L, 3000L)
         val label = "Drag (${sx.toInt()},${sy.toInt()})->(${ex.toInt()},${ey.toInt()})"
+        val visualId = emitLiveGestureVisual(
+            type = GestureVisualType.DRAG_DROP,
+            label = label,
+            strokes = listOf(
+                GestureStrokeSpec(
+                    points = listOf(GesturePoint(sx, sy), GesturePoint(ex, ey)),
+                    startTimeMs = 0L,
+                    durationMs = safeHold + safeDrag
+                )
+            ),
+            durationMs = safeHold + safeDrag,
+            holdDurationMs = safeHold
+        )
 
         val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val holdPath = Path().apply { moveTo(sx, sy) }
@@ -385,6 +446,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             val stroke = GestureDescription.StrokeDescription(path, 0L, safeHold + safeDrag)
             dispatchGestureAwaitInternal(GestureDescription.Builder().addStroke(stroke).build(), safeHold + safeDrag + 2000L)
         }
+        AppStateRegistry.completeGestureVisualEvent(visualId, ok)
         recordGestureTelemetry(label, ok)
         ok
     }
@@ -400,24 +462,36 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         val cy = clampY(centerY)
         val startOffset = if (zoomIn) spanPx * 0.2f else spanPx
         val endOffset = if (zoomIn) spanPx else spanPx * 0.2f
+        val p1Start = GesturePoint(clampX(cx - startOffset), cy)
+        val p1End = GesturePoint(clampX(cx - endOffset), cy)
+        val p2Start = GesturePoint(clampX(cx + startOffset), cy)
+        val p2End = GesturePoint(clampX(cx + endOffset), cy)
         val path1 = Path().apply {
-            moveTo(clampX(cx - startOffset), cy)
-            lineTo(clampX(cx - endOffset), cy)
+            moveTo(p1Start.x, p1Start.y)
+            lineTo(p1End.x, p1End.y)
         }
         val path2 = Path().apply {
-            moveTo(clampX(cx + startOffset), cy)
-            lineTo(clampX(cx + endOffset), cy)
+            moveTo(p2Start.x, p2Start.y)
+            lineTo(p2End.x, p2End.y)
         }
         val dur = durationMs.coerceIn(150L, 2000L)
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path1, 0L, dur))
             .addStroke(GestureDescription.StrokeDescription(path2, 0L, dur))
             .build()
-        return dispatchGestureSerialized(
-            gesture,
-            "Pinch ${if (zoomIn) "in" else "out"} (${cx.toInt()},${cy.toInt()})",
-            dur + 2000L
+        val label = "Pinch ${if (zoomIn) "in" else "out"} (${cx.toInt()},${cy.toInt()})"
+        val visualId = emitLiveGestureVisual(
+            type = if (zoomIn) GestureVisualType.PINCH_IN else GestureVisualType.PINCH_OUT,
+            label = label,
+            strokes = listOf(
+                GestureStrokeSpec(listOf(p1Start, p1End), 0L, dur),
+                GestureStrokeSpec(listOf(p2Start, p2End), 0L, dur)
+            ),
+            durationMs = dur
         )
+        val ok = dispatchGestureSerialized(gesture, label, dur + 2000L)
+        AppStateRegistry.completeGestureVisualEvent(visualId, ok)
+        return ok
     }
 
     /**
@@ -429,25 +503,36 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         val limited = strokes.take(MAX_CONCURRENT_STROKES)
         val builder = GestureDescription.Builder()
         var maxEndTime = 0L
+        val clampedStrokes = mutableListOf<GestureStrokeSpec>()
 
         for (spec in limited) {
             if (spec.points.isEmpty()) continue
             val path = Path()
-            val first = spec.points.first()
-            path.moveTo(clampX(first.x), clampY(first.y))
-            for (i in 1 until spec.points.size) {
-                val pt = spec.points[i]
-                path.lineTo(clampX(pt.x), clampY(pt.y))
+            val clampedPts = spec.points.map { GesturePoint(clampX(it.x), clampY(it.y)) }
+            val first = clampedPts.first()
+            path.moveTo(first.x, first.y)
+            for (i in 1 until clampedPts.size) {
+                val pt = clampedPts[i]
+                path.lineTo(pt.x, pt.y)
             }
             val startMs = spec.startTimeMs.coerceIn(0L, 5000L)
             val durMs = spec.durationMs.coerceIn(40L, 5000L)
             maxEndTime = maxOf(maxEndTime, startMs + durMs)
+            clampedStrokes.add(GestureStrokeSpec(clampedPts, startMs, durMs))
             builder.addStroke(GestureDescription.StrokeDescription(path, startMs, durMs))
         }
         if (maxEndTime == 0L) return false
 
         val label = "Custom gesture (${limited.size} stroke${if (limited.size == 1) "" else "s"}, ${maxEndTime}ms)"
-        return dispatchGestureSerialized(builder.build(), label, maxEndTime + 2500L)
+        val visualId = emitLiveGestureVisual(
+            type = GestureVisualType.MULTI_TOUCH,
+            label = label,
+            strokes = clampedStrokes,
+            durationMs = maxEndTime
+        )
+        val ok = dispatchGestureSerialized(builder.build(), label, maxEndTime + 2500L)
+        AppStateRegistry.completeGestureVisualEvent(visualId, ok)
+        return ok
     }
 
     // ==================== SEMANTIC NODE ACTIONS & TEXT INPUT ====================
@@ -463,6 +548,29 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         val matched = resolveTargetNode(root, target, x, y) ?: return false
 
         val normalized = actionName.trim().lowercase()
+        val bounds = Rect()
+        matched.getBoundsInScreen(bounds)
+        val visualId = if (bounds.width() > 0 && bounds.height() > 0 &&
+            normalized in listOf("click", "tap", "long_click", "long_press")
+        ) {
+            val isLong = normalized == "long_click" || normalized == "long_press"
+            emitLiveGestureVisual(
+                type = if (isLong) GestureVisualType.LONG_PRESS else GestureVisualType.NODE_CLICK,
+                label = "Node $normalized (${bounds.centerX()},${bounds.centerY()})",
+                strokes = listOf(
+                    GestureStrokeSpec(
+                        points = listOf(GesturePoint(bounds.centerX().toFloat(), bounds.centerY().toFloat())),
+                        startTimeMs = 0L,
+                        durationMs = if (isLong) 500L else 140L
+                    )
+                ),
+                durationMs = if (isLong) 500L else 140L,
+                holdDurationMs = if (isLong) 500L else 0L,
+                targetRefId = target?.takeIf { it.startsWith("@") }
+            )
+        } else {
+            null
+        }
         val ok = when (normalized) {
             "click", "tap" -> performOnSelfOrAncestor(matched, AccessibilityNodeInfo.ACTION_CLICK) { it.isClickable }
             "long_click", "long_press" -> performOnSelfOrAncestor(matched, AccessibilityNodeInfo.ACTION_LONG_CLICK) { it.isLongClickable }
@@ -485,6 +593,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             }
             else -> false
         }
+        visualId?.let { AppStateRegistry.completeGestureVisualEvent(it, ok) }
         recordGestureTelemetry("Node action: $normalized", ok)
         return ok
     }
@@ -705,6 +814,42 @@ class RemoteControlAccessibilityService : AccessibilityService() {
                 }
             }
         } ?: false
+    }
+
+    private fun emitLiveGestureVisual(
+        type: GestureVisualType,
+        label: String,
+        strokes: List<GestureStrokeSpec>,
+        durationMs: Long,
+        holdDurationMs: Long = 0L,
+        targetRefId: String? = null
+    ): String {
+        val (w, h) = getDisplayDimensions()
+        val id = UUID.randomUUID().toString()
+        val cfg = AppStateRegistry.config.value
+        GestureFeedbackEngine.playGestureFeedback(
+            context = this,
+            type = type,
+            audioEnabled = cfg.gestureAudioEnabled,
+            hapticsEnabled = cfg.gestureHapticsEnabled
+        )
+        AppStateRegistry.emitGestureVisualEvent(
+            GestureVisualEvent(
+                id = id,
+                type = type,
+                label = label,
+                strokes = strokes,
+                screenWidth = w,
+                screenHeight = h,
+                startedAtMs = System.currentTimeMillis(),
+                durationMs = durationMs.coerceAtLeast(80L),
+                holdDurationMs = holdDurationMs,
+                status = GestureVisualStatus.ACTIVE,
+                isLiveInjection = true,
+                targetRefId = targetRefId
+            )
+        )
+        return id
     }
 
     private fun recordGestureTelemetry(label: String, success: Boolean) {

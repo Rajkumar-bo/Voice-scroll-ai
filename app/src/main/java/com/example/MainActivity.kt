@@ -73,9 +73,15 @@ import com.example.data.CloudSyncRepository
 import com.example.data.CloudUiState
 import com.example.ui.AppDestination
 import com.example.ui.MainViewModel
+import androidx.compose.ui.graphics.Color
 import com.example.ui.components.AccessibilityInspectorSheet
+import com.example.ui.components.AnimatedContent3D
+import com.example.ui.components.CyberGrid3DBackground
+import com.example.ui.components.ProvideTilt3DSensor
 import com.example.ui.components.TunnelStatusHeaderBar
 import com.example.ui.components.UpdatePromptDialog
+import com.example.ui.components.press3D
+import com.example.ui.components.selected3DNavIcon
 import com.example.ui.screens.AiAgentScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ConnectAndToolsScreen
@@ -103,11 +109,13 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             RemoteMcpTheme(darkTheme = true) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    AppNavigationRoot()
+                ProvideTilt3DSensor {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background
+                    ) {
+                        AppNavigationRoot()
+                    }
                 }
             }
         }
@@ -125,10 +133,13 @@ private fun AppNavigationRoot() {
     val user = currentUser
 
     if (firebaseAvailable && user == null && !continueWithoutSignIn) {
-        AuthScreen(
-            onAuthSuccess = { /* AuthStateListener updates currentUser reactively */ },
-            onContinueWithoutSignIn = { continueWithoutSignIn = true }
-        )
+        Box(modifier = Modifier.fillMaxSize()) {
+            CyberGrid3DBackground(isServerLive = false)
+            AuthScreen(
+                onAuthSuccess = { /* AuthStateListener updates currentUser reactively */ },
+                onContinueWithoutSignIn = { continueWithoutSignIn = true }
+            )
+        }
     } else {
         // Key composition & ViewModel by uid (or local_guest) so signing in/out or switching accounts
         // cleanly creates/destroys Firestore listeners and never queries Firestore while signed out.
@@ -242,11 +253,15 @@ private fun RemoteMcpAppShell(
     val oneTimeClientSecret by vm.oneTimeClientSecret.collectAsStateWithLifecycle()
     val securityFeedback by vm.securityFeedback.collectAsStateWithLifecycle()
     val accessibilityTelemetry by vm.accessibilityTelemetry.collectAsStateWithLifecycle()
+    val gestureVisualEvents by vm.gestureVisualEvents.collectAsStateWithLifecycle()
+    val latestScreenSnapshot by vm.latestScreenSnapshot.collectAsStateWithLifecycle()
     val showAccessibilityInspector by vm.showAccessibilityInspector.collectAsStateWithLifecycle()
     val accessibilitySnapshot by vm.accessibilitySnapshot.collectAsStateWithLifecycle()
     val selectedNodeInspectionJson by vm.selectedNodeInspectionJson.collectAsStateWithLifecycle()
     val accessibilityTestStatus by vm.accessibilityTestStatus.collectAsStateWithLifecycle()
     val workflowRuns by vm.workflowRuns.collectAsStateWithLifecycle()
+    val workflowBackend by vm.workflowBackend.collectAsStateWithLifecycle()
+    val firebaseImportFeedback by vm.firebaseImportFeedback.collectAsStateWithLifecycle()
     val vfsState by vm.vfsState.collectAsStateWithLifecycle()
     val vfsCurrentPath by vm.vfsCurrentPath.collectAsStateWithLifecycle()
     val vfsEntries by vm.vfsEntries.collectAsStateWithLifecycle()
@@ -317,13 +332,21 @@ private fun RemoteMcpAppShell(
     if (showAccessibilityInspector) {
         AccessibilityInspectorSheet(
             telemetry = accessibilityTelemetry,
-            snapshot = accessibilitySnapshot,
+            snapshot = accessibilitySnapshot ?: latestScreenSnapshot,
+            gestureEvents = gestureVisualEvents,
+            gestureAudioEnabled = config.gestureAudioEnabled,
+            gestureHapticsEnabled = config.gestureHapticsEnabled,
+            onToggleGestureAudio = vm::toggleGestureAudio,
+            onToggleGestureHaptics = vm::toggleGestureHaptics,
             selectedNodeJson = selectedNodeInspectionJson,
             testStatus = accessibilityTestStatus,
             onInspectNodes = vm::scanLiveAccessibilityNodes,
             onSelectNode = vm::inspectAccessibilityNode,
             onClearSelectedNode = vm::clearSelectedNodeInspection,
             onRunGestureTest = vm::runAccessibilityGestureSelfTest,
+            onPreviewTap = vm::dispatchPreviewTap,
+            onPreviewSwipe = vm::dispatchPreviewSwipe,
+            onClearGestures = vm::clearGestureVisualEvents,
             onOpenAccessibilitySettings = { launchSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
             onDismiss = vm::closeAccessibilityInspector
         )
@@ -332,7 +355,10 @@ private fun RemoteMcpAppShell(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
+        CyberGrid3DBackground(isServerLive = stats.isRunning)
+
         Scaffold(
+            containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
                 TunnelStatusHeaderBar(
@@ -357,13 +383,17 @@ private fun RemoteMcpAppShell(
             },
             bottomBar = {
                 if (!useRail) {
-                    NavigationBar {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                    ) {
                         NAV_ITEMS.forEach { item ->
                             val selected = selectedDest == item.destination
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { vm.selectDestination(item.destination) },
-                                modifier = Modifier.testTag("nav_${item.destination.route}"),
+                                modifier = Modifier
+                                    .press3D(pressScale = 0.92f)
+                                    .testTag("nav_${item.destination.route}"),
                                 icon = {
                                     NavIconWithBadge(
                                         item = item,
@@ -388,13 +418,17 @@ private fun RemoteMcpAppShell(
                     .padding(innerPadding)
             ) {
                 if (useRail) {
-                    NavigationRail {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                    ) {
                         NAV_ITEMS.forEach { item ->
                             val selected = selectedDest == item.destination
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { vm.selectDestination(item.destination) },
-                                modifier = Modifier.testTag("nav_rail_${item.destination.route}"),
+                                modifier = Modifier
+                                    .press3D(pressScale = 0.92f)
+                                    .testTag("nav_rail_${item.destination.route}"),
                                 icon = {
                                     NavIconWithBadge(
                                         item = item,
@@ -413,7 +447,12 @@ private fun RemoteMcpAppShell(
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    when (selectedDest) {
+                    AnimatedContent3D(
+                        targetState = selectedDest,
+                        directionOf = { initial, target -> target.ordinal.compareTo(initial.ordinal) },
+                        label = "main_nav_3d"
+                    ) { dest ->
+                        when (dest) {
                         AppDestination.CONTROL -> ControlDashboardScreen(
                             config = config,
                             stats = stats,
@@ -449,15 +488,28 @@ private fun RemoteMcpAppShell(
                             onSelectTokenOptimization = vm::updateTokenOptimization,
                             onOpenConnectTab = { vm.selectDestination(AppDestination.CONNECT) },
                             accessibilityTelemetry = accessibilityTelemetry,
+                            gestureVisualEvents = gestureVisualEvents,
+                            latestScreenSnapshot = accessibilitySnapshot ?: latestScreenSnapshot,
+                            onScanLiveScreen = vm::scanLiveAccessibilityNodes,
+                            onPreviewTap = vm::dispatchPreviewTap,
+                            onPreviewSwipe = vm::dispatchPreviewSwipe,
+                            onPreviewPinch = vm::dispatchPreviewPinch,
+                            onToggleGestureAudio = vm::toggleGestureAudio,
+                            onToggleGestureHaptics = vm::toggleGestureHaptics,
+                            onClearGestureTrails = vm::clearGestureVisualEvents,
                             onOpenAccessibilityInspector = vm::openAccessibilityInspector,
                             updateState = updateState,
                             onCheckForUpdates = { vm.checkForAppUpdates() },
                             onOpenUpdatesSection = vm::openUpdatesSection,
                             onOpenUpdatePrompt = vm::openUpdatePromptNow,
                             workflowRuns = workflowRuns,
+                            workflowBackend = workflowBackend,
+                            firebaseImportFeedback = firebaseImportFeedback,
                             onLaunchAutonomousWorkflow = { goal, dryRun -> vm.launchAutonomousWorkflow(goal, dryRun) },
                             onCancelAutonomousWorkflow = vm::cancelAutonomousWorkflow,
                             onClearFinishedWorkflows = vm::clearFinishedWorkflowRuns,
+                            onImportGoogleServicesJson = vm::importGoogleServicesJson,
+                            onDismissFirebaseImportFeedback = vm::dismissFirebaseImportFeedback,
                             vfsState = vfsState,
                             vfsCurrentPath = vfsCurrentPath,
                             vfsEntries = vfsEntries,
@@ -583,6 +635,7 @@ private fun RemoteMcpAppShell(
                             onDismissOneTimeSecret = vm::dismissOneTimeClientSecret,
                             onDismissFeedback = vm::dismissSecurityFeedback
                         )
+                        }
                     }
                 }
             }
@@ -601,7 +654,8 @@ private fun NavIconWithBadge(
             if (pendingCount > 0) {
                 Badge { Text(pendingCount.toString()) }
             }
-        }
+        },
+        modifier = Modifier.selected3DNavIcon(selected)
     ) {
         Icon(
             imageVector = if (selected) item.selectedIcon else item.unselectedIcon,

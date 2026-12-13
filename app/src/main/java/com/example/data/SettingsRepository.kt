@@ -59,6 +59,9 @@ class SettingsRepository(private val context: Context) {
         val OAUTH_REFRESH_TTL_DAYS = intPreferencesKey("oauth_refresh_ttl_days")
         val OAUTH_ROTATE_REFRESH = booleanPreferencesKey("oauth_rotate_refresh")
         val OAUTH_CLIENTS_JSON = stringPreferencesKey("oauth_registered_clients_json")
+
+        val GESTURE_AUDIO_ENABLED = booleanPreferencesKey("gesture_audio_enabled")
+        val GESTURE_HAPTICS_ENABLED = booleanPreferencesKey("gesture_haptics_enabled")
     }
 
     val configFlow: Flow<ServerConfig> = context.remoteMcpDataStore.data.map { prefs ->
@@ -123,7 +126,9 @@ class SettingsRepository(private val context: Context) {
             githubUpdateToken = prefs[Keys.GITHUB_UPDATE_TOKEN] ?: "",
             autoCheckUpdatesOnLaunch = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             skippedUpdateTag = prefs[Keys.SKIPPED_UPDATE_TAG] ?: "",
-            oauthSecurity = oauthPolicy
+            oauthSecurity = oauthPolicy,
+            gestureAudioEnabled = prefs[Keys.GESTURE_AUDIO_ENABLED] ?: true,
+            gestureHapticsEnabled = prefs[Keys.GESTURE_HAPTICS_ENABLED] ?: true
         )
     }
 
@@ -172,6 +177,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.OAUTH_ACCESS_TTL_MIN] = updated.oauthSecurity.accessTokenTtlMinutes.coerceIn(5, 1440)
             prefs[Keys.OAUTH_REFRESH_TTL_DAYS] = updated.oauthSecurity.refreshTokenTtlDays.coerceIn(1, 90)
             prefs[Keys.OAUTH_ROTATE_REFRESH] = updated.oauthSecurity.rotateRefreshTokens
+            prefs[Keys.GESTURE_AUDIO_ENABLED] = updated.gestureAudioEnabled
+            prefs[Keys.GESTURE_HAPTICS_ENABLED] = updated.gestureHapticsEnabled
         }
         AppStateRegistry.updateConfig(updated)
     }

@@ -37,6 +37,12 @@ object AppStateRegistry {
     private val _accessibilityTelemetry = MutableStateFlow(com.example.service.AccessibilityTelemetry())
     val accessibilityTelemetry: StateFlow<com.example.service.AccessibilityTelemetry> = _accessibilityTelemetry.asStateFlow()
 
+    private val _gestureVisualEvents = MutableStateFlow<List<com.example.service.GestureVisualEvent>>(emptyList())
+    val gestureVisualEvents: StateFlow<List<com.example.service.GestureVisualEvent>> = _gestureVisualEvents.asStateFlow()
+
+    private val _latestScreenSnapshot = MutableStateFlow<com.example.service.ScreenSnapshot?>(null)
+    val latestScreenSnapshot: StateFlow<com.example.service.ScreenSnapshot?> = _latestScreenSnapshot.asStateFlow()
+
     private val _notificationListenerConnected = MutableStateFlow(false)
     val notificationListenerConnected: StateFlow<Boolean> = _notificationListenerConnected.asStateFlow()
 
@@ -96,6 +102,33 @@ object AppStateRegistry {
         transform: (com.example.service.AccessibilityTelemetry) -> com.example.service.AccessibilityTelemetry
     ) {
         _accessibilityTelemetry.update(transform)
+    }
+
+    fun emitGestureVisualEvent(event: com.example.service.GestureVisualEvent) {
+        _gestureVisualEvents.update { current ->
+            (listOf(event) + current.filterNot { it.id == event.id }).take(20)
+        }
+    }
+
+    fun completeGestureVisualEvent(id: String, success: Boolean) {
+        val nextStatus = if (success) {
+            com.example.service.GestureVisualStatus.COMPLETED
+        } else {
+            com.example.service.GestureVisualStatus.FAILED
+        }
+        _gestureVisualEvents.update { current ->
+            current.map { evt ->
+                if (evt.id == id) evt.copy(status = nextStatus) else evt
+            }
+        }
+    }
+
+    fun clearGestureVisualEvents() {
+        _gestureVisualEvents.value = emptyList()
+    }
+
+    fun updateLatestScreenSnapshot(snapshot: com.example.service.ScreenSnapshot) {
+        _latestScreenSnapshot.value = snapshot
     }
 
     fun setNotificationListenerConnected(connected: Boolean) {

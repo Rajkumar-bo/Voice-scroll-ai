@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
+import com.example.data.AiProvider
 import com.example.data.AppStateRegistry
 import com.example.data.AutonomousWorkflowRun
 import com.example.data.TokenOptimizationLevel
@@ -13,7 +14,6 @@ import com.example.mcp.McpToolExecutor
 import com.example.mcp.McpToolRegistry
 import com.example.service.RemoteControlAccessibilityService
 import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -33,11 +33,17 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 private const val TAG = "AutonomousWorkflow"
 private const val PRIMARY_MODEL = "gemini-4-hydrogen"
@@ -75,9 +81,39 @@ object AutonomousWorkflowEngine {
         "gemini_analyze_screen"
     )
 
+    enum class WorkflowBackend(val id: String, val label: String) {
+        FIREBASE_GEMINI("firebase-gemini", "Firebase AI (Gemini)"),
+        CLAUDE_API("claude-api", "Claude API"),
+        OPENAI_API("openai-api", "OpenAI API"),
+        UNAVAILABLE("unconfigured", "Not Configured")
+    }
+
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val runsById = ConcurrentHashMap<String, AutonomousWorkflowRun>()
+    private val okHttp = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    fun resolveBackend(context: Context): WorkflowBackend {
+        val firebaseReady = FirebaseRuntimeConfig.ensureInitialized(context)
+        val cfg = AppStateRegistry.config.value
+        return when {
+            cfg.activeAiProvider == AiProvider.CLAUDE_API && cfg.claudeApiKey.isNotBlank() -> WorkflowBackend.CLAUDE_API
+            cfg.activeAiProvider == AiProvider.CHATGPT_API && cfg.openAiApiKey.isNotBlank() -> WorkflowBackend.OPENAI_API
+            firebaseReady -> WorkflowBackend.FIREBASE_GEMINI
+            cfg.claudeApiKey.isNotBlank() -> WorkflowBackend.CLAUDE_API
+            cfg.openAiApiKey.isNotBlank() -> WorkflowBackend.OPENAI_API
+            else -> WorkflowBackend.UNAVAILABLE
+        }
+    }
+
+    private fun unconfiguredMessage(): String =
+        "On-device Firebase AI is not initialized in this APK build (missing google-services.json) and no Claude/OpenAI API key is set. " +
+            "Remote MCP clients can still call all 65 direct device, screen, file, Sandboxed VFS, and shell tools (scaffold_project, vfs_batch_write, write_file, read_screen, tap, run_shell) directly without run_autonomous_workflow. " +
+            "To enable on-device autonomous workflows: install the APK generated directly from AI Studio, set GOOGLE_SERVICES_JSON_BASE64 in GitHub Secrets, paste google-services.json on the Control dashboard, or add a Claude/OpenAI key in Connect -> AI Keys."
 
     private val stepDecisionSchema = Schema.obj(
         properties = mapOf(
@@ -286,20 +322,26 @@ object AutonomousWorkflowEngine {
         question: String,
         includeScreenshot: Boolean = false
     ): Result<String> {
-        ensureFirebaseAvailable(context)?.let { return Result.failure(IllegalStateException(it)) }
+        val backend = resolveBackend(context)
+        if (backend == WorkflowBackend.UNAVAILABLE) {
+            return Result.failure(IllegalStateException(unconfiguredMessage()))
+        }
 
         val svc = RemoteControlAccessibilityService.instance
         val config = AppStateRegistry.config.value
         val screenTree = svc?.readScreenTree(config.tokenOptimization, includeAllWindows = true)?.compactText
             ?: "Accessibility Service not connected; screen hierarchy unavailable."
 
-        val screenshotBitmap = if (includeScreenshot && svc != null) {
-            svc.captureScreenshotBase64(quality = 50).getOrNull()?.let { b64 ->
-                runCatching {
-                    val bytes = Base64.decode(b64, Base64.DEFAULT)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                }.getOrNull()
-            }
+        val screenshotBase64 = if (includeScreenshot && svc != null) {
+            svc.captureScreenshotBase64(quality = 50).getOrNull()
+        } else {
+            null
+        }
+        val screenshotBitmap = if (backend == WorkflowBackend.FIREBASE_GEMINI && !screenshotBase64.isNullOrBlank()) {
+            runCatching {
+                val bytes = Base64.decode(screenshotBase64, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.getOrNull()
         } else {
             null
         }
@@ -310,32 +352,42 @@ object AutonomousWorkflowEngine {
             appendLine("Question / Goal: ${question.ifBlank { "Describe what is currently on screen and suggest the next useful automation actions." }}")
             appendLine("\nCompact Screen Tree:\n${screenTree.take(6000)}")
             appendLine("\nAvailable key MCP screen tools: tap, double_tap, long_press, swipe, scroll, scroll_to_text, type_text, press_key_action, perform_node_action, inspect_node, press_back, press_home, launch_app.")
+            if (backend != WorkflowBackend.FIREBASE_GEMINI) {
+                appendLine("\nRespond ONLY with raw JSON matching: {\"screen_summary\":\"...\",\"answer\":\"...\",\"recommended_actions\":[{\"reason\":\"...\",\"tool_name\":\"...\",\"arguments_json\":\"{}\"}]}")
+            }
         }
 
         return try {
-            val (jsonStr, usedModel) = runWithFallback(primaryVisionModel, fallbackVisionModel) { model ->
-                val payload = content("user") {
-                    if (screenshotBitmap != null) image(screenshotBitmap)
-                    text(promptText)
+            val (jsonStr, usedModel) = when (backend) {
+                WorkflowBackend.FIREBASE_GEMINI -> runWithFallback(primaryVisionModel, fallbackVisionModel) { model ->
+                    val payload = content("user") {
+                        if (screenshotBitmap != null) image(screenshotBitmap)
+                        text(promptText)
+                    }
+                    val buf = StringBuilder()
+                    model.generateContentStream(payload).collect { chunk ->
+                        buf.append(chunk.text.orEmpty())
+                    }
+                    buf.toString()
                 }
-                val buf = StringBuilder()
-                model.generateContentStream(payload).collect { chunk ->
-                    buf.append(chunk.text.orEmpty())
-                }
-                buf.toString()
+                WorkflowBackend.CLAUDE_API -> requestClaudeJson(promptText)
+                WorkflowBackend.OPENAI_API -> requestOpenAiJson(promptText)
+                WorkflowBackend.UNAVAILABLE -> throw IllegalStateException(unconfiguredMessage())
             }
-            if (jsonStr.isBlank()) {
-                Result.failure(IllegalStateException("Gemini returned an empty screen analysis."))
+            val cleanJson = extractJsonObjectString(jsonStr)
+            if (cleanJson.isBlank()) {
+                Result.failure(IllegalStateException("AI model returned an empty screen analysis."))
             } else {
-                val parsed = JSONObject(jsonStr).apply {
+                val parsed = JSONObject(cleanJson).apply {
                     put("model", usedModel)
+                    put("backend", backend.id)
                     put("used_screenshot", screenshotBitmap != null)
                 }
                 Result.success(parsed.toString(2))
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Screen analysis timed out", e)
-            Result.failure(IllegalStateException("Gemini screen analysis timed out. Please try again."))
+            Result.failure(IllegalStateException("Screen analysis timed out. Please try again."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -351,11 +403,12 @@ object AutonomousWorkflowEngine {
         existingRun: AutonomousWorkflowRun,
         onProgress: ((AutonomousWorkflowRun) -> Unit)?
     ): AutonomousWorkflowRun {
-        ensureFirebaseAvailable(context)?.let { err ->
+        val backend = resolveBackend(context)
+        if (backend == WorkflowBackend.UNAVAILABLE) {
             val failed = existingRun.copy(
                 status = WorkflowRunStatus.FAILED,
-                activeStepSummary = "Firebase AI unavailable",
-                errorMessage = err,
+                activeStepSummary = "AI engine unconfigured",
+                errorMessage = unconfiguredMessage(),
                 completedAtMs = System.currentTimeMillis()
             )
             publishRun(failed)
@@ -365,7 +418,7 @@ object AutonomousWorkflowEngine {
 
         var current = existingRun.copy(
             status = WorkflowRunStatus.RUNNING,
-            activeStepSummary = if (existingRun.dryRun) "Drafting execution plan with Gemini..." else "Inspecting context & planning step 1..."
+            activeStepSummary = if (existingRun.dryRun) "Drafting execution plan with ${backend.label}..." else "Inspecting context & planning step 1 (${backend.label})..."
         )
         publishRun(current)
         onProgress?.invoke(current)
@@ -386,15 +439,17 @@ object AutonomousWorkflowEngine {
                         appendLine("\nCurrent Screen Snapshot:\n$screenHint")
                     }
                     appendLine("\nGoal to plan (DRY RUN - do NOT execute): ${current.goal}")
-                }
-                val (planJsonStr, usedModel) = runWithFallback(primaryPlanModel, fallbackPlanModel) { model ->
-                    val buf = StringBuilder()
-                    model.generateContentStream(prompt).collect { chunk ->
-                        buf.append(chunk.text.orEmpty())
+                    if (backend != WorkflowBackend.FIREBASE_GEMINI) {
+                        appendLine("\nRespond ONLY with raw JSON matching: {\"summary\":\"...\",\"steps\":[{\"thought\":\"...\",\"tool_name\":\"...\",\"arguments_json\":\"{}\"}]}")
                     }
-                    buf.toString()
                 }
-                val parsed = JSONObject(planJsonStr)
+                val (planJsonStr, usedModel) = requestStructuredJson(
+                    backend = backend,
+                    prompt = prompt,
+                    primary = primaryPlanModel,
+                    fallback = fallbackPlanModel
+                )
+                val parsed = JSONObject(extractJsonObjectString(planJsonStr))
                 val summary = parsed.optString("summary", "Generated autonomous workflow plan.")
                 val stepsArr = parsed.optJSONArray("steps") ?: JSONArray()
                 val plannedSteps = buildList {
@@ -436,7 +491,7 @@ object AutonomousWorkflowEngine {
                 currentCoroutineContext().ensureActive()
                 current = current.copy(
                     currentStep = step,
-                    activeStepSummary = "Step $step/${current.maxSteps}: Gemini reasoning..."
+                    activeStepSummary = "Step $step/${current.maxSteps}: ${backend.label} reasoning..."
                 )
                 publishRun(current)
                 onProgress?.invoke(current)
@@ -448,22 +503,25 @@ object AutonomousWorkflowEngine {
                         appendLine("\nExecution History & Tool Observations:\n$observations")
                     }
                     appendLine("\nDecide step $step of ${current.maxSteps}. Call the next MCP tool or return action='finish' with final_summary.")
+                    if (backend != WorkflowBackend.FIREBASE_GEMINI) {
+                        appendLine("Respond ONLY with raw JSON matching: {\"action\":\"call_tool\"|\"finish\",\"thought\":\"...\",\"tool_name\":\"...\",\"arguments_json\":\"{}\",\"final_summary\":\"...\"}")
+                    }
                 }
 
-                val (decisionJsonStr, usedModel) = runWithFallback(primaryStepModel, fallbackStepModel) { model ->
-                    val buf = StringBuilder()
-                    model.generateContentStream(stepPrompt).collect { chunk ->
-                        buf.append(chunk.text.orEmpty())
-                    }
-                    buf.toString()
-                }
+                val (decisionJsonStr, usedModel) = requestStructuredJson(
+                    backend = backend,
+                    prompt = stepPrompt,
+                    primary = primaryStepModel,
+                    fallback = fallbackStepModel
+                )
                 lastModel = usedModel
 
-                if (decisionJsonStr.isBlank()) {
-                    throw IllegalStateException("Gemini returned an empty planning response at step $step.")
+                val cleanJson = extractJsonObjectString(decisionJsonStr)
+                if (cleanJson.isBlank()) {
+                    throw IllegalStateException("AI model returned an empty planning response at step $step.")
                 }
 
-                val decision = JSONObject(decisionJsonStr)
+                val decision = JSONObject(cleanJson)
                 val action = decision.optString("action", "finish")
                 val thought = decision.optString("thought", "").trim()
                 val toolName = decision.optString("tool_name", "").trim()
@@ -631,14 +689,97 @@ object AutonomousWorkflowEngine {
         """.trimIndent()
     }
 
-    private fun ensureFirebaseAvailable(context: Context): String? {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            val init = runCatching { FirebaseApp.initializeApp(context) }.getOrNull()
-            if (init == null && FirebaseApp.getApps(context).isEmpty()) {
-                return "Firebase AI is not initialized in this build (missing google-services.json)."
+    private suspend fun requestStructuredJson(
+        backend: WorkflowBackend,
+        prompt: String,
+        primary: GenerativeModel,
+        fallback: GenerativeModel
+    ): Pair<String, String> {
+        return when (backend) {
+            WorkflowBackend.FIREBASE_GEMINI -> runWithFallback(primary, fallback) { model ->
+                val buf = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buf.append(chunk.text.orEmpty())
+                }
+                buf.toString()
+            }
+            WorkflowBackend.CLAUDE_API -> requestClaudeJson(prompt)
+            WorkflowBackend.OPENAI_API -> requestOpenAiJson(prompt)
+            WorkflowBackend.UNAVAILABLE -> throw IllegalStateException(unconfiguredMessage())
+        }
+    }
+
+    private suspend fun requestClaudeJson(prompt: String): Pair<String, String> = withContext(Dispatchers.IO) {
+        val cfg = AppStateRegistry.config.value
+        val apiKey = cfg.claudeApiKey.trim()
+        val modelName = cfg.claudeModel.ifBlank { "claude-sonnet-4-20250514" }
+        val payload = JSONObject().apply {
+            put("model", modelName)
+            put("max_tokens", 2048)
+            put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
+        }
+        val req = Request.Builder()
+            .url("https://api.anthropic.com/v1/messages")
+            .addHeader("x-api-key", apiKey)
+            .addHeader("anthropic-version", "2023-06-01")
+            .addHeader("content-type", "application/json")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        val text = okHttp.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Claude API HTTP ${resp.code}: ${body.take(220)}")
+            }
+            val arr = JSONObject(body).optJSONArray("content") ?: JSONArray()
+            buildString {
+                for (i in 0 until arr.length()) {
+                    val block = arr.optJSONObject(i)
+                    if (block?.optString("type") == "text") {
+                        append(block.optString("text"))
+                    }
+                }
             }
         }
-        return null
+        text to modelName
+    }
+
+    private suspend fun requestOpenAiJson(prompt: String): Pair<String, String> = withContext(Dispatchers.IO) {
+        val cfg = AppStateRegistry.config.value
+        val apiKey = cfg.openAiApiKey.trim()
+        val modelName = cfg.openAiModel.ifBlank { "gpt-4o-mini" }
+        val payload = JSONObject().apply {
+            put("model", modelName)
+            put("response_format", JSONObject().put("type", "json_object"))
+            put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
+        }
+        val req = Request.Builder()
+            .url("https://api.openai.com/v1/chat/completions")
+            .addHeader("Authorization", "Bearer $apiKey")
+            .addHeader("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        val text = okHttp.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("OpenAI API HTTP ${resp.code}: ${body.take(220)}")
+            }
+            JSONObject(body)
+                .getJSONArray("choices")
+                .getJSONObject(0)
+                .getJSONObject("message")
+                .optString("content", "")
+        }
+        text to modelName
+    }
+
+    private fun extractJsonObjectString(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("{") && trimmed.endsWith("}")) return trimmed
+        val first = trimmed.indexOf('{')
+        val last = trimmed.lastIndexOf('}')
+        return if (first >= 0 && last > first) trimmed.substring(first, last + 1) else trimmed
     }
 
     private fun publishRun(run: AutonomousWorkflowRun) {

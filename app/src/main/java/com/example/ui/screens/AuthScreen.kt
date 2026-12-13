@@ -49,9 +49,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
 import androidx.credentials.CredentialManager
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
+import com.example.ui.components.McpCore3DOrb
+import com.example.ui.components.card3DDepth
+import com.example.ui.components.entrance3D
+import com.example.ui.components.floating3D
+import com.example.ui.components.press3D
 
 @Composable
 fun AuthScreen(
@@ -85,7 +91,10 @@ fun AuthScreen(
     val glowPrimary = MaterialTheme.colorScheme.primary
     val glowSecondary = MaterialTheme.colorScheme.secondary
 
-    Scaffold(modifier = modifier.fillMaxSize()) { innerPadding ->
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = Color.Transparent
+    ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -117,9 +126,15 @@ fun AuthScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 460.dp),
+                    .widthIn(max = 460.dp)
+                    .entrance3D(index = 0)
+                    .card3DDepth(
+                        tiltMultiplier = 1.15f,
+                        cornerRadius = 26.dp,
+                        accentColor = MaterialTheme.colorScheme.primary
+                    ),
                 shape = MaterialTheme.shapes.extraLarge,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Column(
@@ -129,20 +144,12 @@ fun AuthScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(64.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Router,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(34.dp)
-                            )
-                        }
-                    }
+                    McpCore3DOrb(
+                        isLive = true,
+                        modifier = Modifier
+                            .size(116.dp)
+                            .floating3D(amplitudeDp = 5.dp, maxRotationDeg = 6f)
+                    )
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -168,17 +175,20 @@ fun AuthScreen(
                         FeatureBullet(
                             icon = Icons.Rounded.AutoAwesome,
                             title = "Claude, ChatGPT & Gemini Ready",
-                            subtitle = "On-device Streamable HTTP/SSE MCP server & built-in Gemini Agent"
+                            subtitle = "On-device Streamable HTTP/SSE MCP server & built-in Gemini Agent",
+                            modifier = Modifier.entrance3D(index = 1)
                         )
                         FeatureBullet(
                             icon = Icons.Rounded.Shield,
                             title = "Local PII Privacy Shield",
-                            subtitle = "Redacts emails, phones, cards & OTPs before leaving your phone"
+                            subtitle = "Redacts emails, phones, cards & OTPs before leaving your phone",
+                            modifier = Modifier.entrance3D(index = 2)
                         )
                         FeatureBullet(
                             icon = Icons.Rounded.CloudSync,
                             title = "Optional Cloud Sync",
-                            subtitle = "Sign in anytime to back up macros, preferences & audit history"
+                            subtitle = "Sign in anytime to back up macros, preferences & audit history",
+                            modifier = Modifier.entrance3D(index = 3)
                         )
                     }
 
@@ -227,6 +237,7 @@ fun AuthScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(52.dp)
+                                .press3D()
                                 .testTag("google_sign_in_button"),
                             shape = MaterialTheme.shapes.medium,
                             colors = ButtonDefaults.buttonColors(
@@ -256,6 +267,7 @@ fun AuthScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
+                                .press3D()
                                 .testTag("continue_without_sign_in_button"),
                             shape = MaterialTheme.shapes.medium
                         ) {
@@ -282,12 +294,13 @@ fun AuthScreen(
 private fun FeatureBullet(
     icon: ImageVector,
     title: String,
-    subtitle: String
+    subtitle: String,
+    modifier: Modifier = Modifier
 ) {
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier

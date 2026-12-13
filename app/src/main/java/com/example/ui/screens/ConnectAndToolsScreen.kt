@@ -88,6 +88,10 @@ import com.example.mcp.ClientConfigGenerator
 import com.example.mcp.ClientGuideSnippet
 import com.example.mcp.LoopbackTestResult
 import com.example.mcp.McpToolRegistry
+import com.example.ui.components.AnimatedContent3D
+import com.example.ui.components.Terminal3DWaveGrid
+import com.example.ui.components.card3DDepth
+import com.example.ui.components.entrance3D
 import com.example.ui.theme.MonoFontFamily
 import com.example.update.UpdateCheckState
 
@@ -213,40 +217,46 @@ fun ConnectAndToolsScreen(
                 }
             }
 
-            when (selectedSubTab) {
-                0 -> ClientsAndTunnelTab(
-                    config = config,
-                    stats = stats,
-                    authorizedClients = authorizedClients,
-                    loopbackTest = loopbackTest,
-                    isRunningSelfTest = isRunningSelfTest,
-                    onRunSelfTest = onRunSelfTest,
-                    onUpdatePort = onUpdatePort,
-                    onUpdateBindAll = onUpdateBindAll,
-                    onUpdateAuthMode = onUpdateAuthMode,
-                    onRegenerateToken = onRegenerateToken,
-                    onStartTunnel = onStartTunnel,
-                    onStopTunnel = onStopTunnel,
-                    onUpdateTunnel = onUpdateTunnel,
-                    onRevokeClient = onRevokeClient,
-                    onTriggerOAuthDemo = onTriggerOAuthDemo,
-                    onOpenSecurityVault = onOpenSecurityVault,
-                    onUpdateApiKeys = onUpdateApiKeys
-                )
-                1 -> McpToolsTab(
-                    config = config,
-                    onToggleTool = onToggleTool,
-                    onRunToolNow = onRunToolNow,
-                    onOpenInPlayground = onOpenInPlayground
-                )
-                else -> AppUpdatesTab(
-                    config = config,
-                    updateState = updateState,
-                    onCheckForUpdates = onCheckForUpdates,
-                    onSaveUpdateSettings = onSaveUpdateSettings,
-                    onOpenUpdatePrompt = onOpenUpdatePrompt,
-                    onClearSkippedVersion = onClearSkippedVersion
-                )
+            AnimatedContent3D(
+                targetState = selectedSubTab,
+                directionOf = { a, b -> b.compareTo(a) },
+                label = "connect_subtab_3d"
+            ) { tab ->
+                when (tab) {
+                    0 -> ClientsAndTunnelTab(
+                        config = config,
+                        stats = stats,
+                        authorizedClients = authorizedClients,
+                        loopbackTest = loopbackTest,
+                        isRunningSelfTest = isRunningSelfTest,
+                        onRunSelfTest = onRunSelfTest,
+                        onUpdatePort = onUpdatePort,
+                        onUpdateBindAll = onUpdateBindAll,
+                        onUpdateAuthMode = onUpdateAuthMode,
+                        onRegenerateToken = onRegenerateToken,
+                        onStartTunnel = onStartTunnel,
+                        onStopTunnel = onStopTunnel,
+                        onUpdateTunnel = onUpdateTunnel,
+                        onRevokeClient = onRevokeClient,
+                        onTriggerOAuthDemo = onTriggerOAuthDemo,
+                        onOpenSecurityVault = onOpenSecurityVault,
+                        onUpdateApiKeys = onUpdateApiKeys
+                    )
+                    1 -> McpToolsTab(
+                        config = config,
+                        onToggleTool = onToggleTool,
+                        onRunToolNow = onRunToolNow,
+                        onOpenInPlayground = onOpenInPlayground
+                    )
+                    else -> AppUpdatesTab(
+                        config = config,
+                        updateState = updateState,
+                        onCheckForUpdates = onCheckForUpdates,
+                        onSaveUpdateSettings = onSaveUpdateSettings,
+                        onOpenUpdatePrompt = onOpenUpdatePrompt,
+                        onClearSkippedVersion = onClearSkippedVersion
+                    )
+                }
             }
         }
     }
@@ -295,9 +305,16 @@ private fun ClientsAndTunnelTab(
         // Public HTTPS Tunnel URL Card (Top priority for linking Claude, ChatGPT & Gemini)
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .entrance3D(index = 0)
+                    .card3DDepth(
+                        tiltMultiplier = 1.0f,
+                        cornerRadius = 20.dp,
+                        accentColor = if (isHttpsLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+                    ),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)),
                 border = BorderStroke(
                     1.dp,
                     if (isHttpsLive) MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
@@ -308,6 +325,11 @@ private fun ClientsAndTunnelTab(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Terminal3DWaveGrid(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,

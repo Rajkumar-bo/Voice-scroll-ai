@@ -94,6 +94,14 @@ jobs:
             echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret."
           fi
 
+          if [ -f "app/google-services.json" ]; then
+            echo "FIREBASE_CONFIG_PRESENT=true" >> "$GITHUB_ENV"
+            echo "Verified app/google-services.json is present for Firebase AI & Auth."
+          else
+            echo "FIREBASE_CONFIG_PRESENT=false" >> "$GITHUB_ENV"
+            echo "::warning::app/google-services.json is missing. Add repository secret GOOGLE_SERVICES_JSON_BASE64 (base64 of app/google-services.json) or generate the APK from AI Studio to bundle Firebase AI."
+          fi
+
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > my-upload-key.jks
             echo "BUILD_TYPE=release" >> "$GITHUB_ENV"
@@ -204,7 +212,12 @@ jobs:
             printf -- '- **Version Name:** %s\n' "$APP_VERSION_NAME"
             printf -- '- **Version Code:** %s\n' "$APP_VERSION_CODE"
             printf -- '- **Commit:** `%s`\n' "$COMMIT_SHA"
-            printf -- '- **SHA-256:** `%s`\n\n' "$APK_SHA256"
+            printf -- '- **SHA-256:** `%s`\n' "$APK_SHA256"
+            if [ "${FIREBASE_CONFIG_PRESENT:-false}" = "true" ]; then
+              printf -- '- **Firebase AI Config:** Bundled (`app/google-services.json` included)\n\n'
+            else
+              printf -- '- **Firebase AI Config:** Missing (`GOOGLE_SERVICES_JSON_BASE64` secret not set — add secret, paste `google-services.json` in-app, or use Claude/OpenAI API keys in Connect -> AI Keys)\n\n'
+            fi
             printf '### Latest Change\n'
             (git log -1 --pretty=%B | head -n 5) || true
           } > release_notes.md
@@ -233,5 +246,6 @@ jobs:
             echo "- **APK:** \`${APK_NAME}\`"
             echo "- **Version:** \`${APP_VERSION_NAME}\` (Build \`${APP_VERSION_CODE}\`)"
             echo "- **SHA-256:** \`${APK_SHA256}\`"
+            echo "- **Firebase AI Bundled:** \`${FIREBASE_CONFIG_PRESENT:-false}\`"
             echo "- **Release:** https://github.com/${GH_REPO}/releases/tag/${TAG}"
           } >> "$GITHUB_STEP_SUMMARY"

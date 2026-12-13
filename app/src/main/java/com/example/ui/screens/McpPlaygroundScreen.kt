@@ -62,6 +62,10 @@ import com.example.data.ToolCategory
 import com.example.mcp.McpSchemaParser
 import com.example.mcp.McpToolRegistry
 import com.example.ui.PlaygroundLogEntry
+import com.example.ui.components.Terminal3DWaveGrid
+import com.example.ui.components.card3DDepth
+import com.example.ui.components.entrance3D
+import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
 
 @Composable
@@ -334,77 +338,91 @@ private fun PlaygroundHeaderCard(
 ) {
     val glowPrimary = MaterialTheme.colorScheme.primary
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .entrance3D(index = 0)
+            .card3DDepth(
+                tiltMultiplier = 1.0f,
+                cornerRadius = 20.dp,
+                accentColor = MaterialTheme.colorScheme.primary
+            ),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .drawBehind {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(glowPrimary.copy(alpha = 0.16f), glowPrimary.copy(alpha = 0f)),
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Terminal3DWaveGrid(
+                modifier = Modifier
+                    .matchParentSize()
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(glowPrimary.copy(alpha = 0.16f), glowPrimary.copy(alpha = 0f)),
+                                center = Offset(size.width * 0.9f, size.height * 0.2f),
+                                radius = size.width * 0.55f
+                            ),
                             center = Offset(size.width * 0.9f, size.height * 0.2f),
                             radius = size.width * 0.55f
-                        ),
-                        center = Offset(size.width * 0.9f, size.height * 0.2f),
-                        radius = size.width * 0.55f
-                    )
-                }
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                        )
+                    }
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(40.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Terminal,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Terminal,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                        Column {
+                            Text(
+                                text = "MCP Tool Playground",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Test all $totalTools local Android MCP tools with live output",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                    Column {
-                        Text(
-                            text = "MCP Tool Playground",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Test all $totalTools local Android MCP tools with live output",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                 }
-            }
 
-            OutlinedButton(
-                onClick = onRunDiagnosticSuite,
-                enabled = !isRunning,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .testTag("playground_run_diagnostic_suite")
-            ) {
-                Icon(Icons.Rounded.PlayCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Run Safe Read-Only Diagnostic Suite (7 Tools)")
+                OutlinedButton(
+                    onClick = onRunDiagnosticSuite,
+                    enabled = !isRunning,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .press3D()
+                        .testTag("playground_run_diagnostic_suite")
+                ) {
+                    Icon(Icons.Rounded.PlayCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Run Safe Read-Only Diagnostic Suite (7 Tools)")
+                }
             }
         }
     }

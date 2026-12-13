@@ -21,12 +21,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,6 +42,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.service.AccessibilityTelemetry
+import com.example.service.GestureVisualEvent
 import com.example.service.IndexedUiNode
 import com.example.service.ScreenSnapshot
 import com.example.ui.theme.MonoFontFamily
@@ -58,16 +67,25 @@ import com.example.ui.theme.MonoFontFamily
 fun AccessibilityInspectorSheet(
     telemetry: AccessibilityTelemetry,
     snapshot: ScreenSnapshot?,
+    gestureEvents: List<GestureVisualEvent>,
+    gestureAudioEnabled: Boolean,
+    gestureHapticsEnabled: Boolean,
+    onToggleGestureAudio: (Boolean) -> Unit,
+    onToggleGestureHaptics: (Boolean) -> Unit,
     selectedNodeJson: String?,
     testStatus: String?,
     onInspectNodes: () -> Unit,
     onSelectNode: (String) -> Unit,
     onClearSelectedNode: () -> Unit,
     onRunGestureTest: () -> Unit,
+    onPreviewTap: (Float, Float) -> Unit,
+    onPreviewSwipe: (Float, Float, Float, Float) -> Unit,
+    onClearGestures: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var selectedNodeRefId by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -296,6 +314,108 @@ fun AccessibilityInspectorSheet(
                 }
             }
 
+            // Interactive Device Screen Preview with Real-Time Gesture Overlay
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    DeviceScreenPreviewCanvas(
+                        telemetry = telemetry,
+                        snapshot = snapshot,
+                        gestureEvents = gestureEvents,
+                        showGestureOverlay = true,
+                        showNodeBounds = true,
+                        selectedNodeRefId = selectedNodeRefId,
+                        onTapNormalized = onPreviewTap,
+                        onSwipeNormalized = onPreviewSwipe,
+                        modifier = Modifier
+                            .width(120.dp)
+                            .testTag("inspector_device_screen_canvas")
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "LIVE GESTURE OVERLAY",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = MonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = gestureEvents.firstOrNull()?.label
+                                ?: "Tap or drag the screen preview to simulate gestures in real-time.",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = MonoFontFamily,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            FilterChip(
+                                selected = gestureAudioEnabled,
+                                onClick = { onToggleGestureAudio(!gestureAudioEnabled) },
+                                modifier = Modifier
+                                    .press3D()
+                                    .testTag("inspector_toggle_audio_chip"),
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (gestureAudioEnabled) {
+                                            Icons.AutoMirrored.Rounded.VolumeUp
+                                        } else {
+                                            Icons.AutoMirrored.Rounded.VolumeOff
+                                        },
+                                        contentDescription = "Toggle gesture audio click effects",
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                },
+                                label = { Text("Audio", style = MaterialTheme.typography.labelSmall) }
+                            )
+                            FilterChip(
+                                selected = gestureHapticsEnabled,
+                                onClick = { onToggleGestureHaptics(!gestureHapticsEnabled) },
+                                modifier = Modifier
+                                    .press3D()
+                                    .testTag("inspector_toggle_haptics_chip"),
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Vibration,
+                                        contentDescription = "Toggle gesture haptic feedback",
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                },
+                                label = { Text("Haptics", style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                        if (gestureEvents.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onClearGestures,
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .testTag("inspector_clear_gestures_button"),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                            ) {
+                                Text("Clear Trails (${gestureEvents.size})", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+
             if (!selectedNodeJson.isNullOrBlank()) {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
@@ -320,7 +440,10 @@ fun AccessibilityInspectorSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .clickable(onClick = onClearSelectedNode)
+                                    .clickable {
+                                        selectedNodeRefId = null
+                                        onClearSelectedNode()
+                                    }
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -347,11 +470,17 @@ fun AccessibilityInspectorSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 260.dp),
+                        .heightIn(max = 220.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(nodes, key = { it.refId }) { node ->
-                        InspectedNodeRow(node = node, onClick = { onSelectNode(node.refId) })
+                        InspectedNodeRow(
+                            node = node,
+                            onClick = {
+                                selectedNodeRefId = node.refId
+                                onSelectNode(node.refId)
+                            }
+                        )
                     }
                 }
             }

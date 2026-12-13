@@ -56,7 +56,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                     })
                     put(
                         "instructions",
-                        "On-device Android Remote Control MCP server with a dedicated Sandboxed Virtual File System (/projects, /scratch, /exports, /snapshots), embedded Firebase AI (Gemini), and sandboxed workspace shell (run_shell). Use vfs_status, scaffold_project, vfs_batch_write, write_file, patch_file, vfs_move_or_copy, vfs_snapshot, read_file, list_files, search_files, and export_project_zip to structure and save projects safely on device storage."
+                        "On-device Android Remote Control MCP server with a dedicated Sandboxed Virtual File System (/projects, /scratch, /exports, /snapshots), sandboxed workspace shell (run_shell), UI automation, and optional on-device autonomous AI workflows. Remote MCP clients should call vfs_status, scaffold_project, vfs_batch_write, write_file, patch_file, vfs_move_or_copy, vfs_snapshot, read_file, list_files, search_files, export_project_zip, run_shell, read_screen, and tap directly without needing run_autonomous_workflow."
                     )
                 }
                 logProtocolCall(clientSource, method, "Client initialized", start)

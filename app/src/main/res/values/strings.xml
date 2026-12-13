@@ -86,4 +86,9 @@
     <string name="vfs_restore_desc">Restore snapshot</string>
     <string name="vfs_delete_desc">Delete snapshot</string>
     <string name="vfs_activity_header">Recent Agent File Activity (%1$d)</string>
+    <string name="workflow_firebase_missing_title">Firebase AI not bundled in this APK</string>
+    <string name="workflow_firebase_missing_body">This APK was built without google-services.json. Remote MCP file, VFS, shell, and UI tools still work directly. To enable on-device autonomous workflows, install the APK generated directly from AI Studio, paste google-services.json below, or add a Claude/OpenAI key.</string>
+    <string name="workflow_paste_google_services">Paste Firebase JSON</string>
+    <string name="workflow_open_ai_keys">AI Keys</string>
+    <string name="workflow_activate_firebase">Initialize Firebase AI</string>
 </resources>

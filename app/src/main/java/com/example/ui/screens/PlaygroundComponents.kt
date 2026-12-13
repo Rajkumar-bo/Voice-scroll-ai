@@ -64,6 +64,8 @@ import com.example.data.ServerConfig
 import com.example.mcp.McpSchemaParser
 import com.example.mcp.ParamType
 import com.example.mcp.ToolParameterField
+import com.example.ui.components.card3DDepth
+import com.example.ui.components.entrance3D
 import com.example.ui.theme.MonoFontFamily
 import org.json.JSONObject
 
@@ -106,9 +108,16 @@ fun ToolParameterRunnerCard(
     }
 
     Card(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .entrance3D(index = 1)
+            .card3DDepth(
+                tiltMultiplier = 0.85f,
+                cornerRadius = 20.dp,
+                accentColor = MaterialTheme.colorScheme.primary
+            ),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)),
         border = BorderStroke(
             width = 1.dp,
             color = if (isDisabled || isBlockedByReadOnly) {

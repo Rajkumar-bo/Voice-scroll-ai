@@ -79,6 +79,10 @@ import com.example.data.OAuthScope
 import com.example.data.OAuthSecurityPolicy
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
+import com.example.ui.components.AnimatedContent3D
+import com.example.ui.components.SecurityShield3DPrism
+import com.example.ui.components.floating3D
+import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
 
 @Composable
@@ -196,42 +200,48 @@ fun SecurityAndTokensScreen(
                 }
             }
 
-            when (selectedSubTab) {
-                0 -> ClientsAndCredentialsTab(
-                    config = config,
-                    baseUrl = baseUrl,
-                    registeredClients = registeredClients,
-                    activeSessions = activeSessions,
-                    oneTimeSecret = oneTimeSecret,
-                    onUpdateAuthMode = onUpdateAuthMode,
-                    onRegenerateBearerToken = onRegenerateBearerToken,
-                    onOpenCreateClient = { showCreateClientDialog = true },
-                    onToggleClientEnabled = onToggleClientEnabled,
-                    onEditClientScopes = { editingScopesClient = it },
-                    onIssueLocalSession = { clientId ->
-                        onIssueLocalSession(clientId)
-                        selectedSubTab = 2
-                    },
-                    onRotateClientSecret = onRotateClientSecret,
-                    onDeleteClient = onDeleteClient,
-                    onDismissOneTimeSecret = onDismissOneTimeSecret
-                )
+            AnimatedContent3D(
+                targetState = selectedSubTab,
+                directionOf = { a, b -> b.compareTo(a) },
+                label = "security_subtab_3d"
+            ) { tab ->
+                when (tab) {
+                    0 -> ClientsAndCredentialsTab(
+                        config = config,
+                        baseUrl = baseUrl,
+                        registeredClients = registeredClients,
+                        activeSessions = activeSessions,
+                        oneTimeSecret = oneTimeSecret,
+                        onUpdateAuthMode = onUpdateAuthMode,
+                        onRegenerateBearerToken = onRegenerateBearerToken,
+                        onOpenCreateClient = { showCreateClientDialog = true },
+                        onToggleClientEnabled = onToggleClientEnabled,
+                        onEditClientScopes = { editingScopesClient = it },
+                        onIssueLocalSession = { clientId ->
+                            onIssueLocalSession(clientId)
+                            selectedSubTab = 2
+                        },
+                        onRotateClientSecret = onRotateClientSecret,
+                        onDeleteClient = onDeleteClient,
+                        onDismissOneTimeSecret = onDismissOneTimeSecret
+                    )
 
-                1 -> ScopesAndPolicyTab(
-                    policy = config.oauthSecurity,
-                    onToggleDefaultScope = onToggleDefaultScope,
-                    onUpdatePolicy = onUpdatePolicy
-                )
+                    1 -> ScopesAndPolicyTab(
+                        policy = config.oauthSecurity,
+                        onToggleDefaultScope = onToggleDefaultScope,
+                        onUpdatePolicy = onUpdatePolicy
+                    )
 
-                else -> ActiveSessionsTab(
-                    activeSessions = activeSessions,
-                    pendingApprovals = pendingApprovals,
-                    onApproveOAuth = onApproveOAuth,
-                    onDenyOAuth = onDenyOAuth,
-                    onTriggerDemoApproval = onTriggerDemoApproval,
-                    onRevokeSession = onRevokeSession,
-                    onRequestRevokeAll = { showRevokeAllConfirm = true }
-                )
+                    else -> ActiveSessionsTab(
+                        activeSessions = activeSessions,
+                        pendingApprovals = pendingApprovals,
+                        onApproveOAuth = onApproveOAuth,
+                        onDenyOAuth = onDenyOAuth,
+                        onTriggerDemoApproval = onTriggerDemoApproval,
+                        onRevokeSession = onRevokeSession,
+                        onRequestRevokeAll = { showRevokeAllConfirm = true }
+                    )
+                }
             }
         }
     }
@@ -294,7 +304,7 @@ private fun SecurityScreenTopHeader(
     val accent = MaterialTheme.colorScheme.primary
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Row(
@@ -317,13 +327,21 @@ private fun SecurityScreenTopHeader(
         ) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier.testTag("security_back_button")
+                modifier = Modifier
+                    .press3D()
+                    .testTag("security_back_button")
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Back"
                 )
             }
+            SecurityShield3DPrism(
+                isProtected = config.oauthSecurity.requirePkceS256,
+                modifier = Modifier
+                    .size(42.dp)
+                    .floating3D(amplitudeDp = 2.5.dp, maxRotationDeg = 5f)
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Security & Token Vault",

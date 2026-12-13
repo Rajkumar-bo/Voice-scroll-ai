@@ -178,7 +178,9 @@ data class ServerConfig(
     val githubUpdateToken: String = "",
     val autoCheckUpdatesOnLaunch: Boolean = true,
     val skippedUpdateTag: String = "",
-    val oauthSecurity: OAuthSecurityPolicy = OAuthSecurityPolicy()
+    val oauthSecurity: OAuthSecurityPolicy = OAuthSecurityPolicy(),
+    val gestureAudioEnabled: Boolean = true,
+    val gestureHapticsEnabled: Boolean = true
 ) {
     fun effectiveBaseUrl(localIp: String, liveTunnelUrl: String = ""): String {
         val activeBuiltIn = liveTunnelUrl.trim().trimEnd('/')

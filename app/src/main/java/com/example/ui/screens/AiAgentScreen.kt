@@ -68,6 +68,11 @@ import com.example.data.ChatMessage
 import com.example.data.CloudUiState
 import com.example.data.ServerConfig
 import com.example.data.ToolCallTrace
+import com.example.ui.components.AiNeural3DSphere
+import com.example.ui.components.card3DDepth
+import com.example.ui.components.entrance3D
+import com.example.ui.components.floating3D
+import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
 
 private val QUICK_PROMPTS = listOf(
@@ -191,7 +196,7 @@ fun AiAgentScreen(
         ) {
             // Provider Switcher Header
             Surface(
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Column(
@@ -207,13 +212,13 @@ fun AiAgentScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
+                            AiNeural3DSphere(
+                                isActive = isBusy,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .floating3D(amplitudeDp = 3.dp, maxRotationDeg = 5f)
                             )
                             Text(
                                 text = "On-Device MCP AI Agent",
@@ -226,7 +231,9 @@ fun AiAgentScreen(
                                     macroPrompt = draft
                                     showMacroDialog = true
                                 },
-                                modifier = Modifier.testTag("add_macro_button")
+                                modifier = Modifier
+                                    .press3D()
+                                    .testTag("add_macro_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
@@ -373,7 +380,7 @@ fun AiAgentScreen(
 
             // Input Composer
             Surface(
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
                 tonalElevation = 4.dp
             ) {
                 Row(
@@ -407,6 +414,7 @@ fun AiAgentScreen(
                         enabled = draft.isNotBlank() && !isBusy,
                         modifier = Modifier
                             .size(50.dp)
+                            .press3D()
                             .testTag("agent_send_button")
                     ) {
                         if (isBusy) {
@@ -442,7 +450,14 @@ private fun ChatMessageBubble(msg: ChatMessage) {
         }
 
         Surface(
-            modifier = Modifier.widthIn(max = 520.dp),
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .entrance3D(index = 0, initialRotationX = 12f, initialOffsetY = 20f)
+                .card3DDepth(
+                    tiltMultiplier = 0.65f,
+                    cornerRadius = 18.dp,
+                    accentColor = if (msg.isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+                ),
             shape = RoundedCornerShape(
                 topStart = 18.dp,
                 topEnd = 18.dp,
@@ -450,9 +465,9 @@ private fun ChatMessageBubble(msg: ChatMessage) {
                 bottomEnd = if (msg.isUser) 6.dp else 18.dp
             ),
             color = when {
-                msg.isUser -> MaterialTheme.colorScheme.primaryContainer
-                msg.isError -> MaterialTheme.colorScheme.errorContainer
-                else -> MaterialTheme.colorScheme.surface
+                msg.isUser -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+                msg.isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f)
+                else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
             },
             border = if (!msg.isUser) {
                 BorderStroke(
@@ -517,10 +532,15 @@ private fun ToolTraceCard(trace: ToolCallTrace) {
     Surface(
         modifier = Modifier
             .fillMaxWidth(0.94f)
+            .card3DDepth(
+                tiltMultiplier = 0.55f,
+                cornerRadius = 14.dp,
+                accentColor = if (trace.success) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+            )
             .clip(MaterialTheme.shapes.medium)
             .clickable { expanded = !expanded },
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.90f),
         border = BorderStroke(
             1.dp,
             if (trace.success) {

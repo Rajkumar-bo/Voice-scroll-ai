@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.ai.AutonomousWorkflowEngine
 import com.example.data.AutonomousWorkflowRun
 import com.example.data.WorkflowRunStatus
 import com.example.ui.theme.MonoFontFamily
@@ -74,14 +75,21 @@ private val WORKFLOW_PRESETS = listOf(
 fun AutonomousWorkflowCard(
     workflowRuns: List<AutonomousWorkflowRun>,
     readOnlyMode: Boolean,
+    workflowBackend: AutonomousWorkflowEngine.WorkflowBackend,
+    firebaseImportFeedback: String?,
     onLaunchWorkflow: (goal: String, dryRun: Boolean) -> Unit,
     onCancelWorkflow: (runId: String?) -> Unit,
     onClearFinished: () -> Unit,
+    onImportGoogleServicesJson: (String) -> Unit,
+    onDismissFirebaseFeedback: () -> Unit,
+    onOpenAiKeys: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var goalInput by rememberSaveable { mutableStateOf("") }
     var dryRun by rememberSaveable { mutableStateOf(false) }
     var expandedRunId by remember { mutableStateOf<String?>(null) }
+    var showFirebaseImportEditor by rememberSaveable { mutableStateOf(false) }
+    var googleServicesInput by rememberSaveable { mutableStateOf("") }
 
     val activeRuns = remember(workflowRuns) {
         workflowRuns.filter { it.status == WorkflowRunStatus.QUEUED || it.status == WorkflowRunStatus.RUNNING }
@@ -90,18 +98,21 @@ fun AutonomousWorkflowCard(
         workflowRuns.any { it.status != WorkflowRunStatus.QUEUED && it.status != WorkflowRunStatus.RUNNING }
     }
 
-    Card(
-        modifier = modifier.fillMaxWidth(),
+    Floating3DDepthCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .entrance3D(index = 3),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (activeRuns.isNotEmpty()) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            }
-        )
+        cornerRadius = 20.dp,
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        borderColor = if (activeRuns.isNotEmpty()) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant
+        },
+        accentColor = if (activeRuns.isNotEmpty()) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+        tiltMultiplier = 1.0f,
+        maxTiltDeg = 8.5f
     ) {
         Column(
             modifier = Modifier
@@ -119,21 +130,14 @@ fun AutonomousWorkflowCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                    Column {
+                    AiNeural3DSphere(
+                        isActive = activeRuns.isNotEmpty(),
+                        modifier = Modifier
+                            .size(52.dp)
+                            .depthLayer3D(elevationLevel = 3.0f)
+                            .floating3D(phaseOffset = 0.8f, amplitudeDp = 3.dp)
+                    )
+                    Column(modifier = Modifier.depthLayer3D(elevationLevel = 1.65f)) {
                         Text(
                             text = stringResource(R.string.workflow_card_title),
                             style = MaterialTheme.typography.titleMedium,
@@ -148,6 +152,7 @@ fun AutonomousWorkflowCard(
                 }
 
                 Surface(
+                    modifier = Modifier.depthLayer3D(elevationLevel = 1.85f),
                     shape = RoundedCornerShape(50),
                     color = if (activeRuns.isNotEmpty()) {
                         MaterialTheme.colorScheme.primaryContainer
@@ -167,14 +172,139 @@ fun AutonomousWorkflowCard(
                             )
                         }
                         Text(
-                            text = if (activeRuns.isNotEmpty()) "${activeRuns.size} ACTIVE" else "GEMINI AI",
+                            text = when {
+                                activeRuns.isNotEmpty() -> "${activeRuns.size} ACTIVE"
+                                workflowBackend == AutonomousWorkflowEngine.WorkflowBackend.FIREBASE_GEMINI -> "GEMINI AI"
+                                workflowBackend == AutonomousWorkflowEngine.WorkflowBackend.CLAUDE_API -> "CLAUDE AI"
+                                workflowBackend == AutonomousWorkflowEngine.WorkflowBackend.OPENAI_API -> "OPENAI AI"
+                                else -> "NEEDS CONFIG"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (activeRuns.isNotEmpty()) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.primary
+                            color = when {
+                                activeRuns.isNotEmpty() -> MaterialTheme.colorScheme.onPrimaryContainer
+                                workflowBackend == AutonomousWorkflowEngine.WorkflowBackend.UNAVAILABLE -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.primary
                             }
                         )
+                    }
+                }
+            }
+
+            if (!firebaseImportFeedback.isNullOrBlank()) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = firebaseImportFeedback,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onDismissFirebaseFeedback,
+                            modifier = Modifier.testTag("workflow_dismiss_fb_feedback")
+                        ) {
+                            Text(stringResource(R.string.vfs_close_desc))
+                        }
+                    }
+                }
+            }
+
+            if (workflowBackend == AutonomousWorkflowEngine.WorkflowBackend.UNAVAILABLE) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.workflow_firebase_missing_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Text(
+                            text = stringResource(R.string.workflow_firebase_missing_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showFirebaseImportEditor = !showFirebaseImportEditor },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("workflow_paste_google_services_button"),
+                                contentPadding = PaddingValues(horizontal = 10.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.workflow_paste_google_services),
+                                    maxLines = 1,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onOpenAiKeys,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("workflow_open_ai_keys_button"),
+                                contentPadding = PaddingValues(horizontal = 10.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.workflow_open_ai_keys),
+                                    maxLines = 1,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                        AnimatedVisibility(visible = showFirebaseImportEditor) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = googleServicesInput,
+                                    onValueChange = { googleServicesInput = it },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("workflow_google_services_input"),
+                                    label = { Text("google-services.json") },
+                                    placeholder = { Text("{\"project_info\":{...},\"client\":[...]}") },
+                                    minLines = 3,
+                                    maxLines = 6,
+                                    shape = MaterialTheme.shapes.medium
+                                )
+                                Button(
+                                    onClick = {
+                                        onImportGoogleServicesJson(googleServicesInput)
+                                        googleServicesInput = ""
+                                        showFirebaseImportEditor = false
+                                    },
+                                    enabled = googleServicesInput.isNotBlank(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("workflow_save_google_services_button")
+                                ) {
+                                    Text(stringResource(R.string.workflow_activate_firebase))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -184,6 +314,7 @@ fun AutonomousWorkflowCard(
                 onValueChange = { goalInput = it },
                 modifier = Modifier
                     .fillMaxWidth()
+                    .depthLayer3D(elevationLevel = 0.9f)
                     .testTag("workflow_goal_input"),
                 label = { Text(stringResource(R.string.workflow_goal_label)) },
                 placeholder = { Text(stringResource(R.string.workflow_goal_placeholder)) },
@@ -208,7 +339,9 @@ fun AutonomousWorkflowCard(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .depthLayer3D(elevationLevel = 1.75f),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -237,6 +370,7 @@ fun AutonomousWorkflowCard(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
+                        .press3D()
                         .testTag("workflow_run_button"),
                     shape = MaterialTheme.shapes.medium,
                     contentPadding = PaddingValues(horizontal = 12.dp)
@@ -261,6 +395,7 @@ fun AutonomousWorkflowCard(
                         onClick = { onCancelWorkflow(null) },
                         modifier = Modifier
                             .height(48.dp)
+                            .press3D()
                             .testTag("workflow_stop_all_button"),
                         shape = MaterialTheme.shapes.medium,
                         colors = ButtonDefaults.outlinedButtonColors(

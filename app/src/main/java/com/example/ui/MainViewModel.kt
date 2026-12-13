@@ -14,6 +14,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.ai.AgentStepCallbacks
 import com.example.ai.AiAgentOrchestrator
+import com.example.ai.AutonomousWorkflowEngine
+import com.example.ai.FirebaseRuntimeConfig
 import com.example.data.AiProvider
 import com.example.data.AppStateRegistry
 import com.example.data.AuditLogEntry
@@ -45,6 +47,12 @@ import com.example.mcp.WorkspaceFileManager
 import com.example.security.OAuthManager
 import com.example.security.PiiPrivacyEngine
 import com.example.service.AccessibilityNodeInspector
+import com.example.service.GestureFeedbackEngine
+import com.example.service.GesturePoint
+import com.example.service.GestureStrokeSpec
+import com.example.service.GestureVisualEvent
+import com.example.service.GestureVisualStatus
+import com.example.service.GestureVisualType
 import com.example.service.McpServerService
 import com.example.service.RemoteControlAccessibilityService
 import com.example.service.RemoteNotificationListenerService
@@ -140,6 +148,8 @@ class MainViewModel(
     val authorizedClients = AppStateRegistry.authorizedClients
     val registeredOAuthClients = AppStateRegistry.registeredOAuthClients
     val accessibilityTelemetry = AppStateRegistry.accessibilityTelemetry
+    val gestureVisualEvents = AppStateRegistry.gestureVisualEvents
+    val latestScreenSnapshot = AppStateRegistry.latestScreenSnapshot
     val workflowRuns = AppStateRegistry.workflowRuns
     val vfsState = AppStateRegistry.vfsState
 
@@ -154,6 +164,12 @@ class MainViewModel(
 
     private val _vfsFeedback = MutableStateFlow<String?>(null)
     val vfsFeedback: StateFlow<String?> = _vfsFeedback.asStateFlow()
+
+    private val _workflowBackend = MutableStateFlow(AutonomousWorkflowEngine.resolveBackend(appContext))
+    val workflowBackend: StateFlow<AutonomousWorkflowEngine.WorkflowBackend> = _workflowBackend.asStateFlow()
+
+    private val _firebaseImportFeedback = MutableStateFlow<String?>(null)
+    val firebaseImportFeedback: StateFlow<String?> = _firebaseImportFeedback.asStateFlow()
 
     // Two-tier Flow error handling unwrapping FirebaseFirestoreException from CancellationException.
     // Strictly gated behind non-blank authenticated UID — zero Firestore listeners in Local Mode.
@@ -317,6 +333,7 @@ class MainViewModel(
 
             settingsRepo.configFlow.collect { latest ->
                 AppStateRegistry.updateConfig(latest)
+                _workflowBackend.value = AutonomousWorkflowEngine.resolveBackend(appContext)
                 runPrivacySandbox(_privacySandbox.value.sampleInput, latest)
             }
         }
@@ -750,6 +767,194 @@ class MainViewModel(
         }
     }
 
+    fun dispatchPreviewTap(normX: Float, normY: Float) {
+        val svc = RemoteControlAccessibilityService.instance
+        if (svc != null) {
+            viewModelScope.launch {
+                val (w, h) = svc.getDisplayDimensions()
+                val px = (normX.coerceIn(0.02f, 0.98f) * w)
+                val py = (normY.coerceIn(0.02f, 0.98f) * h)
+                val ok = svc.performTap(x = px, y = py, durationMs = 90L)
+                _accessibilityTestStatus.value = if (ok) {
+                    "Live tap injected at (${px.toInt()}, ${py.toInt()})."
+                } else {
+                    "Live tap at (${px.toInt()}, ${py.toInt()}) was cancelled."
+                }
+            }
+        } else {
+            val dm = appContext.resources.displayMetrics
+            val w = dm.widthPixels.coerceAtLeast(1080)
+            val h = dm.heightPixels.coerceAtLeast(2400)
+            val px = normX.coerceIn(0.02f, 0.98f) * w
+            val py = normY.coerceIn(0.02f, 0.98f) * h
+            val id = UUID.randomUUID().toString()
+            val cfg = config.value
+            GestureFeedbackEngine.playGestureFeedback(
+                context = appContext,
+                type = GestureVisualType.TAP,
+                audioEnabled = cfg.gestureAudioEnabled,
+                hapticsEnabled = cfg.gestureHapticsEnabled
+            )
+            AppStateRegistry.emitGestureVisualEvent(
+                GestureVisualEvent(
+                    id = id,
+                    type = GestureVisualType.TAP,
+                    label = "Preview tap (${px.toInt()},${py.toInt()})",
+                    strokes = listOf(GestureStrokeSpec(listOf(GesturePoint(px, py)), 0L, 260L)),
+                    screenWidth = w,
+                    screenHeight = h,
+                    durationMs = 260L,
+                    status = GestureVisualStatus.ACTIVE,
+                    isLiveInjection = false
+                )
+            )
+            viewModelScope.launch {
+                delay(260L)
+                AppStateRegistry.completeGestureVisualEvent(id, true)
+            }
+            _accessibilityTestStatus.value = "Visual preview tap at (${px.toInt()}, ${py.toInt()}). Enable Accessibility for live OS touch injection."
+        }
+    }
+
+    fun dispatchPreviewSwipe(startNormX: Float, startNormY: Float, endNormX: Float, endNormY: Float) {
+        val svc = RemoteControlAccessibilityService.instance
+        if (svc != null) {
+            viewModelScope.launch {
+                val (w, h) = svc.getDisplayDimensions()
+                val sx = startNormX.coerceIn(0.02f, 0.98f) * w
+                val sy = startNormY.coerceIn(0.02f, 0.98f) * h
+                val ex = endNormX.coerceIn(0.02f, 0.98f) * w
+                val ey = endNormY.coerceIn(0.02f, 0.98f) * h
+                val ok = svc.performSwipe(sx, sy, ex, ey, durationMs = 360L)
+                _accessibilityTestStatus.value = if (ok) {
+                    "Live swipe injected (${sx.toInt()},${sy.toInt()})->(${ex.toInt()},${ey.toInt()})."
+                } else {
+                    "Live swipe was cancelled by the system."
+                }
+            }
+        } else {
+            val dm = appContext.resources.displayMetrics
+            val w = dm.widthPixels.coerceAtLeast(1080)
+            val h = dm.heightPixels.coerceAtLeast(2400)
+            val sx = startNormX.coerceIn(0.02f, 0.98f) * w
+            val sy = startNormY.coerceIn(0.02f, 0.98f) * h
+            val ex = endNormX.coerceIn(0.02f, 0.98f) * w
+            val ey = endNormY.coerceIn(0.02f, 0.98f) * h
+            val id = UUID.randomUUID().toString()
+            val cfg = config.value
+            GestureFeedbackEngine.playGestureFeedback(
+                context = appContext,
+                type = GestureVisualType.SWIPE,
+                audioEnabled = cfg.gestureAudioEnabled,
+                hapticsEnabled = cfg.gestureHapticsEnabled
+            )
+            AppStateRegistry.emitGestureVisualEvent(
+                GestureVisualEvent(
+                    id = id,
+                    type = GestureVisualType.SWIPE,
+                    label = "Preview swipe (${sx.toInt()},${sy.toInt()})->(${ex.toInt()},${ey.toInt()})",
+                    strokes = listOf(GestureStrokeSpec(listOf(GesturePoint(sx, sy), GesturePoint(ex, ey)), 0L, 420L)),
+                    screenWidth = w,
+                    screenHeight = h,
+                    durationMs = 420L,
+                    status = GestureVisualStatus.ACTIVE,
+                    isLiveInjection = false
+                )
+            )
+            viewModelScope.launch {
+                delay(420L)
+                AppStateRegistry.completeGestureVisualEvent(id, true)
+            }
+            _accessibilityTestStatus.value = "Visual preview swipe rendered. Enable Accessibility for live OS touch injection."
+        }
+    }
+
+    fun dispatchPreviewPinch(zoomIn: Boolean) {
+        val svc = RemoteControlAccessibilityService.instance
+        if (svc != null) {
+            viewModelScope.launch {
+                val (w, h) = svc.getDisplayDimensions()
+                val ok = svc.performPinchZoom(w * 0.5f, h * 0.5f, zoomIn = zoomIn, spanPx = w * 0.28f, durationMs = 440L)
+                _accessibilityTestStatus.value = if (ok) {
+                    "Live pinch ${if (zoomIn) "in" else "out"} injected."
+                } else {
+                    "Live pinch gesture was cancelled."
+                }
+            }
+        } else {
+            val dm = appContext.resources.displayMetrics
+            val w = dm.widthPixels.coerceAtLeast(1080)
+            val h = dm.heightPixels.coerceAtLeast(2400)
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val span = w * 0.30f
+            val startOff = if (zoomIn) span * 0.22f else span
+            val endOff = if (zoomIn) span else span * 0.22f
+            val id = UUID.randomUUID().toString()
+            val pinchType = if (zoomIn) GestureVisualType.PINCH_IN else GestureVisualType.PINCH_OUT
+            val cfg = config.value
+            GestureFeedbackEngine.playGestureFeedback(
+                context = appContext,
+                type = pinchType,
+                audioEnabled = cfg.gestureAudioEnabled,
+                hapticsEnabled = cfg.gestureHapticsEnabled
+            )
+            AppStateRegistry.emitGestureVisualEvent(
+                GestureVisualEvent(
+                    id = id,
+                    type = pinchType,
+                    label = "Preview pinch ${if (zoomIn) "in" else "out"} (${cx.toInt()},${cy.toInt()})",
+                    strokes = listOf(
+                        GestureStrokeSpec(listOf(GesturePoint(cx - startOff, cy), GesturePoint(cx - endOff, cy)), 0L, 480L),
+                        GestureStrokeSpec(listOf(GesturePoint(cx + startOff, cy), GesturePoint(cx + endOff, cy)), 0L, 480L)
+                    ),
+                    screenWidth = w,
+                    screenHeight = h,
+                    durationMs = 480L,
+                    status = GestureVisualStatus.ACTIVE,
+                    isLiveInjection = false
+                )
+            )
+            viewModelScope.launch {
+                delay(480L)
+                AppStateRegistry.completeGestureVisualEvent(id, true)
+            }
+            _accessibilityTestStatus.value = "Visual preview pinch rendered. Enable Accessibility for live OS touch injection."
+        }
+    }
+
+    fun toggleGestureAudio(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(gestureAudioEnabled = enabled) }
+        }
+        if (enabled) {
+            GestureFeedbackEngine.playGestureFeedback(
+                context = appContext,
+                type = GestureVisualType.TAP,
+                audioEnabled = true,
+                hapticsEnabled = false
+            )
+        }
+    }
+
+    fun toggleGestureHaptics(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(gestureHapticsEnabled = enabled) }
+        }
+        if (enabled) {
+            GestureFeedbackEngine.playGestureFeedback(
+                context = appContext,
+                type = GestureVisualType.TAP,
+                audioEnabled = false,
+                hapticsEnabled = true
+            )
+        }
+    }
+
+    fun clearGestureVisualEvents() {
+        AppStateRegistry.clearGestureVisualEvents()
+    }
+
     fun toggleServer() {
         if (runtimeStats.value.isRunning) {
             McpServerService.stop(appContext)
@@ -775,6 +980,27 @@ class MainViewModel(
 
     fun clearFinishedWorkflowRuns() {
         AppStateRegistry.clearFinishedWorkflowRuns()
+    }
+
+    fun importGoogleServicesJson(rawJson: String) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                FirebaseRuntimeConfig.importGoogleServicesJson(appContext, rawJson)
+            }
+            result.fold(
+                onSuccess = { projectId ->
+                    _workflowBackend.value = AutonomousWorkflowEngine.resolveBackend(appContext)
+                    _firebaseImportFeedback.value = "Firebase AI initialized for project '$projectId'."
+                },
+                onFailure = { err ->
+                    _firebaseImportFeedback.value = err.localizedMessage ?: "Invalid google-services.json."
+                }
+            )
+        }
+    }
+
+    fun dismissFirebaseImportFeedback() {
+        _firebaseImportFeedback.value = null
     }
 
     fun refreshVfs() {

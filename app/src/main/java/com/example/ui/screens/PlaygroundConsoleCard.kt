@@ -99,6 +99,8 @@ import com.example.BuildConfig
 import com.example.mcp.McpSchemaParser
 import com.example.ui.PlaygroundLogEntry
 import com.example.ui.PlaygroundLogLevel
+import com.example.ui.components.card3DDepth
+import com.example.ui.components.entrance3D
 import com.example.ui.theme.MonoFontFamily
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -393,9 +395,16 @@ fun LiveOutputConsoleCard(
     }
 
     Card(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .entrance3D(index = 2)
+            .card3DDepth(
+                tiltMultiplier = 0.75f,
+                cornerRadius = 20.dp,
+                accentColor = MaterialTheme.colorScheme.secondary
+            ),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.92f)),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Column(

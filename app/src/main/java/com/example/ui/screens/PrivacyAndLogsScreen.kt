@@ -68,6 +68,12 @@ import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
 import com.example.security.PiiPrivacyEngine
 import com.example.ui.PrivacySandboxState
+import com.example.ui.components.AnimatedContent3D
+import com.example.ui.components.SecurityShield3DPrism
+import com.example.ui.components.card3DDepth
+import com.example.ui.components.entrance3D
+import com.example.ui.components.floating3D
+import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -104,10 +110,17 @@ fun PrivacyAndLogsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 16.dp, top = 10.dp)
+                    .entrance3D(index = 0)
+                    .card3DDepth(
+                        tiltMultiplier = 0.85f,
+                        cornerRadius = 14.dp,
+                        accentColor = MaterialTheme.colorScheme.primary
+                    )
+                    .press3D()
                     .clickable(onClick = onOpenSecurityVault)
                     .testTag("privacy_open_security_vault"),
                 shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
             ) {
                 Row(
@@ -166,24 +179,30 @@ fun PrivacyAndLogsScreen(
                 }
             }
 
-            if (selectedSubTab == 0) {
-                PrivacyShieldTab(
-                    config = config,
-                    stats = stats,
-                    sandbox = sandbox,
-                    onTogglePrivacy = onTogglePrivacy,
-                    onToggleRestoreOnType = onToggleRestoreOnType,
-                    onToggleCategory = onToggleCategory,
-                    onAddKeyword = onAddKeyword,
-                    onRemoveKeyword = onRemoveKeyword,
-                    onSandboxInputChange = onSandboxInputChange,
-                    onClearVault = onClearVault
-                )
-            } else {
-                AuditLogTab(
-                    logs = auditLogs,
-                    onClearLogs = onClearLogs
-                )
+            AnimatedContent3D(
+                targetState = selectedSubTab,
+                directionOf = { a, b -> b.compareTo(a) },
+                label = "privacy_subtab_3d"
+            ) { tab ->
+                if (tab == 0) {
+                    PrivacyShieldTab(
+                        config = config,
+                        stats = stats,
+                        sandbox = sandbox,
+                        onTogglePrivacy = onTogglePrivacy,
+                        onToggleRestoreOnType = onToggleRestoreOnType,
+                        onToggleCategory = onToggleCategory,
+                        onAddKeyword = onAddKeyword,
+                        onRemoveKeyword = onRemoveKeyword,
+                        onSandboxInputChange = onSandboxInputChange,
+                        onClearVault = onClearVault
+                    )
+                } else {
+                    AuditLogTab(
+                        logs = auditLogs,
+                        onClearLogs = onClearLogs
+                    )
+                }
             }
         }
     }
@@ -213,9 +232,16 @@ private fun PrivacyShieldTab(
         // Master Shield Card
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .entrance3D(index = 1)
+                    .card3DDepth(
+                        tiltMultiplier = 1.0f,
+                        cornerRadius = 20.dp,
+                        accentColor = if (config.privacy.enabled) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary
+                    ),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)),
                 border = BorderStroke(
                     1.dp,
                     if (config.privacy.enabled) {
@@ -239,11 +265,11 @@ private fun PrivacyShieldTab(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shield,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(28.dp)
+                            SecurityShield3DPrism(
+                                isProtected = config.privacy.enabled,
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .floating3D(amplitudeDp = 3.dp, maxRotationDeg = 5f)
                             )
                             Column {
                                 Text("Local PII Privacy Mode", style = MaterialTheme.typography.titleLarge)

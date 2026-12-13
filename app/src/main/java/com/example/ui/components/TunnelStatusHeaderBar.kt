@@ -146,7 +146,7 @@ fun TunnelStatusHeaderBar(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
         tonalElevation = 2.dp
     ) {
         Column(
@@ -164,12 +164,13 @@ fun TunnelStatusHeaderBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Status Dot + Label + Configured Tunnel URL
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(statusColor.copy(alpha = dotAlpha))
+                // 3D Rotating Signal Beacon
+                SignalBeacon3D(
+                    color = statusColor,
+                    active = effectiveHealth == ConnectionHealthState.ONLINE ||
+                        effectiveHealth == ConnectionHealthState.CHECKING ||
+                        effectiveHealth == ConnectionHealthState.CONNECTING,
+                    modifier = Modifier.size(22.dp)
                 )
 
                 Column(modifier = Modifier.weight(1f)) {
@@ -218,6 +219,7 @@ fun TunnelStatusHeaderBar(
                     enabled = !probeState.isProbing,
                     modifier = Modifier
                         .height(36.dp)
+                        .press3D()
                         .testTag("header_ping_tunnel_button"),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     border = BorderStroke(1.dp, statusColor.copy(alpha = 0.55f))
@@ -253,6 +255,7 @@ fun TunnelStatusHeaderBar(
                     },
                     modifier = Modifier
                         .size(40.dp)
+                        .press3D()
                         .testTag("header_open_security_button")
                 ) {
                     BadgedBox(
@@ -297,9 +300,14 @@ fun TunnelStatusHeaderBar(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                        .card3DDepth(
+                            tiltMultiplier = 0.55f,
+                            cornerRadius = 14.dp,
+                            accentColor = statusColor
+                        ),
                     shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.94f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Column(
@@ -413,6 +421,7 @@ fun TunnelStatusHeaderBar(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(40.dp)
+                                        .press3D()
                                         .testTag("header_start_server_button"),
                                     contentPadding = PaddingValues(horizontal = 10.dp)
                                 ) {
@@ -427,6 +436,7 @@ fun TunnelStatusHeaderBar(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(40.dp)
+                                        .press3D()
                                         .testTag("header_burst_latency_button"),
                                     contentPadding = PaddingValues(horizontal = 10.dp)
                                 ) {

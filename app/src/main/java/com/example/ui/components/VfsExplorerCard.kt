@@ -106,13 +106,18 @@ fun VfsExplorerCard(
         else (vfsState.usedBytes.toFloat() / vfsState.quotaBytes.toFloat()).coerceIn(0f, 1f)
     }
 
-    Card(
+    Floating3DDepthCard(
         modifier = modifier
             .fillMaxWidth()
+            .entrance3D(index = 4)
             .testTag("vfs_explorer_card"),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        cornerRadius = 20.dp,
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        borderColor = MaterialTheme.colorScheme.outlineVariant,
+        accentColor = MaterialTheme.colorScheme.secondary,
+        tiltMultiplier = 1.0f,
+        maxTiltDeg = 8.5f
     ) {
         Column(
             modifier = Modifier
@@ -131,21 +136,14 @@ fun VfsExplorerCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Storage,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                    Column {
+                    VfsCube3DMatrix(
+                        usageFraction = quotaProgress,
+                        modifier = Modifier
+                            .size(54.dp)
+                            .depthLayer3D(elevationLevel = 3.0f)
+                            .floating3D(phaseOffset = 1.6f, amplitudeDp = 3.dp)
+                    )
+                    Column(modifier = Modifier.depthLayer3D(elevationLevel = 1.65f)) {
                         Text(
                             text = stringResource(R.string.vfs_card_title),
                             style = MaterialTheme.typography.titleMedium,
@@ -160,6 +158,7 @@ fun VfsExplorerCard(
                 }
 
                 Row(
+                    modifier = Modifier.depthLayer3D(elevationLevel = 1.85f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -176,7 +175,9 @@ fun VfsExplorerCard(
                     }
                     IconButton(
                         onClick = onRefresh,
-                        modifier = Modifier.testTag("vfs_refresh_button")
+                        modifier = Modifier
+                            .press3D()
+                            .testTag("vfs_refresh_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
@@ -192,7 +193,13 @@ fun VfsExplorerCard(
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .depthLayer3D(
+                        elevationLevel = 1.25f,
+                        castShadowColor = MaterialTheme.colorScheme.secondary,
+                        cornerRadius = 14.dp
+                    )
             ) {
                 Column(
                     modifier = Modifier
@@ -344,7 +351,9 @@ fun VfsExplorerCard(
 
             // Quick VFS action bar
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .depthLayer3D(elevationLevel = 1.55f),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (activeMountRoot == SandboxedVfsService.MOUNT_SCRATCH) {
@@ -353,6 +362,7 @@ fun VfsExplorerCard(
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
+                            .press3D()
                             .testTag("vfs_clear_scratch_button"),
                         contentPadding = PaddingValues(horizontal = 12.dp)
                     ) {
@@ -370,6 +380,7 @@ fun VfsExplorerCard(
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
+                            .press3D()
                             .testTag("vfs_snapshot_button"),
                         contentPadding = PaddingValues(horizontal = 10.dp)
                     ) {
@@ -386,6 +397,7 @@ fun VfsExplorerCard(
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
+                            .press3D()
                             .testTag("vfs_export_zip_button"),
                         contentPadding = PaddingValues(horizontal = 10.dp)
                     ) {

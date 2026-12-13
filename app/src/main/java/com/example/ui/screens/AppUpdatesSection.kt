@@ -63,6 +63,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.data.ServerConfig
+import com.example.ui.components.Floating3DDepthCard
+import com.example.ui.components.card3DDepth
+import com.example.ui.components.depthLayer3D
+import com.example.ui.components.entrance3D
+import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
 import com.example.update.AppUpdateChecker
 import com.example.update.GitHubReleaseInfo
@@ -301,9 +306,16 @@ private fun UpdateStatusHeroCard(
     }
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .entrance3D(index = 0)
+            .card3DDepth(
+                tiltMultiplier = 0.9f,
+                cornerRadius = 20.dp,
+                accentColor = borderColor
+            ),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)),
         border = BorderStroke(1.dp, borderColor)
     ) {
         Column(
@@ -993,24 +1005,25 @@ fun DashboardAppUpdateCard(
     val isAvailable = updateState is UpdateCheckState.UpdateAvailable
     val isBuilding = updateState is UpdateCheckState.BuildInProgress
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
+    Floating3DDepthCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .entrance3D(index = 7),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(
-            containerColor = if (isAvailable) {
-                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
-            } else {
-                MaterialTheme.colorScheme.surface
-            }
-        ),
-        border = BorderStroke(
-            width = 1.dp,
-            color = when {
-                isAvailable -> MaterialTheme.colorScheme.secondary
-                isBuilding -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.outlineVariant
-            }
-        )
+        cornerRadius = 20.dp,
+        containerColor = if (isAvailable) {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.56f)
+        } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
+        },
+        borderColor = when {
+            isAvailable -> MaterialTheme.colorScheme.secondary
+            isBuilding -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.outlineVariant
+        },
+        accentColor = if (isAvailable) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+        tiltMultiplier = 0.9f,
+        maxTiltDeg = 7.5f
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -1029,9 +1042,10 @@ fun DashboardAppUpdateCard(
                     Icon(
                         imageVector = if (isAvailable) Icons.Rounded.SystemUpdate else Icons.Rounded.CloudDownload,
                         contentDescription = null,
-                        tint = if (isAvailable) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+                        tint = if (isAvailable) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.depthLayer3D(elevationLevel = 2.4f)
                     )
-                    Column {
+                    Column(modifier = Modifier.depthLayer3D(elevationLevel = 1.5f)) {
                         Text(
                             text = when (updateState) {
                                 is UpdateCheckState.UpdateAvailable -> "Update Available: v${updateState.release.versionName}"
@@ -1065,7 +1079,9 @@ fun DashboardAppUpdateCard(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .depthLayer3D(elevationLevel = 1.7f),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (updateState is UpdateCheckState.UpdateAvailable) {
@@ -1074,6 +1090,7 @@ fun DashboardAppUpdateCard(
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
+                            .press3D()
                             .testTag("dashboard_update_now_button")
                     ) {
                         Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1093,6 +1110,7 @@ fun DashboardAppUpdateCard(
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
+                            .press3D()
                             .testTag("dashboard_check_updates_button")
                     ) {
                         if (updateState is UpdateCheckState.Checking) {

@@ -89,3 +89,37 @@ data class AccessibilityTelemetry(
     val lastGestureAtMs: Long? = null,
     val lastEventAtMs: Long? = null
 )
+
+enum class GestureVisualType {
+    TAP,
+    DOUBLE_TAP,
+    LONG_PRESS,
+    SWIPE,
+    DRAG_DROP,
+    PINCH_IN,
+    PINCH_OUT,
+    MULTI_TOUCH,
+    NODE_CLICK
+}
+
+enum class GestureVisualStatus {
+    ACTIVE,
+    COMPLETED,
+    FAILED
+}
+
+data class GestureVisualEvent(
+    val id: String,
+    val type: GestureVisualType,
+    val label: String,
+    val strokes: List<GestureStrokeSpec>,
+    val screenWidth: Int,
+    val screenHeight: Int,
+    val startedAtMs: Long = System.currentTimeMillis(),
+    val durationMs: Long = 320L,
+    val holdDurationMs: Long = 0L,
+    val status: GestureVisualStatus = GestureVisualStatus.ACTIVE,
+    val isLiveInjection: Boolean = true,
+    val targetRefId: String? = null
+)
+
