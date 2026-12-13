@@ -95,6 +95,7 @@ import com.example.ui.components.AutonomousWorkflowCard
 import com.example.ui.components.DeviceScreenPreviewCard
 import com.example.ui.components.Floating3DDepthCard
 import com.example.ui.components.McpCore3DOrb
+import com.example.ui.components.PhoneSearchAccessCard
 import com.example.ui.components.VfsExplorerCard
 import com.example.ui.components.depthLayer3D
 import com.example.ui.components.entrance3D
@@ -172,6 +173,12 @@ fun ControlDashboardScreen(
     onExportVfsZip: (String) -> Unit,
     onClearVfsScratch: () -> Unit,
     onDismissVfsFeedback: () -> Unit,
+    isPhoneSearching: Boolean,
+    phoneSearchResult: String?,
+    onMountPhoneFolder: () -> Unit,
+    onRemovePhoneFolder: (String) -> Unit,
+    onRunPhoneSearch: (String, Boolean) -> Unit,
+    onClearPhoneSearchResult: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -290,6 +297,18 @@ fun ControlDashboardScreen(
                     onExportZip = onExportVfsZip,
                     onClearScratch = onClearVfsScratch,
                     onDismissFeedback = onDismissVfsFeedback
+                )
+            }
+
+            item {
+                PhoneSearchAccessCard(
+                    mountedFolders = config.mountedPhoneFolders,
+                    isSearching = isPhoneSearching,
+                    searchResultText = phoneSearchResult,
+                    onMountPhoneFolder = onMountPhoneFolder,
+                    onRemovePhoneFolder = onRemovePhoneFolder,
+                    onRunPhoneSearch = onRunPhoneSearch,
+                    onClearSearchResult = onClearPhoneSearchResult
                 )
             }
 

@@ -4,7 +4,7 @@ import com.example.data.McpToolDescriptor
 import com.example.data.ToolCategory
 
 /**
- * Complete 70-tool Android Remote Control MCP catalog.
+ * Complete 78-tool Android Remote Control MCP catalog.
  * Exposes standard JSON Schema input definitions for Claude, ChatGPT, Gemini, and Cursor.
  */
 object McpToolRegistry {
@@ -633,6 +633,78 @@ object McpToolRegistry {
             isWriteAction = true,
             inputSchemaJson = """{"type":"object","properties":{"action":{"type":"string","enum":["list","create","restore","delete"],"default":"list"},"path":{"type":"string","default":"/projects","description":"Virtual path to snapshot (when action=create)"},"label":{"type":"string","description":"Optional human-readable label (when action=create)"},"snapshot_id":{"type":"string","description":"Snapshot ID (when action=restore or delete)"},"target_path":{"type":"string","description":"Optional restore destination virtual path (when action=restore)"}},"required":["action"],"additionalProperties":false}""",
             sampleArgsJson = """{"action":"list"}"""
+        ),
+
+        // ==================== PHONE-WIDE & APK SEARCH (8 read-only tools) ====================
+        McpToolDescriptor(
+            name = "search",
+            title = "Universal Phone Search (MCP Standard)",
+            description = "Standard MCP search tool for Claude/ChatGPT/AI clients. Searches across the entire phone: installed APKs & apps, mounted phone folders (Downloads, Documents, etc.), VFS workspace files, notifications, live screen UI, and clipboard. Returns fetchable item IDs for use with 'fetch'.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"query":{"type":"string","description":"Keyword, app/APK name, filename, permission, or text to search across the phone"},"max_results":{"type":"integer","minimum":1,"maximum":80,"default":25}},"required":["query"],"additionalProperties":false}""",
+            sampleArgsJson = """{"query":"mcp"}"""
+        ),
+        McpToolDescriptor(
+            name = "fetch",
+            title = "Fetch Phone Search Item (MCP Standard)",
+            description = "Standard MCP fetch tool. Retrieves complete content or deep metadata for any item ID returned by 'search' or 'search_phone' (supports prefixes apk:, saf:, vfs:, notif:, screen:, clipboard:current).",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"id":{"type":"string","description":"Item ID returned by search (e.g. apk:com.example.app, saf:content://..., vfs:/projects/...)"}},"required":["id"],"additionalProperties":false}""",
+            sampleArgsJson = """{"id":"clipboard:current"}"""
+        ),
+        McpToolDescriptor(
+            name = "search_phone",
+            title = "Search Entire Phone (Multi-Scope)",
+            description = "Unified phone-wide search across installed APKs (and optionally inside APK archives), user-mounted phone folders (SAF), Sandboxed VFS projects, active notifications, live screen nodes, and clipboard.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"query":{"type":"string","description":"Text, keyword, package ID, permission, or content to search for"},"name_pattern":{"type":"string","description":"Optional filename/APK entry wildcard filter such as *.apk, *.pdf, *.kt, or *manifest*"},"scopes":{"type":"array","items":{"type":"string","enum":["all","apks","storage","vfs","notifications","screen","clipboard"]},"description":"Optional list of sources to search (defaults to all)"},"search_inside_apks":{"type":"boolean","default":false,"description":"When true, also scans inside installed APK ZIP archives and readable text assets"},"search_file_contents":{"type":"boolean","default":true,"description":"When true, searches inside text/code/log files in mounted phone folders and VFS"},"max_results_per_scope":{"type":"integer","minimum":1,"maximum":80,"default":25}},"additionalProperties":false}""",
+            sampleArgsJson = """{"query":"android","search_inside_apks":true}"""
+        ),
+        McpToolDescriptor(
+            name = "search_apks",
+            title = "Search Installed Apps & APKs",
+            description = "Searches installed Android apps/APKs by name, package ID, permissions, activities/services, and optionally internal APK archive entries (assets, resources, libraries), plus standalone .apk files in mounted phone folders.",
+            category = ToolCategory.APPS,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"query":{"type":"string","description":"App name, package ID, permission, component, or text to match (leave empty to list all visible APKs)"},"entry_pattern":{"type":"string","description":"Optional substring to match inside APK ZIP entries (e.g. 'assets/', '.so', 'AndroidManifest.xml')"},"search_inside_archive":{"type":"boolean","default":false,"description":"Scan inside APK ZIP archive entries and readable assets"},"max_results":{"type":"integer","minimum":1,"maximum":100,"default":40}},"additionalProperties":false}""",
+            sampleArgsJson = """{"query":"","search_inside_archive":false}"""
+        ),
+        McpToolDescriptor(
+            name = "inspect_apk",
+            title = "Deep Inspect APK Package & Contents",
+            description = "Inspects an installed app's APK (by package_name or app name) OR a standalone .apk file (via VFS file_path or SAF content_uri): returns version, SDKs, permissions, activities, services, receivers, providers, ZIP archive entries, and searches/reads readable text entries inside the APK.",
+            category = ToolCategory.APPS,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"package_name":{"type":"string","description":"Installed package ID or app display name (defaults to this app if omitted)"},"file_path":{"type":"string","description":"Optional workspace VFS path to a .apk file"},"content_uri":{"type":"string","description":"Optional SAF content:// URI to a .apk file from search_phone_storage"},"entry_query":{"type":"string","description":"Optional filter to search archive entry paths and readable text assets inside the APK"},"read_entry":{"type":"string","description":"Optional exact archive entry path to read (e.g. META-INF/MANIFEST.MF or assets/config.json)"},"max_entries":{"type":"integer","minimum":1,"maximum":300,"default":80}},"additionalProperties":false}""",
+            sampleArgsJson = """{"entry_query":"assets","max_entries":40}"""
+        ),
+        McpToolDescriptor(
+            name = "list_phone_folders",
+            title = "List Mounted Phone Storage Folders",
+            description = "Lists all shared Android phone folders (such as Downloads, Documents, or SD/internal folders) that the user has mounted via Android's Storage Access Framework for MCP searching.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}"""
+        ),
+        McpToolDescriptor(
+            name = "search_phone_storage",
+            title = "Search Mounted Phone Storage Folders",
+            description = "Recursively searches user-mounted phone folders (Downloads, Documents, etc.) by filename wildcard (*.apk, *.pdf, *.txt, etc.) and/or inside text/code/log/JSON file contents.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"folder":{"type":"string","description":"Optional mounted folder name filter (e.g. Downloads)"},"query":{"type":"string","description":"Keyword to match against filenames and text file contents"},"name_pattern":{"type":"string","description":"Optional wildcard pattern such as *.apk or *.pdf"},"search_contents":{"type":"boolean","default":true,"description":"Search inside readable text files"},"max_results":{"type":"integer","minimum":1,"maximum":150,"default":50}},"additionalProperties":false}""",
+            sampleArgsJson = """{"name_pattern":"*.apk","max_results":30}"""
+        ),
+        McpToolDescriptor(
+            name = "read_phone_file",
+            title = "Read File from Mounted Phone Folder",
+            description = "Reads text content (or inspects archive entries if it is a .apk file) for any content_uri returned by search_phone_storage or search_phone.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"content_uri":{"type":"string","description":"SAF content:// URI returned by search_phone_storage"},"entry_query":{"type":"string","description":"Optional entry filter when reading a .apk file"},"max_bytes":{"type":"integer","minimum":1024,"maximum":196608,"default":196608}},"required":["content_uri"],"additionalProperties":false}"""
         )
     )
 

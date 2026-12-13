@@ -62,6 +62,7 @@ class SettingsRepository(private val context: Context) {
 
         val GESTURE_AUDIO_ENABLED = booleanPreferencesKey("gesture_audio_enabled")
         val GESTURE_HAPTICS_ENABLED = booleanPreferencesKey("gesture_haptics_enabled")
+        val MOUNTED_PHONE_FOLDERS_JSON = stringPreferencesKey("mounted_phone_folders_json")
     }
 
     val configFlow: Flow<ServerConfig> = context.remoteMcpDataStore.data.map { prefs ->
@@ -128,7 +129,8 @@ class SettingsRepository(private val context: Context) {
             skippedUpdateTag = prefs[Keys.SKIPPED_UPDATE_TAG] ?: "",
             oauthSecurity = oauthPolicy,
             gestureAudioEnabled = prefs[Keys.GESTURE_AUDIO_ENABLED] ?: true,
-            gestureHapticsEnabled = prefs[Keys.GESTURE_HAPTICS_ENABLED] ?: true
+            gestureHapticsEnabled = prefs[Keys.GESTURE_HAPTICS_ENABLED] ?: true,
+            mountedPhoneFolders = parseMountedFolders(prefs[Keys.MOUNTED_PHONE_FOLDERS_JSON].orEmpty())
         )
     }
 
@@ -179,8 +181,40 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.OAUTH_ROTATE_REFRESH] = updated.oauthSecurity.rotateRefreshTokens
             prefs[Keys.GESTURE_AUDIO_ENABLED] = updated.gestureAudioEnabled
             prefs[Keys.GESTURE_HAPTICS_ENABLED] = updated.gestureHapticsEnabled
+            prefs[Keys.MOUNTED_PHONE_FOLDERS_JSON] = encodeMountedFolders(updated.mountedPhoneFolders)
         }
         AppStateRegistry.updateConfig(updated)
+    }
+
+    private fun parseMountedFolders(raw: String): List<MountedPhoneFolder> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val uri = obj.optString("uri").trim()
+                    if (uri.isEmpty()) continue
+                    val name = obj.optString("displayName").ifBlank { "Phone Folder" }
+                    val addedAt = obj.optLong("addedAtMs", System.currentTimeMillis())
+                    add(MountedPhoneFolder(uri = uri, displayName = name, addedAtMs = addedAt))
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeMountedFolders(folders: List<MountedPhoneFolder>): String {
+        val arr = JSONArray()
+        folders.forEach { folder ->
+            arr.put(
+                JSONObject().apply {
+                    put("uri", folder.uri)
+                    put("displayName", folder.displayName)
+                    put("addedAtMs", folder.addedAtMs)
+                }
+            )
+        }
+        return arr.toString()
     }
 
     suspend fun loadOAuthClients(): List<OAuthClientCredential> {

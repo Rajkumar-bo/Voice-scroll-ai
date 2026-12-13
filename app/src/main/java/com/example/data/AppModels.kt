@@ -157,6 +157,12 @@ data class PrivacySettings(
     val customKeywords: List<String> = emptyList()
 )
 
+data class MountedPhoneFolder(
+    val uri: String,
+    val displayName: String,
+    val addedAtMs: Long = System.currentTimeMillis()
+)
+
 data class ServerConfig(
     val port: Int = 8080,
     val bindAllInterfaces: Boolean = true,
@@ -180,7 +186,8 @@ data class ServerConfig(
     val skippedUpdateTag: String = "",
     val oauthSecurity: OAuthSecurityPolicy = OAuthSecurityPolicy(),
     val gestureAudioEnabled: Boolean = true,
-    val gestureHapticsEnabled: Boolean = true
+    val gestureHapticsEnabled: Boolean = true,
+    val mountedPhoneFolders: List<MountedPhoneFolder> = emptyList()
 ) {
     fun effectiveBaseUrl(localIp: String, liveTunnelUrl: String = ""): String {
         val activeBuiltIn = liveTunnelUrl.trim().trimEnd('/')

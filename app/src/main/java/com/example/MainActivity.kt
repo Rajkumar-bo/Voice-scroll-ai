@@ -267,6 +267,8 @@ private fun RemoteMcpAppShell(
     val vfsEntries by vm.vfsEntries.collectAsStateWithLifecycle()
     val vfsPreviewFile by vm.vfsPreviewFile.collectAsStateWithLifecycle()
     val vfsFeedback by vm.vfsFeedback.collectAsStateWithLifecycle()
+    val isPhoneSearching by vm.isPhoneSearching.collectAsStateWithLifecycle()
+    val phoneSearchResult by vm.phoneSearchResult.collectAsStateWithLifecycle()
 
     val mergedAuditLogs = remember(localAuditLogs, cloudAuditLogsState) {
         val cloudEntries = (cloudAuditLogsState as? CloudUiState.Success)?.data.orEmpty().map { doc ->
@@ -291,6 +293,20 @@ private fun RemoteMcpAppShell(
         contract = ActivityResultContracts.RequestPermission()
     ) {
         vm.refreshReadiness()
+    }
+
+    val mountPhoneFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            vm.mountPhoneFolder(treeUri)
+        }
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -525,7 +541,13 @@ private fun RemoteMcpAppShell(
                             onDeleteVfsSnapshot = vm::deleteVfsSnapshot,
                             onExportVfsZip = vm::exportVfsPathZip,
                             onClearVfsScratch = vm::clearVfsScratch,
-                            onDismissVfsFeedback = vm::dismissVfsFeedback
+                            onDismissVfsFeedback = vm::dismissVfsFeedback,
+                            isPhoneSearching = isPhoneSearching,
+                            phoneSearchResult = phoneSearchResult,
+                            onMountPhoneFolder = { mountPhoneFolderLauncher.launch(null) },
+                            onRemovePhoneFolder = vm::removePhoneFolder,
+                            onRunPhoneSearch = vm::runQuickPhoneSearch,
+                            onClearPhoneSearchResult = vm::clearPhoneSearchResult
                         )
 
                         AppDestination.AGENT -> AiAgentScreen(

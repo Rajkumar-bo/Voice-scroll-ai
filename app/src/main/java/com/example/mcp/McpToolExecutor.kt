@@ -40,6 +40,7 @@ class McpToolExecutor(private val context: Context) {
     private val deviceHandlers = DeviceActionHandlers(context)
     private val workspaceFiles = WorkspaceFileManager(context)
     private val workspaceShell = WorkspaceShellExecutor(workspaceFiles)
+    private val deviceSearch = DeviceSearchManager(context, workspaceFiles)
 
     suspend fun execute(
         toolName: String,
@@ -199,14 +200,26 @@ class McpToolExecutor(private val context: Context) {
                 "vfs_move_or_copy" -> workspaceFiles.vfsMoveOrCopy(args, source)
                 "vfs_snapshot" -> workspaceFiles.vfsSnapshot(args, source)
 
+                // Phone-Wide & APK Search
+                "search" -> deviceSearch.mcpConnectorSearch(args)
+                "fetch" -> deviceSearch.mcpConnectorFetch(args)
+                "search_phone" -> deviceSearch.searchPhone(args)
+                "search_apks" -> deviceSearch.searchApks(args)
+                "inspect_apk" -> deviceSearch.inspectApk(args)
+                "list_phone_folders" -> deviceSearch.listPhoneFolders()
+                "search_phone_storage" -> deviceSearch.searchPhoneStorage(args)
+                "read_phone_file" -> deviceSearch.readPhoneFile(args)
+
                 else -> ToolExecutionResult(false, "Unhandled tool: $toolName")
             }
         } catch (e: Exception) {
             ToolExecutionResult(false, "Error executing $toolName: ${e.localizedMessage ?: e.javaClass.simpleName}")
         }
 
-        // Keep workspace source code and shell output verbatim so patches/JSON/IPs in code aren't mangled
-        val finalResult = if (descriptor.category == ToolCategory.FILES_SHELL) {
+        // Keep workspace source code, APK inspection, and shell output verbatim so paths/JSON/code aren't mangled
+        val skipPiiRedaction = descriptor.category == ToolCategory.FILES_SHELL ||
+            toolName in setOf("search_apks", "inspect_apk")
+        val finalResult = if (skipPiiRedaction) {
             rawResult.copy(durationMs = System.currentTimeMillis() - start)
         } else {
             val redacted = PiiPrivacyEngine.redact(rawResult.text, config.privacy)

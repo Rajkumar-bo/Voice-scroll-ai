@@ -3,9 +3,12 @@ package com.example.ui
 import android.Manifest
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -26,6 +29,7 @@ import com.example.data.CloudAuditLogDoc
 import com.example.data.CloudSyncRepository
 import com.example.data.CloudUiState
 import com.example.data.DeviceReadiness
+import com.example.data.MountedPhoneFolder
 import com.example.data.OAuthClientType
 import com.example.data.OAuthScope
 import com.example.data.OAuthSecurityPolicy
@@ -164,6 +168,12 @@ class MainViewModel(
 
     private val _vfsFeedback = MutableStateFlow<String?>(null)
     val vfsFeedback: StateFlow<String?> = _vfsFeedback.asStateFlow()
+
+    private val _isPhoneSearching = MutableStateFlow(false)
+    val isPhoneSearching: StateFlow<Boolean> = _isPhoneSearching.asStateFlow()
+
+    private val _phoneSearchResult = MutableStateFlow<String?>(null)
+    val phoneSearchResult: StateFlow<String?> = _phoneSearchResult.asStateFlow()
 
     private val _workflowBackend = MutableStateFlow(AutonomousWorkflowEngine.resolveBackend(appContext))
     val workflowBackend: StateFlow<AutonomousWorkflowEngine.WorkflowBackend> = _workflowBackend.asStateFlow()
@@ -953,6 +963,64 @@ class MainViewModel(
 
     fun clearGestureVisualEvents() {
         AppStateRegistry.clearGestureVisualEvents()
+    }
+
+    fun mountPhoneFolder(treeUri: Uri) {
+        val uriStr = treeUri.toString()
+        val rawDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull().orEmpty()
+        val displayName = rawDocId.substringAfter(':', rawDocId)
+            .trim('/')
+            .ifBlank { treeUri.lastPathSegment?.substringAfter(':')?.ifBlank { "Phone Folder" } ?: "Phone Folder" }
+
+        viewModelScope.launch {
+            settingsRepo.saveConfig { cfg ->
+                val deduped = cfg.mountedPhoneFolders.filterNot { it.uri == uriStr }
+                cfg.copy(
+                    mountedPhoneFolders = deduped + MountedPhoneFolder(
+                        uri = uriStr,
+                        displayName = displayName
+                    )
+                )
+            }
+            _phoneSearchResult.value = "Mounted phone folder '$displayName' for Claude & MCP search."
+        }
+    }
+
+    fun removePhoneFolder(uriStr: String) {
+        runCatching {
+            appContext.contentResolver.releasePersistableUriPermission(
+                Uri.parse(uriStr),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        viewModelScope.launch {
+            settingsRepo.saveConfig { cfg ->
+                cfg.copy(mountedPhoneFolders = cfg.mountedPhoneFolders.filterNot { it.uri == uriStr })
+            }
+        }
+    }
+
+    fun runQuickPhoneSearch(query: String, searchInsideApks: Boolean) {
+        if (_isPhoneSearching.value) return
+        viewModelScope.launch {
+            _isPhoneSearching.value = true
+            val res = withContext(Dispatchers.IO) {
+                toolExecutor.execute(
+                    toolName = "search_phone",
+                    args = JSONObject()
+                        .put("query", query)
+                        .put("search_inside_apks", searchInsideApks)
+                        .put("max_results_per_scope", 15),
+                    source = "Dashboard Phone Search"
+                )
+            }
+            _phoneSearchResult.value = res.text
+            _isPhoneSearching.value = false
+        }
+    }
+
+    fun clearPhoneSearchResult() {
+        _phoneSearchResult.value = null
     }
 
     fun toggleServer() {

@@ -56,7 +56,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                     })
                     put(
                         "instructions",
-                        "On-device Android Remote Control MCP server with a dedicated Sandboxed Virtual File System (/projects, /scratch, /exports, /snapshots), sandboxed workspace shell (run_shell), UI automation, and optional on-device autonomous AI workflows. Remote MCP clients should call vfs_status, scaffold_project, vfs_batch_write, write_file, patch_file, vfs_move_or_copy, vfs_snapshot, read_file, list_files, search_files, export_project_zip, run_shell, read_screen, and tap directly without needing run_autonomous_workflow."
+                        "On-device Android Remote Control MCP server with full Phone & APK Search, a dedicated Sandboxed Virtual File System (/projects, /scratch, /exports, /snapshots), sandboxed workspace shell (run_shell), UI automation, and optional on-device autonomous AI workflows. To search anything on the phone (installed apps & APKs, APK internal archive entries/assets/permissions, user-mounted phone storage folders like Downloads/Documents, VFS workspace files, notifications, clipboard, or live screen text), call search, fetch, search_phone, search_apks, inspect_apk, list_phone_folders, search_phone_storage, or read_phone_file directly."
                     )
                 }
                 logProtocolCall(clientSource, method, "Client initialized", start)
@@ -139,9 +139,10 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                         put(resourceDesc("android://notifications/active", "Active Notifications", "Current status bar notifications (PII redacted)", "application/json"))
                         put(resourceDesc("android://workspace/files", "On-Device Project Workspace", "Saved app projects, files, and available sandboxed shell commands", "application/json"))
                         put(resourceDesc("android://vfs/mounts", "Sandboxed VFS Mounts & Quotas", "Virtual mounts (/projects, /scratch, /exports, /snapshots), storage quota, snapshots, and recent VFS activity", "application/json"))
+                        put(resourceDesc("android://device/search_sources", "Phone & APK Search Sources", "Mounted phone folders (SAF), visible installed APKs, and searchable phone scopes", "application/json"))
                         put(resourceDesc("android://agent/workflows", "Autonomous Gemini Workflows", "Live status and step traces of on-device Firebase AI automation runs", "application/json"))
                     }
-                    logProtocolCall(clientSource, method, "Returned 6 resources", start)
+                    logProtocolCall(clientSource, method, "Returned 7 resources", start)
                     successResponse(id, JSONObject().put("resources", arr))
                 }
             }
@@ -176,6 +177,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                             "android://notifications/active" -> "get_notifications"
                             "android://workspace/files" -> "get_workspace_info"
                             "android://vfs/mounts" -> "vfs_status"
+                            "android://device/search_sources" -> "list_phone_folders"
                             else -> null
                         }
                         if (tool == null) {
