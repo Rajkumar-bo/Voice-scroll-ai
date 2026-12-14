@@ -95,6 +95,7 @@ import com.example.data.TokenOptimizationLevel
 import com.example.data.TunnelMode
 import com.example.data.TunnelStatus
 import com.example.service.GestureVisualEvent
+import com.example.service.IndexedUiNode
 import com.example.service.ScreenSnapshot
 import com.example.ui.components.AutonomousWorkflowCard
 import com.example.ui.components.DeviceScreenPreviewCard
@@ -149,6 +150,10 @@ fun ControlDashboardScreen(
     onPreviewPinch: (Boolean) -> Unit,
     onToggleGestureAudio: (Boolean) -> Unit,
     onToggleGestureHaptics: (Boolean) -> Unit,
+    onToggleScreenOverlay: (Boolean) -> Unit = {},
+    onScrollLive: (String) -> Unit = {},
+    onTriggerBack: () -> Unit = {},
+    onTapLiveNode: (IndexedUiNode) -> Unit = {},
     onClearGestureTrails: () -> Unit,
     onOpenAccessibilityInspector: () -> Unit,
     updateState: UpdateCheckState,
@@ -287,12 +292,17 @@ fun ControlDashboardScreen(
                     gestureEvents = gestureVisualEvents,
                     gestureAudioEnabled = config.gestureAudioEnabled,
                     gestureHapticsEnabled = config.gestureHapticsEnabled,
+                    screenGestureOverlayEnabled = config.screenGestureOverlayEnabled,
                     onToggleGestureAudio = onToggleGestureAudio,
                     onToggleGestureHaptics = onToggleGestureHaptics,
+                    onToggleScreenOverlay = onToggleScreenOverlay,
                     onScanScreen = onScanLiveScreen,
                     onPreviewTap = onPreviewTap,
                     onPreviewSwipe = onPreviewSwipe,
                     onPreviewPinch = onPreviewPinch,
+                    onScrollLive = onScrollLive,
+                    onTriggerBack = onTriggerBack,
+                    onTapLiveNode = onTapLiveNode,
                     onClearGestures = onClearGestureTrails,
                     onOpenInspector = onOpenAccessibilityInspector
                 )

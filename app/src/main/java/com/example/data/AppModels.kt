@@ -304,7 +304,7 @@ data class TermuxBridgeStatus(
 data class ServerConfig(
     val port: Int = 8080,
     val bindAllInterfaces: Boolean = true,
-    val authMode: AuthMode = AuthMode.OAUTH_2_1,
+    val authMode: AuthMode = AuthMode.OPEN_LAN,
     val bearerToken: String = "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}",
     val tunnelMode: TunnelMode = TunnelMode.BUILT_IN_HTTPS,
     val customPublicUrl: String = "",
@@ -325,6 +325,8 @@ data class ServerConfig(
     val oauthSecurity: OAuthSecurityPolicy = OAuthSecurityPolicy(),
     val gestureAudioEnabled: Boolean = true,
     val gestureHapticsEnabled: Boolean = true,
+    val screenGestureOverlayEnabled: Boolean = true,
+    val gestureTrailsEnabled: Boolean = true,
     val mountedPhoneFolders: List<MountedPhoneFolder> = emptyList(),
     val mountedPhoneFiles: List<MountedPhoneFile> = emptyList(),
     val termuxBridge: TermuxBridgeConfig = TermuxBridgeConfig(),

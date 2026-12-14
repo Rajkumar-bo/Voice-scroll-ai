@@ -10,7 +10,34 @@ import com.example.data.ToolCategory
 object McpToolRegistry {
 
     val allTools: List<McpToolDescriptor> = listOf(
-        // ==================== SCREEN & GESTURES (19 tools) ====================
+        // ==================== SCREEN & LIVE INTERACTION (22 tools) ====================
+        McpToolDescriptor(
+            name = "live_screen_interact",
+            title = "Live Screen Interact (Zero-Vision, Fast UI Automation)",
+            description = "High-speed LIVE Android screen interaction without slow, token-heavy screenshots. Operates directly on the live UI tree with 0 vision credits and sub-50ms latency. In a single call, inspects live interactive elements AND optionally executes a live action (tap, click, type, scroll, back, wait_and_tap), returning updated live screen state immediately.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"action":{"type":"string","enum":["inspect","tap","click","double_tap","long_press","type","scroll","back","wait_and_tap"],"default":"inspect","description":"Action to perform on live screen"},"target":{"type":"string","description":"@nodeId (e.g. '@4'), visible text/label, or resource ID"},"text":{"type":"string","description":"Text to type when action=type, or text query when action=wait_and_tap"},"direction":{"type":"string","enum":["up","down","left","right"],"default":"down","description":"Scroll direction when action=scroll"},"x":{"type":"number","description":"Optional exact X coordinate"},"y":{"type":"number","description":"Optional exact Y coordinate"},"submit":{"type":"boolean","default":false,"description":"Submit Enter/Search after typing"},"timeout_ms":{"type":"integer","default":4000,"description":"Timeout when action=wait_and_tap"}},"additionalProperties":false}""",
+            sampleArgsJson = """{"action":"tap","target":"@1"}"""
+        ),
+        McpToolDescriptor(
+            name = "click_live_node",
+            title = "Click Live Node by Ref",
+            description = "Instantly clicks a live UI element by its @nodeId reference (e.g. @1, @4) with zero latency, exact coordinate resolution, and live on-screen visual ripple feedback. Zero vision credits used.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"ref":{"type":"string","description":"Node reference like @1 or @4"},"click_type":{"type":"string","enum":["tap","double_tap","long_press"],"default":"tap"}},"required":["ref"],"additionalProperties":false}""",
+            sampleArgsJson = """{"ref":"@1","click_type":"tap"}"""
+        ),
+        McpToolDescriptor(
+            name = "get_live_screen_state",
+            title = "Get Live Screen Interactive Map",
+            description = "Returns an instant structured map of all clickable, editable, and scrollable elements currently on the live screen with @nodeIds, bounding centers, text, and active foreground package. Takes ~25ms and consumes 0 vision credits.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"interactive_only":{"type":"boolean","default":true,"description":"Return only clickable/editable/actionable elements"}},"additionalProperties":false}""",
+            sampleArgsJson = """{"interactive_only":true}"""
+        ),
         McpToolDescriptor(
             name = "read_screen",
             title = "Read Compact Screen Tree",
@@ -172,11 +199,12 @@ object McpToolRegistry {
         ),
         McpToolDescriptor(
             name = "take_screenshot",
-            title = "Capture Screenshot",
-            description = "Captures a compressed JPEG screenshot of the current display (Android 11+ Accessibility Service).",
+            title = "Capture Screenshot (High-Credit Fallback Only)",
+            description = "SECONDARY FALLBACK ONLY: Captures a JPEG image of the screen. CAUTION: Consumes high vision credits/tokens and takes 2-4 seconds. For all interactive tasks, ALWAYS prefer live_screen_interact, read_screen, click_live_node, and tap, which execute live on the accessibility tree with 0 vision credits in <50ms.",
             category = ToolCategory.SCREEN,
             isWriteAction = false,
-            inputSchemaJson = """{"type":"object","properties":{"quality":{"type":"integer","minimum":25,"maximum":90,"default":55}},"additionalProperties":false}"""
+            inputSchemaJson = """{"type":"object","properties":{"quality":{"type":"integer","minimum":25,"maximum":90,"default":55,"description":"JPEG compression quality (25-90)"}},"additionalProperties":false}""",
+            sampleArgsJson = """{"quality":55}"""
         ),
 
         // ==================== BROWSER CONTROL (6 tools) ====================

@@ -48,10 +48,14 @@ object GestureFeedbackEngine {
                 GestureVisualType.DOUBLE_TAP -> doubleTapPcm
                 GestureVisualType.LONG_PRESS,
                 GestureVisualType.DRAG_DROP -> longPressPcm
-                GestureVisualType.SWIPE -> swipePcm
+                GestureVisualType.SWIPE,
+                GestureVisualType.SCROLL -> swipePcm
                 GestureVisualType.PINCH_IN,
                 GestureVisualType.PINCH_OUT,
                 GestureVisualType.MULTI_TOUCH -> pinchPcm
+                GestureVisualType.BACK,
+                GestureVisualType.NAVIGATION,
+                GestureVisualType.TEXT_INPUT -> tapPcm
             }
             playPcmAsync(context.applicationContext, pcm)
         }
@@ -70,9 +74,13 @@ object GestureFeedbackEngine {
                     GestureVisualType.LONG_PRESS,
                     GestureVisualType.DRAG_DROP -> VibrationEffect.EFFECT_HEAVY_CLICK
                     GestureVisualType.SWIPE,
+                    GestureVisualType.SCROLL -> VibrationEffect.EFFECT_TICK
                     GestureVisualType.PINCH_IN,
                     GestureVisualType.PINCH_OUT,
                     GestureVisualType.MULTI_TOUCH -> VibrationEffect.EFFECT_TICK
+                    GestureVisualType.BACK,
+                    GestureVisualType.NAVIGATION,
+                    GestureVisualType.TEXT_INPUT -> VibrationEffect.EFFECT_CLICK
                 }
                 vibrator.vibrate(VibrationEffect.createPredefined(effectId))
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

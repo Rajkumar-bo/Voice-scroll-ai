@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - "**"
+    tags:
+      - "v*"
   workflow_dispatch:
 
 permissions:
@@ -22,10 +24,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
       - name: Set up JDK 21 (Required by AGP 9.1+ & Gradle 9.3+)
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
@@ -68,7 +70,7 @@ jobs:
           echo "Building Remote MCP v${VERSION_NAME} (versionCode=${VERSION_CODE})"
 
       - name: Cache fallback debug keystore across runs
-        uses: actions/cache@v5
+        uses: actions/cache@v4
         with:
           path: debug.keystore
           key: android-debug-keystore-v1
@@ -142,7 +144,7 @@ jobs:
           fi
 
       - name: Set up Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.3.1"
           cache-provider: "basic"
@@ -157,14 +159,14 @@ jobs:
           APP_TAG: ${{ steps.version.outputs.tag }}
           REPO_SLUG: ${{ github.repository }}
         run: |
-          if command -v gradle >/dev/null 2>&1; then
-            GRADLE_CMD="gradle"
-          elif [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+          if [ -f "./gradlew" ]; then
             sed -i 's/\r$//' ./gradlew
             chmod +x ./gradlew
             GRADLE_CMD="./gradlew"
+          elif command -v gradle >/dev/null 2>&1; then
+            GRADLE_CMD="gradle"
           else
-            echo "Neither gradle nor gradlew is available."
+            echo "Neither gradlew nor gradle is available."
             exit 1
           fi
           echo "Using Gradle command: $GRADLE_CMD"
@@ -197,7 +199,7 @@ jobs:
           echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK Workflow Artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v4
         with:
           name: RemoteMCP-APK-${{ steps.version.outputs.tag }}
           path: ${{ steps.build.outputs.apk_name }}
@@ -237,7 +239,7 @@ jobs:
               --title "Remote MCP ${TAG}" \
               --notes-file release_notes.md \
               --latest
-          elif git ls-remote --tags origin "refs/tags/${TAG}" | grep -q "${TAG}"; then
+          elif git ls-remote --tags origin "refs/tags/${TAG}" 2>/dev/null | grep -q "${TAG}"; then
             gh release create "$TAG" "$APK_NAME" \
               --title "Remote MCP ${TAG}" \
               --notes-file release_notes.md \

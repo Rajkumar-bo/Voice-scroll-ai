@@ -71,6 +71,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
                 interactiveWindowCount = safeWindows().size
             )
         }
+        SystemGestureOverlayManager.attach(this)
         Log.i(TAG, "RemoteControlAccessibilityService connected (${w}x${h})")
     }
 
@@ -120,6 +121,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         }
         lastIndexedNodes.clear()
         AppStateRegistry.setAccessibilityConnected(false)
+        SystemGestureOverlayManager.detach()
     }
 
     fun getDisplayDimensions(): Pair<Int, Int> {
@@ -853,6 +855,29 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         val isHorizontal = dir == "left" || dir == "right"
         val action = if (isBackward) AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
 
+        val (dw, dh) = getDisplayDimensions()
+        val w = dw.toFloat()
+        val h = dh.toFloat()
+        val (defSx, defSy, defEx, defEy) = when (dir) {
+            "up", "backward" -> listOf(w * 0.5f, h * 0.35f, w * 0.5f, h * 0.72f)
+            "left" -> listOf(w * 0.80f, h * 0.5f, w * 0.20f, h * 0.5f)
+            "right" -> listOf(w * 0.20f, h * 0.5f, w * 0.80f, h * 0.5f)
+            else -> listOf(w * 0.5f, h * 0.72f, w * 0.5f, h * 0.35f)
+        }
+
+        val scrollVisualId = emitLiveGestureVisual(
+            type = GestureVisualType.SCROLL,
+            label = "Scroll ${dir.replaceFirstChar { it.uppercase() }}",
+            strokes = listOf(
+                GestureStrokeSpec(
+                    points = listOf(GesturePoint(defSx, defSy), GesturePoint(defEx, defEy)),
+                    startTimeMs = 0L,
+                    durationMs = 450L
+                )
+            ),
+            durationMs = 450L
+        )
+
         val scrollables = mutableListOf<AccessibilityNodeInfo>()
         for (root in roots) {
             collectMatchingNodes(root, 0, scrollables) { it.isScrollable && it.isVisibleToUser }
@@ -877,32 +902,34 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             }
             .maxByOrNull { it.third }
 
-        if (bestScrollable != null) {
+        val ok = if (bestScrollable != null) {
             val (node, bounds, _) = bestScrollable
-            if (node.performAction(action)) return true
-            // Many Chrome WebViews reject ACTION_SCROLL_FORWARD; fall back to real touch swipe inside its bounds
-            val cx = bounds.centerX().toFloat()
-            val cy = bounds.centerY().toFloat()
-            val padY = (bounds.height() * 0.22f).coerceAtLeast(40f)
-            val padX = (bounds.width() * 0.22f).coerceAtLeast(40f)
-            return when (dir) {
-                "up", "backward" -> performSwipe(cx, bounds.top + padY, cx, bounds.bottom - padY, 340L)
-                "left" -> performSwipe(bounds.right - padX, cy, bounds.left + padX, cy, 320L)
-                "right" -> performSwipe(bounds.left + padX, cy, bounds.right - padX, cy, 320L)
-                else -> performSwipe(cx, bounds.bottom - padY, cx, bounds.top + padY, 340L)
+            if (node.performAction(action)) {
+                true
+            } else {
+                // Many Chrome WebViews reject ACTION_SCROLL_FORWARD; fall back to real touch swipe inside its bounds
+                val cx = bounds.centerX().toFloat()
+                val cy = bounds.centerY().toFloat()
+                val padY = (bounds.height() * 0.22f).coerceAtLeast(40f)
+                val padX = (bounds.width() * 0.22f).coerceAtLeast(40f)
+                when (dir) {
+                    "up", "backward" -> performSwipe(cx, bounds.top + padY, cx, bounds.bottom - padY, 340L)
+                    "left" -> performSwipe(bounds.right - padX, cy, bounds.left + padX, cy, 320L)
+                    "right" -> performSwipe(bounds.left + padX, cy, bounds.right - padX, cy, 320L)
+                    else -> performSwipe(cx, bounds.bottom - padY, cx, bounds.top + padY, 340L)
+                }
+            }
+        } else {
+            // No explicit scrollable flagged (common in Chrome Custom Tabs / WebView): swipe the main viewport
+            when (dir) {
+                "up", "backward" -> performSwipe(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.78f, 340L)
+                "left" -> performSwipe(w * 0.85f, h * 0.5f, w * 0.15f, h * 0.5f, 320L)
+                "right" -> performSwipe(w * 0.15f, h * 0.5f, w * 0.85f, h * 0.5f, 320L)
+                else -> performSwipe(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.30f, 340L)
             }
         }
-
-        // No explicit scrollable flagged (common in Chrome Custom Tabs / WebView): swipe the main viewport
-        val (dw, dh) = getDisplayDimensions()
-        val w = dw.toFloat()
-        val h = dh.toFloat()
-        return when (dir) {
-            "up", "backward" -> performSwipe(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.78f, 340L)
-            "left" -> performSwipe(w * 0.85f, h * 0.5f, w * 0.15f, h * 0.5f, 320L)
-            "right" -> performSwipe(w * 0.15f, h * 0.5f, w * 0.85f, h * 0.5f, 320L)
-            else -> performSwipe(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.30f, 340L)
-        }
+        AppStateRegistry.completeGestureVisualEvent(scrollVisualId, ok)
+        return ok
     }
 
     suspend fun performScrollToText(
@@ -922,7 +949,43 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         return null
     }
 
-    fun triggerGlobalAction(action: Int): Boolean = performGlobalAction(action)
+    fun triggerGlobalAction(action: Int): Boolean {
+        val navType = when (action) {
+            GLOBAL_ACTION_BACK -> GestureVisualType.BACK
+            else -> GestureVisualType.NAVIGATION
+        }
+        val navLabel = when (action) {
+            GLOBAL_ACTION_BACK -> "Back"
+            GLOBAL_ACTION_HOME -> "Home"
+            GLOBAL_ACTION_RECENTS -> "Recents"
+            GLOBAL_ACTION_NOTIFICATIONS -> "Notifications"
+            GLOBAL_ACTION_QUICK_SETTINGS -> "Quick Settings"
+            GLOBAL_ACTION_POWER_DIALOG -> "Power Dialog"
+            GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN -> "Split Screen"
+            GLOBAL_ACTION_LOCK_SCREEN -> "Lock Screen"
+            else -> "System Action"
+        }
+        val (w, h) = getDisplayDimensions()
+        val visualId = emitLiveGestureVisual(
+            type = navType,
+            label = navLabel,
+            strokes = listOf(
+                GestureStrokeSpec(
+                    points = listOf(GesturePoint(w * 0.5f, h * 0.12f)),
+                    startTimeMs = 0L,
+                    durationMs = 900L
+                )
+            ),
+            durationMs = 900L
+        )
+        SystemGestureOverlayManager.postNavigationBadge(
+            title = if (action == GLOBAL_ACTION_BACK) "← AI Pressed Back" else "AI $navLabel",
+            type = navType
+        )
+        val ok = performGlobalAction(action)
+        AppStateRegistry.completeGestureVisualEvent(visualId, ok)
+        return ok
+    }
 
     // ==================== SCREENSHOT CAPTURE ====================
 
@@ -1047,22 +1110,22 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             audioEnabled = cfg.gestureAudioEnabled,
             hapticsEnabled = cfg.gestureHapticsEnabled
         )
-        AppStateRegistry.emitGestureVisualEvent(
-            GestureVisualEvent(
-                id = id,
-                type = type,
-                label = label,
-                strokes = strokes,
-                screenWidth = w,
-                screenHeight = h,
-                startedAtMs = System.currentTimeMillis(),
-                durationMs = durationMs.coerceAtLeast(80L),
-                holdDurationMs = holdDurationMs,
-                status = GestureVisualStatus.ACTIVE,
-                isLiveInjection = true,
-                targetRefId = targetRefId
-            )
+        val visualEvent = GestureVisualEvent(
+            id = id,
+            type = type,
+            label = label,
+            strokes = strokes,
+            screenWidth = w,
+            screenHeight = h,
+            startedAtMs = System.currentTimeMillis(),
+            durationMs = durationMs.coerceAtLeast(80L),
+            holdDurationMs = holdDurationMs,
+            status = GestureVisualStatus.ACTIVE,
+            isLiveInjection = true,
+            targetRefId = targetRefId
         )
+        AppStateRegistry.emitGestureVisualEvent(visualEvent)
+        SystemGestureOverlayManager.postGesture(visualEvent)
         return id
     }
 

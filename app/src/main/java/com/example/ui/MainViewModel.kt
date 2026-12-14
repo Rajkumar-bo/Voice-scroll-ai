@@ -67,6 +67,7 @@ import com.example.service.GestureStrokeSpec
 import com.example.service.GestureVisualEvent
 import com.example.service.GestureVisualStatus
 import com.example.service.GestureVisualType
+import com.example.service.IndexedUiNode
 import com.example.service.McpServerService
 import com.example.service.RemoteControlAccessibilityService
 import com.example.service.RemoteNotificationListenerService
@@ -1033,6 +1034,48 @@ class MainViewModel(
                 audioEnabled = false,
                 hapticsEnabled = true
             )
+        }
+    }
+
+    fun toggleScreenGestureOverlay(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(screenGestureOverlayEnabled = enabled) }
+        }
+    }
+
+    fun dispatchLiveScroll(direction: String) {
+        val svc = RemoteControlAccessibilityService.instance
+        if (svc != null) {
+            viewModelScope.launch {
+                val ok = svc.performScroll(direction)
+                _accessibilityTestStatus.value = if (ok) "Live scrolled $direction." else "Live scroll $direction failed."
+            }
+        } else {
+            _accessibilityTestStatus.value = "Accessibility service disconnected. Enable in Settings."
+        }
+    }
+
+    fun dispatchLiveBack() {
+        val svc = RemoteControlAccessibilityService.instance
+        if (svc != null) {
+            viewModelScope.launch {
+                val ok = svc.triggerGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                _accessibilityTestStatus.value = if (ok) "Live back triggered." else "Live back failed."
+            }
+        } else {
+            _accessibilityTestStatus.value = "Accessibility service disconnected. Enable in Settings."
+        }
+    }
+
+    fun dispatchLiveNodeClick(node: IndexedUiNode) {
+        val svc = RemoteControlAccessibilityService.instance
+        if (svc != null) {
+            viewModelScope.launch {
+                val ok = svc.performTap(node.centerX.toFloat(), node.centerY.toFloat(), 75L)
+                _accessibilityTestStatus.value = if (ok) "Live clicked ${node.refId} (${node.text.ifBlank { node.contentDesc }})." else "Live click failed."
+            }
+        } else {
+            _accessibilityTestStatus.value = "Accessibility service disconnected. Enable in Settings."
         }
     }
 
@@ -2202,6 +2245,23 @@ class MainViewModel(
     fun updateAuthMode(mode: AuthMode) {
         viewModelScope.launch {
             settingsRepo.saveConfig { it.copy(authMode = mode) }
+        }
+    }
+
+    fun optimizeForClaude(useTunnel: Boolean = false) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { current ->
+                current.copy(
+                    authMode = if (useTunnel) AuthMode.BEARER_TOKEN else AuthMode.OPEN_LAN,
+                    bindAllInterfaces = true
+                )
+            }
+            if (!AppStateRegistry.runtimeStats.value.isRunning) {
+                McpServerService.start(appContext)
+            }
+            if (useTunnel && AppStateRegistry.runtimeStats.value.tunnelStatus != TunnelStatus.CONNECTED) {
+                McpServerService.startTunnel(appContext)
+            }
         }
     }
 

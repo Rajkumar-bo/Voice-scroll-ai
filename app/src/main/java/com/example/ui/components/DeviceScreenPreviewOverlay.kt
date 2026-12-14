@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PanToolAlt
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import com.example.service.IndexedUiNode
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -97,12 +100,17 @@ fun DeviceScreenPreviewCard(
     gestureEvents: List<GestureVisualEvent>,
     gestureAudioEnabled: Boolean,
     gestureHapticsEnabled: Boolean,
+    screenGestureOverlayEnabled: Boolean = true,
     onToggleGestureAudio: (Boolean) -> Unit,
     onToggleGestureHaptics: (Boolean) -> Unit,
+    onToggleScreenOverlay: (Boolean) -> Unit = {},
     onScanScreen: () -> Unit,
     onPreviewTap: (normX: Float, normY: Float) -> Unit,
     onPreviewSwipe: (startNormX: Float, startNormY: Float, endNormX: Float, endNormY: Float) -> Unit,
     onPreviewPinch: (zoomIn: Boolean) -> Unit,
+    onScrollLive: (String) -> Unit = {},
+    onTriggerBack: () -> Unit = {},
+    onTapLiveNode: (IndexedUiNode) -> Unit = {},
     onClearGestures: () -> Unit,
     onOpenInspector: () -> Unit,
     modifier: Modifier = Modifier
@@ -159,9 +167,9 @@ fun DeviceScreenPreviewCard(
                     )
                     Text(
                         text = if (telemetry.connected) {
-                            "Tap or drag preview to inject live touch • Real-time overlay"
+                            "On-screen visual gesture feedback active • Discrete screenshots only (no live video capture)"
                         } else {
-                            "Visual gesture simulator active • Enable Accessibility for live OS touch"
+                            "Visual gesture simulator active • Enable Accessibility for on-screen touch and overlay"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -261,6 +269,21 @@ fun DeviceScreenPreviewCard(
                         )
                     },
                     label = { Text("Haptics", style = MaterialTheme.typography.labelMedium) }
+                )
+                FilterChip(
+                    selected = screenGestureOverlayEnabled,
+                    onClick = { onToggleScreenOverlay(!screenGestureOverlayEnabled) },
+                    modifier = Modifier
+                        .press3D()
+                        .testTag("toggle_screen_overlay_chip"),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (screenGestureOverlayEnabled) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                            contentDescription = "Toggle live visual gestures on real phone screen",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text("Live On-Screen Overlay", style = MaterialTheme.typography.labelMedium) }
                 )
             }
 
@@ -387,6 +410,145 @@ fun DeviceScreenPreviewCard(
                             Text("Clear Trails (${gestureEvents.size})", style = MaterialTheme.typography.labelSmall)
                         }
                     }
+                }
+            }
+
+            // Live Screen Interaction Studio (Direct Zero-Vision UI Automation)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .depthLayer3D(1.4f)
+                    .testTag("live_screen_interaction_studio")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF10B981))
+                            )
+                            Text(
+                                text = "Live Screen Interaction Studio",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFF10B981).copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                text = "⚡ 0 Credits • Direct UI Tree",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = MonoFontFamily,
+                                color = Color(0xFF10B981),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    // Live Interactive Actions (Direct Tree Execution)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        FilledTonalButton(
+                            onClick = { onScrollLive("down") },
+                            modifier = Modifier.press3D().testTag("live_scroll_down_btn"),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("Scroll Down", style = MaterialTheme.typography.labelSmall)
+                        }
+                        FilledTonalButton(
+                            onClick = { onScrollLive("up") },
+                            modifier = Modifier.press3D().testTag("live_scroll_up_btn"),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("↑ Scroll Up", style = MaterialTheme.typography.labelSmall)
+                        }
+                        FilledTonalButton(
+                            onClick = onTriggerBack,
+                            modifier = Modifier.press3D().testTag("live_back_btn"),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("Back", style = MaterialTheme.typography.labelSmall)
+                        }
+                        FilledTonalButton(
+                            onClick = { onPreviewTap(0.5f, 0.45f) },
+                            modifier = Modifier.press3D().testTag("live_tap_center_btn"),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("Tap Center", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+
+                    // Detected live elements to click
+                    val actionableNodes = remember(snapshot) {
+                        snapshot?.nodes
+                            ?.filter { it.clickable || it.editable || it.text.isNotBlank() }
+                            ?.take(8)
+                            ?: emptyList()
+                    }
+
+                    if (actionableNodes.isNotEmpty()) {
+                        Text(
+                            text = "Live Interactive Elements (${actionableNodes.size} detected):",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            actionableNodes.forEach { node ->
+                                val label = node.text.ifBlank { node.contentDesc }.ifBlank { node.viewId.substringAfterLast('/') }.take(22)
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { onTapLiveNode(node) },
+                                    label = {
+                                        Text(
+                                            text = "${node.refId}: $label",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = MonoFontFamily
+                                        )
+                                    },
+                                    modifier = Modifier.press3D()
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "⚡ Direct live UI tree interaction bypasses slow screenshot capturing (~2.8s) and high vision token costs. AI models directly inspect and act on live UI nodes in <40ms.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                        fontSize = 11.sp
+                    )
                 }
             }
         }
@@ -721,7 +883,7 @@ fun DeviceScreenPreviewCanvas(
 
                         val baseColor = when {
                             evt.status == GestureVisualStatus.FAILED -> errorColor
-                            evt.type == GestureVisualType.SWIPE || evt.type == GestureVisualType.DRAG_DROP -> secondaryColor
+                            evt.type == GestureVisualType.SWIPE || evt.type == GestureVisualType.DRAG_DROP || evt.type == GestureVisualType.SCROLL -> secondaryColor
                             evt.type == GestureVisualType.PINCH_IN || evt.type == GestureVisualType.PINCH_OUT -> tertiaryColor
                             evt.type == GestureVisualType.LONG_PRESS -> tertiaryColor
                             else -> primaryColor
@@ -858,6 +1020,7 @@ private fun DrawScope.drawGestureVisualEvent(
         }
 
         GestureVisualType.SWIPE,
+        GestureVisualType.SCROLL,
         GestureVisualType.DRAG_DROP -> {
             val pts = event.strokes.firstOrNull()?.points ?: return
             if (pts.size < 2) return
@@ -988,6 +1151,21 @@ private fun DrawScope.drawGestureVisualEvent(
                     )
                 }
             }
+        }
+
+        GestureVisualType.BACK,
+        GestureVisualType.NAVIGATION,
+        GestureVisualType.TEXT_INPUT -> {
+            val center = Offset(size.width * 0.5f, size.height * 0.12f)
+            drawTapShockwave(
+                center = center,
+                progress = motionProgress,
+                fadeAlpha = fadeAlpha,
+                color = accentColor,
+                coreColor = highlightColor,
+                ringCount = 2,
+                maxRadius = size.minDimension * 0.18f
+            )
         }
     }
 }

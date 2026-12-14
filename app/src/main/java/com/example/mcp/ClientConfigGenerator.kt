@@ -29,9 +29,9 @@ data class LoopbackTestResult(
 )
 
 /**
- * Generates ready-to-paste connection profiles for Claude, ChatGPT, Gemini CLI, Cursor,
- * and tunnel commands, plus executes real loopback JSON-RPC 2.0 verification against the
- * running embedded MCP server.
+ * Generates verified connection profiles for Claude Desktop, Claude.ai, Claude Code,
+ * ChatGPT, Gemini CLI, Cursor, and ADB reverse bridge, plus executes real loopback
+ * JSON-RPC 2.0 verification against the running embedded MCP server.
  */
 object ClientConfigGenerator {
 
@@ -40,51 +40,97 @@ object ClientConfigGenerator {
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
+    fun claudeSseUrl(config: ServerConfig, localIp: String, liveTunnelUrl: String = ""): String {
+        val sse = config.sseEndpoint(localIp, liveTunnelUrl)
+        return if (config.authMode == AuthMode.OPEN_LAN) {
+            sse
+        } else {
+            "$sse?token=${config.bearerToken}"
+        }
+    }
+
+    fun claudeMcpUrl(config: ServerConfig, localIp: String, liveTunnelUrl: String = ""): String {
+        val mcp = config.mcpEndpoint(localIp, liveTunnelUrl)
+        return if (config.authMode == AuthMode.OPEN_LAN) {
+            mcp
+        } else {
+            "$mcp?token=${config.bearerToken}"
+        }
+    }
+
     fun buildClientGuides(
         config: ServerConfig,
         localIp: String,
         liveTunnelUrl: String = ""
     ): List<ClientGuideSnippet> {
         val endpoint = config.mcpEndpoint(localIp, liveTunnelUrl)
+        val sseUrl = claudeSseUrl(config, localIp, liveTunnelUrl)
+        val mcpUrl = claudeMcpUrl(config, localIp, liveTunnelUrl)
         val hasPublicHttps = config.hasPublicHttpsUrl(liveTunnelUrl)
-        val extraHeaders = buildList {
-            if (config.authMode != AuthMode.OPEN_LAN) {
-                add("\"Authorization\": \"Bearer ${config.bearerToken}\"")
-            }
-            if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
-                add("\"bypass-tunnel-reminder\": \"true\"")
-            }
-        }
-        val authHeaderSnippet = if (extraHeaders.isEmpty()) {
-            ""
-        } else {
-            ",\n        \"headers\": {\n          ${extraHeaders.joinToString(",\n          ")}\n        }"
-        }
 
         val httpsHint = if (hasPublicHttps) {
             "Public HTTPS tunnel is LIVE — paste the URL below directly into the connector."
         } else {
-            "Start the MCP Server (with Built-in HTTPS Tunnel enabled) or paste a Cloudflare/ngrok HTTPS URL above so cloud clients can reach your phone."
-        }
-
-        val authEndpoint = if (config.authMode == AuthMode.OPEN_LAN) {
-            endpoint
-        } else {
-            "$endpoint?token=${config.bearerToken}"
+            "For cloud AI (Claude.ai Web or ChatGPT), start the Built-in HTTPS Tunnel or connect on the same Wi-Fi LAN."
         }
 
         return listOf(
             ClientGuideSnippet(
-                id = "direct_auth_url",
-                clientName = "Direct Authenticated URL (No Headers Needed)",
-                subtitle = "Fixes HTTP 401 in clients that only accept a single MCP URL field",
+                id = "claude_desktop_native",
+                clientName = "Claude Desktop (Native SSE - Recommended)",
+                subtitle = "Paste into claude_desktop_config.json — zero extra tools needed",
                 steps = listOf(
-                    httpsHint,
-                    "Copy the Authenticated MCP URL below (includes ?token=...) and paste it into any MCP client that does not let you configure an Authorization header or OAuth 2.1.",
-                    "If your client supports custom headers instead, send Authorization: Bearer ${config.bearerToken} (or X-API-Key: ${config.bearerToken})."
+                    "Open claude_desktop_config.json on your computer (macOS: ~/Library/Application Support/Claude/claude_desktop_config.json | Windows: %APPDATA%\\Claude\\claude_desktop_config.json).",
+                    "Paste the JSON below under \"mcpServers\" and save.",
+                    "Ensure your computer is on the same Wi-Fi as your phone (or run `adb reverse tcp:${config.port} tcp:${config.port}` via USB).",
+                    "Restart Claude Desktop — Remote MCP tools will be active!"
                 ),
-                snippetLabel = "Authenticated MCP URL (?token=...)",
-                snippetContent = authEndpoint
+                snippetLabel = "Claude Desktop mcpServers JSON (Native SSE)",
+                snippetContent = """
+                    {
+                      "mcpServers": {
+                        "android-remote": {
+                          "url": "$sseUrl"
+                        }
+                      }
+                    }
+                """.trimIndent()
+            ),
+            ClientGuideSnippet(
+                id = "claude_desktop_bridge",
+                clientName = "Claude Desktop (Universal mcp-remote Bridge)",
+                subtitle = "Works with ANY Claude Desktop version on Mac & Windows via stdio",
+                steps = listOf(
+                    "If your Claude Desktop version reports 'unsupported transport', use this universal Node.js bridge.",
+                    "Paste the JSON below into claude_desktop_config.json.",
+                    "Requires Node.js / npx installed on your computer."
+                ),
+                snippetLabel = "Claude Desktop mcp-remote Bridge JSON",
+                snippetContent = """
+                    {
+                      "mcpServers": {
+                        "android-remote": {
+                          "command": "npx",
+                          "args": [
+                            "-y",
+                            "mcp-remote",
+                            "$sseUrl"
+                          ]
+                        }
+                      }
+                    }
+                """.trimIndent()
+            ),
+            ClientGuideSnippet(
+                id = "claude_code",
+                clientName = "Claude Code CLI",
+                subtitle = "1-command setup in terminal for Anthropic Claude Code",
+                steps = listOf(
+                    "Run the command below in your terminal on your PC/Mac:",
+                    "Claude Code will register Remote MCP and display available Android automation tools."
+                ),
+                snippetLabel = "Claude Code Command",
+                snippetContent = "claude mcp add android-remote \"$sseUrl\""
             ),
             ClientGuideSnippet(
                 id = "claude_ai",
@@ -92,40 +138,45 @@ object ClientConfigGenerator {
                 subtitle = "Paste HTTPS Tunnel URL into Settings -> Connectors -> Add custom connector",
                 steps = listOf(
                     httpsHint,
-                    "In Claude.ai (Web or Mobile), open Settings -> Connectors -> Add custom connector and paste the MCP URL below.",
-                    "Approve the 2-digit OAuth verification banner shown on your phone (or use the Authenticated URL above if OAuth is unavailable)."
+                    "In Claude.ai (Web browser or Mobile app), open Settings -> Connectors -> Add custom connector.",
+                    "Paste the URL below into the Connector URL field.",
+                    "If Auth Mode is set to Open or Bearer URL, connection will succeed immediately!"
                 ),
-                snippetLabel = "Claude Connector URL (/mcp)",
-                snippetContent = endpoint
+                snippetLabel = "Claude.ai Connector URL (/mcp)",
+                snippetContent = mcpUrl
             ),
             ClientGuideSnippet(
-                id = "claude_desktop",
-                clientName = "Claude Desktop / Claude Code (JSON)",
-                subtitle = "Streamable HTTP mcpServers config for claude_desktop_config.json",
+                id = "adb_usb_reverse",
+                clientName = "USB Cable Bridge (Zero-Latency ADB)",
+                subtitle = "100% reliable — bypasses all Wi-Fi router isolation and firewalls",
                 steps = listOf(
-                    "Open claude_desktop_config.json (or ~/.claude.json for Claude Code).",
-                    "Paste the JSON block below and restart Claude Desktop."
+                    "Connect phone to PC/Mac via USB cable with USB Debugging enabled.",
+                    "Run in your computer terminal: adb reverse tcp:${config.port} tcp:${config.port}",
+                    "In claude_desktop_config.json, use: \"url\": \"http://localhost:${config.port}/sse\"",
+                    "Connects instantly with zero lag and works even with Wi-Fi turned off!"
                 ),
-                snippetLabel = "Claude Desktop mcpServers JSON",
-                snippetContent = """
-                    {
-                      "mcpServers": {
-                        "android-remote": {
-                          "type": "http",
-                          "url": "$endpoint"$authHeaderSnippet
-                        }
-                      }
-                    }
-                """.trimIndent()
+                snippetLabel = "ADB Reverse Command",
+                snippetContent = "adb reverse tcp:${config.port} tcp:${config.port}"
+            ),
+            ClientGuideSnippet(
+                id = "direct_auth_url",
+                clientName = "Direct Authenticated URL (Single Field)",
+                subtitle = "Includes embedded token to prevent HTTP 401 Unauthorized errors",
+                steps = listOf(
+                    "Copy the URL below and paste it into any MCP client that only has a single URL input field.",
+                    "Works across both Wi-Fi LAN and HTTPS tunnels."
+                ),
+                snippetLabel = "Direct MCP Endpoint",
+                snippetContent = mcpUrl
             ),
             ClientGuideSnippet(
                 id = "chatgpt",
                 clientName = "ChatGPT (Developer Mode Connector)",
-                subtitle = "OAuth 2.1 + PKCE remote MCP connector",
+                subtitle = "Remote MCP connector for OpenAI ChatGPT",
                 steps = listOf(
                     httpsHint,
                     "In ChatGPT -> Settings -> Apps & Connectors -> Create, paste the MCP Server URL below.",
-                    "Select OAuth authentication and approve the 2-digit verification banner inside Remote MCP."
+                    "Select OAuth or API Key authentication."
                 ),
                 snippetLabel = "ChatGPT Custom Connector URL",
                 snippetContent = endpoint
@@ -135,16 +186,15 @@ object ClientConfigGenerator {
                 clientName = "Gemini CLI & Code Assist",
                 subtitle = "Streamable HTTP MCP server in ~/.gemini/settings.json",
                 steps = listOf(
-                    "You can also use the built-in Gemini AI Agent tab inside this app with zero setup.",
-                    "For Gemini CLI on desktop, paste the JSON below into ~/.gemini/settings.json using either your HTTPS tunnel URL or LAN URL.",
-                    "Run `gemini` and ask it to read your Android screen, notifications, or open any app."
+                    "Paste the JSON below into ~/.gemini/settings.json.",
+                    "Run `gemini` in terminal to interact with your phone."
                 ),
                 snippetLabel = "Gemini CLI settings.json",
                 snippetContent = """
                     {
                       "mcpServers": {
                         "android-remote": {
-                          "httpUrl": "$endpoint"$authHeaderSnippet
+                          "httpUrl": "$mcpUrl"
                         }
                       }
                     }
@@ -152,13 +202,12 @@ object ClientConfigGenerator {
             ),
             ClientGuideSnippet(
                 id = "cursor_curl",
-                clientName = "Cursor / Windsurf / curl Test",
-                subtitle = "Direct JSON-RPC 2.0 Streamable HTTP verification",
+                clientName = "curl Handshake Test",
+                subtitle = "Direct JSON-RPC 2.0 handshake from terminal",
                 steps = listOf(
-                    "Run the curl command below from any computer (via HTTPS tunnel) or same Wi-Fi network.",
-                    "Verify the live MCP tools/list JSON-RPC response."
+                    "Run this curl command from any computer on the same Wi-Fi or via tunnel to test responsiveness."
                 ),
-                snippetLabel = "curl JSON-RPC Test",
+                snippetLabel = "curl Test Command",
                 snippetContent = buildString {
                     append("curl -X POST \"$endpoint\" \\\n")
                     append("  -H \"Content-Type: application/json\" \\\n")
@@ -195,14 +244,16 @@ object ClientConfigGenerator {
                     put("clientInfo", JSONObject().put("name", "self-test").put("version", "1.0"))
                 })
             }
-            val initReq = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(url)
                 .addHeader("Content-Type", "application/json")
-                .addHeader("Authorization", "Bearer ${config.bearerToken}")
                 .post(initPayload.toString().toRequestBody("application/json".toMediaType()))
-                .build()
 
-            val serverName = testHttp.newCall(initReq).execute().use { resp ->
+            if (config.authMode != AuthMode.OPEN_LAN) {
+                reqBuilder.addHeader("Authorization", "Bearer ${config.bearerToken}")
+            }
+
+            val serverName = testHttp.newCall(reqBuilder.build()).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     return@withContext LoopbackTestResult(
@@ -219,14 +270,16 @@ object ClientConfigGenerator {
                 put("id", 2)
                 put("method", "tools/list")
             }
-            val listReq = Request.Builder()
+            val listReqBuilder = Request.Builder()
                 .url(url)
                 .addHeader("Content-Type", "application/json")
-                .addHeader("Authorization", "Bearer ${config.bearerToken}")
                 .post(listPayload.toString().toRequestBody("application/json".toMediaType()))
-                .build()
 
-            val toolCount = testHttp.newCall(listReq).execute().use { resp ->
+            if (config.authMode != AuthMode.OPEN_LAN) {
+                listReqBuilder.addHeader("Authorization", "Bearer ${config.bearerToken}")
+            }
+
+            val toolCount = testHttp.newCall(listReqBuilder.build()).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) 0
                 else JSONObject(body).getJSONObject("result").getJSONArray("tools").length()

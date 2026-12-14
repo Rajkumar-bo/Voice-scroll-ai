@@ -36,7 +36,8 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
         val params = request.optJSONObject("params") ?: JSONObject()
 
         // JSON-RPC notifications have no id and expect no response payload (HTTP 202)
-        if (id == null && method.startsWith("notifications/")) {
+        if (id == null) {
+            logProtocolCall(clientSource, method.ifBlank { "notification" }, "Notification acknowledged", start)
             return null
         }
 
@@ -56,7 +57,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                     })
                     put(
                         "instructions",
-                        "On-device Android Remote Control MCP server with full Browser Automation (browser_list_browsers, browser_open, browser_read_page, browser_navigate_bar, browser_action, browser_interact), Phone & APK Search, Sandboxed VFS (/projects, /scratch, /exports, /snapshots), shell access (run_shell & run_termux_shell), UI automation, and autonomous workflows. To control Chrome, Firefox, Edge, Brave, Samsung Internet, or any open browser page, use browser_open, browser_read_page, browser_navigate_bar, browser_action, and browser_interact."
+                        "⚡ LIVE SCREEN INTERACTION ENGINE: On-device Android Remote Control MCP server featuring instantaneous live screen interaction (live_screen_interact, click_live_node, get_live_screen_state, read_screen, tap, type_text, scroll, press_back). ALWAYS prefer live screen interaction tools over screenshots — they operate directly on the live Android accessibility UI tree with ZERO vision credits, exact @nodeId coordinates, and sub-50ms latency. Screenshot capturing is a slow secondary fallback that consumes high tokens and should NOT be used for live interaction. Every live tap, slide, scroll, or back action renders real-time visual touch ripples and navigation badges directly on the phone display."
                     )
                 }
                 logProtocolCall(clientSource, method, "Client initialized", start)
@@ -134,6 +135,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                     errorResponse(id, -32003, "Insufficient OAuth scope: requires ${OAuthScope.RESOURCES.id}")
                 } else {
                     val arr = JSONArray().apply {
+                        put(resourceDesc("android://screen/live", "Live Interactive Screen State", "Structured clickable/editable elements and @nodeIds in real time with 0 vision credits", "application/json"))
                         put(resourceDesc("android://screen/tree", "Active Screen Tree", "Compact token-optimized UI hierarchy", "text/plain"))
                         put(resourceDesc("android://browser/page", "Active Browser Page", "Current browser URL, chrome controls, links, and form inputs", "text/plain"))
                         put(resourceDesc("android://device/info", "Device Telemetry", "Battery, model, network, and status JSON", "application/json"))
@@ -143,7 +145,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                         put(resourceDesc("android://device/search_sources", "Phone & APK Search Sources", "Mounted phone folders (SAF), visible installed APKs, and searchable phone scopes", "application/json"))
                         put(resourceDesc("android://agent/workflows", "Autonomous Gemini Workflows", "Live status and step traces of on-device Firebase AI automation runs", "application/json"))
                     }
-                    logProtocolCall(clientSource, method, "Returned 8 resources", start)
+                    logProtocolCall(clientSource, method, "Returned 9 resources", start)
                     successResponse(id, JSONObject().put("resources", arr))
                 }
             }
@@ -173,6 +175,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                         successResponse(id, JSONObject().put("contents", contents))
                     } else {
                         val tool = when (uri) {
+                            "android://screen/live" -> "get_live_screen_state"
                             "android://screen/tree" -> "read_screen"
                             "android://browser/page" -> "browser_read_page"
                             "android://device/info" -> "get_device_info"

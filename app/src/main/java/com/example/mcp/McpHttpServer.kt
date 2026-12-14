@@ -586,21 +586,31 @@ class McpHttpServer(
                     socket.soTimeout = 0
                     val headerStr = buildString {
                         append("HTTP/1.1 200 OK\r\n")
-                        append("Content-Type: text/event-stream\r\n")
-                        append("Cache-Control: no-cache\r\n")
+                        append("Content-Type: text/event-stream; charset=utf-8\r\n")
+                        append("Cache-Control: no-cache, no-transform\r\n")
                         append("Connection: keep-alive\r\n")
-                        append("Access-Control-Allow-Origin: *\r\n\r\n")
+                        append("X-Accel-Buffering: no\r\n")
+                        append("Access-Control-Allow-Origin: *\r\n")
+                        append("Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-MCP-Token, X-Auth-Token, Mcp-Session-Id, MCP-Protocol-Version, Accept, bypass-tunnel-reminder, User-Agent\r\n")
+                        append("Access-Control-Expose-Headers: Mcp-Session-Id\r\n\r\n")
                     }
                     output.write(headerStr.toByteArray(Charsets.UTF_8))
-                    output.write("event: endpoint\ndata: /messages?sessionId=$sessionId\n\n".toByteArray(Charsets.UTF_8))
+
+                    // Claude Desktop & standard SSE clients require the absolute URL endpoint.
+                    // Preserve token if provided in query so subsequent POST /messages calls do not fail auth.
+                    val tokenParam = queryParams["token"] ?: queryParams["access_token"] ?: queryParams["api_key"]
+                    val tokenSuffix = if (!tokenParam.isNullOrBlank()) "&token=$tokenParam" else ""
+                    val endpointUrl = "$baseUrl/messages?sessionId=$sessionId$tokenSuffix"
+
+                    output.write("event: endpoint\r\ndata: $endpointUrl\r\n\r\n".toByteArray(Charsets.UTF_8))
                     output.flush()
                     sseStreams[sessionId] = output
                     AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
 
                     try {
                         while (!socket.isClosed) {
-                            delay(20_000L)
-                            output.write(": keepalive\n\n".toByteArray(Charsets.UTF_8))
+                            delay(15_000L)
+                            output.write(": keepalive\r\n\r\n".toByteArray(Charsets.UTF_8))
                             output.flush()
                         }
                     } catch (_: Exception) {
@@ -623,7 +633,9 @@ class McpHttpServer(
                         sseStreams[sessionId]?.let { stream ->
                             runCatching {
                                 synchronized(stream) {
-                                    stream.write("event: message\ndata: $rpcResponse\n\n".toByteArray(Charsets.UTF_8))
+                                    // SSE specification requires each line of data to be prefixed with 'data: '
+                                    val formattedData = rpcResponse.lines().joinToString("\r\n") { "data: $it" }
+                                    stream.write("event: message\r\n$formattedData\r\n\r\n".toByteArray(Charsets.UTF_8))
                                     stream.flush()
                                 }
                             }
@@ -1061,9 +1073,10 @@ class McpHttpServer(
             append("Content-Type: $contentType\r\n")
             append("Content-Length: ${bytes.size}\r\n")
             append("Access-Control-Allow-Origin: *\r\n")
-            append("Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-MCP-Token, X-Auth-Token, Mcp-Session-Id, MCP-Protocol-Version, Accept, bypass-tunnel-reminder\r\n")
+            append("Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-MCP-Token, X-Auth-Token, Mcp-Session-Id, MCP-Protocol-Version, Accept, bypass-tunnel-reminder, User-Agent\r\n")
             append("Access-Control-Expose-Headers: Mcp-Session-Id, WWW-Authenticate\r\n")
-            append("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n")
+            append("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS, HEAD\r\n")
+            append("Access-Control-Max-Age: 86400\r\n")
             extraHeaders.forEach { (k, v) -> append("$k: $v\r\n") }
             append("Connection: close\r\n\r\n")
         }

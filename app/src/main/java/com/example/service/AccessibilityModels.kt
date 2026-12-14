@@ -100,7 +100,11 @@ enum class GestureVisualType {
     PINCH_IN,
     PINCH_OUT,
     MULTI_TOUCH,
-    NODE_CLICK
+    NODE_CLICK,
+    SCROLL,
+    BACK,
+    NAVIGATION,
+    TEXT_INPUT
 }
 
 enum class GestureVisualStatus {

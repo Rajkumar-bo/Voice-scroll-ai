@@ -64,6 +64,8 @@ class SettingsRepository(private val context: Context) {
 
         val GESTURE_AUDIO_ENABLED = booleanPreferencesKey("gesture_audio_enabled")
         val GESTURE_HAPTICS_ENABLED = booleanPreferencesKey("gesture_haptics_enabled")
+        val SCREEN_GESTURE_OVERLAY_ENABLED = booleanPreferencesKey("screen_gesture_overlay_enabled")
+        val GESTURE_TRAILS_ENABLED = booleanPreferencesKey("gesture_trails_enabled")
         val MOUNTED_PHONE_FOLDERS_JSON = stringPreferencesKey("mounted_phone_folders_json")
         val MOUNTED_PHONE_FILES_JSON = stringPreferencesKey("mounted_phone_files_json")
         val DEVICE_DOWNLOADS_INDEX_JSON = stringPreferencesKey("device_downloads_index_json")
@@ -93,7 +95,7 @@ class SettingsRepository(private val context: Context) {
         val defaultToken = prefs[Keys.BEARER_TOKEN]
             ?: "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}"
         val authMode = prefs[Keys.AUTH_MODE]?.let { runCatching { AuthMode.valueOf(it) }.getOrNull() }
-            ?: AuthMode.OAUTH_2_1
+            ?: AuthMode.OPEN_LAN
         val tunnelMode = prefs[Keys.TUNNEL_MODE]?.let { runCatching { TunnelMode.valueOf(it) }.getOrNull() }
             ?: TunnelMode.BUILT_IN_HTTPS
         val tokenOpt = prefs[Keys.TOKEN_OPTIMIZATION]
@@ -154,6 +156,8 @@ class SettingsRepository(private val context: Context) {
             oauthSecurity = oauthPolicy,
             gestureAudioEnabled = prefs[Keys.GESTURE_AUDIO_ENABLED] ?: true,
             gestureHapticsEnabled = prefs[Keys.GESTURE_HAPTICS_ENABLED] ?: true,
+            screenGestureOverlayEnabled = prefs[Keys.SCREEN_GESTURE_OVERLAY_ENABLED] ?: true,
+            gestureTrailsEnabled = prefs[Keys.GESTURE_TRAILS_ENABLED] ?: true,
             mountedPhoneFolders = parseMountedFolders(prefs[Keys.MOUNTED_PHONE_FOLDERS_JSON].orEmpty()),
             mountedPhoneFiles = parseMountedFiles(prefs[Keys.MOUNTED_PHONE_FILES_JSON].orEmpty()),
             termuxBridge = TermuxBridgeConfig(
@@ -227,6 +231,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.OAUTH_ROTATE_REFRESH] = updated.oauthSecurity.rotateRefreshTokens
             prefs[Keys.GESTURE_AUDIO_ENABLED] = updated.gestureAudioEnabled
             prefs[Keys.GESTURE_HAPTICS_ENABLED] = updated.gestureHapticsEnabled
+            prefs[Keys.SCREEN_GESTURE_OVERLAY_ENABLED] = updated.screenGestureOverlayEnabled
+            prefs[Keys.GESTURE_TRAILS_ENABLED] = updated.gestureTrailsEnabled
             prefs[Keys.MOUNTED_PHONE_FOLDERS_JSON] = encodeMountedFolders(updated.mountedPhoneFolders)
             prefs[Keys.MOUNTED_PHONE_FILES_JSON] = encodeMountedFiles(updated.mountedPhoneFiles)
             prefs[Keys.TERMUX_BRIDGE_ENABLED] = updated.termuxBridge.enabled

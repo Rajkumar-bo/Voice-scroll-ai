@@ -91,7 +91,10 @@ class McpToolExecutor(private val context: Context) {
 
         val rawResult = try {
             when (toolName) {
-                // Screen & Gestures
+                // Screen & Live Interaction
+                "live_screen_interact" -> handleLiveScreenInteract(args)
+                "click_live_node" -> handleClickLiveNode(args)
+                "get_live_screen_state" -> handleGetLiveScreenState(args)
                 "read_screen" -> handleReadScreen(args)
                 "inspect_node" -> handleInspectNode(args)
                 "list_windows" -> handleListWindows()
@@ -574,6 +577,13 @@ class McpToolExecutor(private val context: Context) {
         val submit = args.optBoolean("submit", false)
 
         val ok = svc.performTextInput(resolvedText, target, clearFirst, submit)
+        if (ok) {
+            val preview = if (resolvedText.length > 20) resolvedText.take(18) + "…" else resolvedText
+            com.example.service.SystemGestureOverlayManager.postNavigationBadge(
+                "AI Typed: \"$preview\"",
+                com.example.service.GestureVisualType.TEXT_INPUT
+            )
+        }
         return ToolExecutionResult(
             success = ok,
             text = if (ok) {
@@ -617,6 +627,186 @@ class McpToolExecutor(private val context: Context) {
                 ToolExecutionResult(false, err.localizedMessage ?: "Screenshot capture failed.")
             }
         )
+    }
+
+    private suspend fun handleLiveScreenInteract(args: JSONObject): ToolExecutionResult {
+        val svc = requireA11y() ?: return missingA11yResult()
+        val action = args.optString("action", "inspect").trim().lowercase()
+        val target = args.optString("target", "").trim().ifBlank { null }
+        val textToType = args.optString("text", "")
+        val direction = args.optString("direction", "down")
+        val x = if (args.has("x")) args.optDouble("x").toFloat() else null
+        val y = if (args.has("y")) args.optDouble("y").toFloat() else null
+        val startMs = System.currentTimeMillis()
+
+        val actionSummary = when (action) {
+            "inspect", "read" -> "Inspected live screen tree"
+            "tap", "click" -> {
+                val ok = when {
+                    target != null -> {
+                        val coords = svc.resolveNodeCenter(target)
+                        if (coords != null) {
+                            svc.performTap(coords.first.toFloat(), coords.second.toFloat(), 75L)
+                        } else {
+                            svc.performNodeAction("click", target)
+                        }
+                    }
+                    x != null && y != null -> svc.performTap(x, y, 75L)
+                    else -> false
+                }
+                if (ok) "Live tapped ${target ?: "($x, $y)"}" else "Live tap failed on ${target ?: "($x, $y)"}"
+            }
+            "double_tap" -> {
+                val ok = when {
+                    target != null -> {
+                        val coords = svc.resolveNodeCenter(target)
+                        if (coords != null) svc.performDoubleTap(coords.first.toFloat(), coords.second.toFloat()) else false
+                    }
+                    x != null && y != null -> svc.performDoubleTap(x, y)
+                    else -> false
+                }
+                if (ok) "Live double-tapped ${target ?: "($x, $y)"}" else "Live double-tap failed"
+            }
+            "long_press" -> {
+                val dur = args.optLong("duration_ms", 700L)
+                val ok = when {
+                    target != null -> {
+                        val coords = svc.resolveNodeCenter(target)
+                        if (coords != null) svc.performTap(coords.first.toFloat(), coords.second.toFloat(), dur) else false
+                    }
+                    x != null && y != null -> svc.performTap(x, y, dur)
+                    else -> false
+                }
+                if (ok) "Live long-pressed ${target ?: "($x, $y)"} for ${dur}ms" else "Live long-press failed"
+            }
+            "type" -> {
+                if (textToType.isEmpty()) {
+                    "Type action failed: 'text' parameter is required"
+                } else {
+                    val config = AppStateRegistry.config.value
+                    val resolvedText = PiiPrivacyEngine.restore(textToType, config.privacy)
+                    val submit = args.optBoolean("submit", false)
+                    val ok = svc.performTextInput(resolvedText, target, clearFirst = true, submit = submit)
+                    if (ok) "Live typed '$resolvedText' into ${target ?: "focused field"}" else "Live type failed"
+                }
+            }
+            "scroll" -> {
+                val ok = svc.performScroll(direction)
+                if (ok) "Live scrolled $direction" else "Live scroll $direction failed"
+            }
+            "back" -> {
+                val ok = svc.triggerGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                if (ok) "Live pressed back button" else "Live back action failed"
+            }
+            "wait_and_tap" -> {
+                val query = args.optString("text", target.orEmpty())
+                val timeout = args.optLong("timeout_ms", 4000L)
+                val found = svc.waitForElement(textQuery = query, timeoutMs = timeout)
+                if (found != null) {
+                    val ok = svc.performTap(found.centerX.toFloat(), found.centerY.toFloat(), 75L)
+                    if (ok) "Waited and live-tapped '${found.refId}' (${found.text})" else "Found '${found.refId}' but live tap failed"
+                } else {
+                    "Timed out waiting for '$query'"
+                }
+            }
+            else -> "Unknown live action: $action"
+        }
+
+        if (action != "inspect" && action != "read") {
+            delay(220L)
+        }
+
+        val snapshot = svc.readScreenTree(TokenOptimizationLevel.BALANCED, includeAllWindows = true)
+        val latencyMs = System.currentTimeMillis() - startMs
+
+        val interactiveNodes = snapshot.nodes
+            .filter { it.clickable || it.editable || it.scrollable || it.longClickable || it.text.isNotBlank() }
+            .take(65)
+            .map { node ->
+                JSONObject().apply {
+                    put("ref", node.refId)
+                    put("text", node.text.ifBlank { node.contentDesc }.ifBlank { node.viewId.substringAfterLast('/') })
+                    put("type", node.className.substringAfterLast('.'))
+                    put("center", JSONArray().put(node.centerX).put(node.centerY))
+                    put("clickable", node.clickable)
+                    put("editable", node.editable)
+                    put("scrollable", node.scrollable)
+                }
+            }
+
+        val jsonResult = JSONObject().apply {
+            put("status", "success")
+            put("action_executed", actionSummary)
+            put("foreground_app", snapshot.packageName)
+            put("window_title", AppStateRegistry.accessibilityTelemetry.value.activeWindowTitle)
+            put("screen_dimensions", "${snapshot.screenWidth}x${snapshot.screenHeight}")
+            put("interactive_element_count", interactiveNodes.size)
+            put("interactive_elements", JSONArray(interactiveNodes))
+            put("compact_screen_tree", snapshot.compactText)
+            put("vision_credits_used", 0)
+            put("latency_ms", latencyMs)
+            put("mode", "LIVE_ACCESSIBILITY_INTERACTION")
+            put("tip", "To click any element, call live_screen_interact with action='tap' and target='@nodeId' (e.g. '@4'). No screenshots needed!")
+        }
+
+        return ToolExecutionResult(true, jsonResult.toString(2))
+    }
+
+    private suspend fun handleClickLiveNode(args: JSONObject): ToolExecutionResult {
+        val svc = requireA11y() ?: return missingA11yResult()
+        val ref = args.optString("ref", args.optString("target", "")).trim()
+        if (ref.isEmpty()) return ToolExecutionResult(false, "Parameter 'ref' or 'target' is required (e.g. '@3').")
+        val clickType = args.optString("click_type", "tap").lowercase()
+        val coords = svc.resolveNodeCenter(ref)
+        val ok = if (coords != null) {
+            when (clickType) {
+                "double_tap" -> svc.performDoubleTap(coords.first.toFloat(), coords.second.toFloat())
+                "long_press" -> svc.performTap(coords.first.toFloat(), coords.second.toFloat(), 700L)
+                else -> svc.performTap(coords.first.toFloat(), coords.second.toFloat(), 75L)
+            }
+        } else {
+            svc.performNodeAction("click", ref)
+        }
+        return ToolExecutionResult(
+            ok,
+            if (ok) "Live clicked $ref ($clickType) at [${coords?.first ?: "?"}, ${coords?.second ?: "?"}] in real time with 0 vision credits."
+            else "Failed to live click $ref: element not found or not interactable."
+        )
+    }
+
+    private fun handleGetLiveScreenState(args: JSONObject): ToolExecutionResult {
+        val svc = requireA11y() ?: return missingA11yResult()
+        val snapshot = svc.readScreenTree(TokenOptimizationLevel.BALANCED, includeAllWindows = true)
+        val interactiveOnly = args.optBoolean("interactive_only", true)
+        val candidates = if (interactiveOnly) {
+            snapshot.nodes.filter { it.clickable || it.editable || it.scrollable || it.longClickable || it.text.isNotBlank() }
+        } else {
+            snapshot.nodes
+        }
+        val elements = JSONArray()
+        candidates.take(80).forEach { n ->
+            elements.put(
+                JSONObject().apply {
+                    put("ref", n.refId)
+                    put("label", n.text.ifBlank { n.contentDesc }.ifBlank { n.viewId.substringAfterLast('/') })
+                    put("type", n.className.substringAfterLast('.'))
+                    put("center", JSONArray().put(n.centerX).put(n.centerY))
+                    put("clickable", n.clickable)
+                    put("editable", n.editable)
+                    put("scrollable", n.scrollable)
+                }
+            )
+        }
+        val out = JSONObject().apply {
+            put("foreground_app", snapshot.packageName)
+            put("window_title", AppStateRegistry.accessibilityTelemetry.value.activeWindowTitle)
+            put("element_count", elements.length())
+            put("elements", elements)
+            put("compact_tree", snapshot.compactText)
+            put("vision_credits_used", 0)
+            put("mode", "LIVE_SCREEN_MAP")
+        }
+        return ToolExecutionResult(true, out.toString(2))
     }
 
     private fun handleGlobalAction(action: Int, label: String): ToolExecutionResult {

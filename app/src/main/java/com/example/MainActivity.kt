@@ -627,6 +627,10 @@ private fun RemoteMcpAppShell(
                             onPreviewPinch = vm::dispatchPreviewPinch,
                             onToggleGestureAudio = vm::toggleGestureAudio,
                             onToggleGestureHaptics = vm::toggleGestureHaptics,
+                            onToggleScreenOverlay = vm::toggleScreenGestureOverlay,
+                            onScrollLive = vm::dispatchLiveScroll,
+                            onTriggerBack = vm::dispatchLiveBack,
+                            onTapLiveNode = vm::dispatchLiveNodeClick,
                             onClearGestureTrails = vm::clearGestureVisualEvents,
                             onOpenAccessibilityInspector = vm::openAccessibilityInspector,
                             updateState = updateState,
@@ -752,6 +756,7 @@ private fun RemoteMcpAppShell(
                             onRunToolNow = vm::runToolNow,
                             onOpenInPlayground = vm::openToolInPlayground,
                             onOpenSecurityVault = vm::openSecurityScreen,
+                            onOptimizeForClaude = vm::optimizeForClaude,
                             onDismissToolOutput = vm::dismissToolTestOutput
                         )
 

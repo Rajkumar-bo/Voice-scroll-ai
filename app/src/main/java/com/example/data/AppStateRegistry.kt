@@ -132,6 +132,7 @@ object AppStateRegistry {
                 if (evt.id == id) evt.copy(status = nextStatus) else evt
             }
         }
+        com.example.service.SystemGestureOverlayManager.completeGesture(id, success)
     }
 
     fun clearGestureVisualEvents() {
