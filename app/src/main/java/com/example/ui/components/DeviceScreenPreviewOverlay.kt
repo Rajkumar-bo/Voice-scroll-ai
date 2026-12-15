@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Layers
@@ -113,6 +114,7 @@ fun DeviceScreenPreviewCard(
     onTapLiveNode: (IndexedUiNode) -> Unit = {},
     onClearGestures: () -> Unit,
     onOpenInspector: () -> Unit,
+    onOpenVisualizer: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showOverlay by remember { mutableStateOf(true) }
@@ -549,6 +551,23 @@ fun DeviceScreenPreviewCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                         fontSize = 11.sp
                     )
+
+                    FilledTonalButton(
+                        onClick = onOpenVisualizer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .press3D()
+                            .testTag("dashboard_open_a11y_visualizer_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountTree,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open Live Node Hierarchy Visualizer")
+                    }
                 }
             }
         }

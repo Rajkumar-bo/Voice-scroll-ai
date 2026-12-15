@@ -143,7 +143,8 @@ enum class AppDestination(val route: String) {
     PRIVACY("privacy"),
     SECURITY("security"),
     TELEMETRY_LOGS("telemetry_logs"),
-    MACRO_RETRY_CONFIG("macro_retry_config")
+    MACRO_RETRY_CONFIG("macro_retry_config"),
+    ACCESSIBILITY_VISUALIZER("accessibility_visualizer")
 }
 
 enum class PlaygroundLogLevel {
@@ -1360,6 +1361,118 @@ class MainViewModel(
             postNotificationsGranted = postNotifGranted
         )
         ShizukuAdbBridge.refreshStatus(appContext, autoBindIfAuthorized = true)
+    }
+
+    fun openAccessibilityVisualizer() {
+        _showAccessibilityInspector.value = false
+        refreshReadiness()
+        _selectedDestination.value = AppDestination.ACCESSIBILITY_VISUALIZER
+        if (RemoteControlAccessibilityService.instance != null) {
+            scanVisualizerNodes(includeAllWindows = true)
+        }
+    }
+
+    fun closeAccessibilityVisualizer() {
+        _selectedDestination.value = AppDestination.CONTROL
+    }
+
+    fun scanVisualizerNodes(includeAllWindows: Boolean = true) {
+        val svc = RemoteControlAccessibilityService.instance
+        if (svc == null) {
+            _accessibilityTestStatus.value = "Accessibility Service is not connected. Enable Remote MCP Control in Android Settings."
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val snap = svc.readScreenTree(
+                level = TokenOptimizationLevel.DETAILED,
+                includeAllWindows = includeAllWindows
+            )
+            _accessibilitySnapshot.value = snap
+        }
+    }
+
+    fun performVisualizerNodeAction(refId: String, action: String) {
+        viewModelScope.launch {
+            val args = JSONObject()
+            val toolName = when (action) {
+                "click" -> {
+                    args.put("target", refId)
+                    args.put("click_type", "click")
+                    args.put("strategy", "auto")
+                    "accessibility_node_click"
+                }
+                "long_click" -> {
+                    args.put("target", refId)
+                    args.put("click_type", "long_click")
+                    args.put("strategy", "auto")
+                    "accessibility_node_click"
+                }
+                "double_tap" -> {
+                    args.put("target", refId)
+                    args.put("click_type", "double_tap")
+                    args.put("strategy", "auto")
+                    "accessibility_node_click"
+                }
+                else -> {
+                    args.put("target", refId)
+                    args.put("action", action)
+                    "perform_node_action"
+                }
+            }
+            val result = withContext(Dispatchers.IO) {
+                toolExecutor.execute(toolName, args, "Accessibility Visualizer")
+            }
+            _accessibilityTestStatus.value = if (result.success) {
+                "Executed $action on $refId."
+            } else {
+                result.text
+            }
+            delay(220L)
+            scanVisualizerNodes(includeAllWindows = true)
+        }
+    }
+
+    fun typeTextIntoVisualizerNode(refId: String, text: String, submit: Boolean = false) {
+        if (text.isEmpty()) return
+        viewModelScope.launch {
+            val args = JSONObject().apply {
+                put("target", refId)
+                put("text", text)
+                put("clear_first", false)
+                put("submit", submit)
+            }
+            val result = withContext(Dispatchers.IO) {
+                toolExecutor.execute("type_text", args, "Accessibility Visualizer")
+            }
+            _accessibilityTestStatus.value = if (result.success) {
+                "Typed text into $refId."
+            } else {
+                result.text
+            }
+            delay(220L)
+            scanVisualizerNodes(includeAllWindows = true)
+        }
+    }
+
+    fun performVisualizerSystemNav(action: String) {
+        val toolName = when (action) {
+            "back" -> "press_back"
+            "home" -> "press_home"
+            "recents" -> "press_recents"
+            else -> return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                toolExecutor.execute(toolName, JSONObject(), "Accessibility Visualizer")
+            }
+            _accessibilityTestStatus.value = if (result.success) {
+                "Triggered system $action."
+            } else {
+                result.text
+            }
+            delay(260L)
+            scanVisualizerNodes(includeAllWindows = true)
+        }
     }
 
     fun openAccessibilityInspector() {

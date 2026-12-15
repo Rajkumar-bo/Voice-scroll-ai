@@ -26,7 +26,9 @@ data class IndexedUiNode(
     val windowId: Int = -1,
     val depth: Int = 0,
     val supportedActions: List<String> = emptyList(),
-    val roleDescription: String = ""
+    val roleDescription: String = "",
+    val parentRefId: String? = null,
+    val childCount: Int = 0
 )
 
 data class WindowSummary(
@@ -59,7 +61,8 @@ data class ScreenSnapshot(
     val rawCharEstimate: Int,
     val compactChars: Int,
     val windowCount: Int = 1,
-    val nodes: List<IndexedUiNode> = emptyList()
+    val nodes: List<IndexedUiNode> = emptyList(),
+    val capturedAtMs: Long = System.currentTimeMillis()
 ) {
     val estimatedTokensSaved: Int
         get() = ((rawCharEstimate - compactChars).coerceAtLeast(0)) / 4

@@ -33,6 +33,12 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
         }
     }
 
+    suspend fun executeToolDirect(
+        toolName: String,
+        args: JSONObject,
+        clientSource: String
+    ): ToolExecutionResult = toolExecutor.execute(toolName, args, clientSource)
+
     suspend fun handleMessage(
         rawJson: String,
         clientSource: String,

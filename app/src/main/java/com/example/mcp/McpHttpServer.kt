@@ -9,6 +9,7 @@ import com.example.data.AuthMode
 import com.example.data.AutonomousWorkflowRun
 import com.example.data.OAuthScope
 import com.example.data.SettingsRepository
+import com.example.data.TokenOptimizationLevel
 import com.example.data.TunnelMode
 import com.example.data.WorkflowRunStatus
 import com.example.security.OAuthManager
@@ -479,15 +480,219 @@ class McpHttpServer(
                         <p>Status: <strong style="color:#34d399">ONLINE</strong></p>
                         <p>Streamable HTTP: <code>$baseUrl/mcp</code></p>
                         <p>Legacy SSE: <code>$baseUrl/sse</code></p>
+                        <p>Live Accessibility Visualizer: <a href="/visualizer" style="color:#22d3ee;font-weight:600">$baseUrl/visualizer</a> (<code>GET /api/accessibility/tree</code> | <code>POST /api/accessibility/action</code>)</p>
                         <p>Gemini Agent API: <code>POST $baseUrl/agent/run</code> | <code>GET $baseUrl/agent/workflows</code></p>
                         <p>Sandboxed VFS API: <code>GET $baseUrl/vfs/status</code> | <code>GET $baseUrl/vfs/tree</code> | <code>GET/POST/DELETE $baseUrl/vfs/file</code> | <code>POST $baseUrl/vfs/batch</code></p>
-                        <p>Capabilities: <code>Sandboxed VFS</code> • <code>UI Automation</code> • <code>Sandboxed Shell</code> • <code>Gemini AI</code></p>
+                        <p>Capabilities: <code>Live UI Visualizer</code> • <code>Sandboxed VFS</code> • <code>UI Automation</code> • <code>Sandboxed Shell</code> • <code>Gemini AI</code></p>
                         <p>Auth Mode: <code>${config.authMode.label}</code></p>
                         <p>Privacy Shield: <code>${if (config.privacy.enabled) "ACTIVE" else "OFF"}</code></p>
                         <p>Tools Ready: <code>${McpToolRegistry.allTools.size - config.disabledTools.size}</code> | Total Calls: <code>${stats.totalRequests}</code></p>
                         </div></body></html>
                     """.trimIndent()
                     writeResponse(output, 200, "OK", "text/html; charset=utf-8", html)
+                }
+
+                path == "/visualizer" && method == "GET" -> {
+                    val html = AccessibilityVisualizerExporter.buildLiveVisualizerHtml(baseUrl)
+                    writeResponse(
+                        output = output,
+                        status = 200,
+                        reason = "OK",
+                        contentType = "text/html; charset=utf-8",
+                        respBody = html,
+                        extraHeaders = mapOf("Cache-Control" to "no-cache")
+                    )
+                }
+
+                path == "/api/accessibility/tree" && method == "GET" -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    if (auth.grantedScopes != null && OAuthScope.TOOLS_READ !in auth.grantedScopes) {
+                        writeResponse(output, 403, "Forbidden", "application/json", """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_READ.id}"}""")
+                        return
+                    }
+                    val modeParam = queryParams["mode"]?.uppercase().orEmpty()
+                    val level = TokenOptimizationLevel.entries.firstOrNull { it.name == modeParam }
+                        ?: TokenOptimizationLevel.DETAILED
+                    val allWindows = queryParams["all_windows"]?.equals("false", ignoreCase = true) != true
+                    val maxNodes = queryParams["max_nodes"]?.toIntOrNull()?.coerceIn(100, 800) ?: 480
+                    val payload = AccessibilityVisualizerExporter.captureLiveHierarchyJson(
+                        baseUrl = baseUrl,
+                        level = level,
+                        includeAllWindows = allWindows,
+                        maxNodes = maxNodes
+                    )
+                    writeResponse(
+                        output = output,
+                        status = 200,
+                        reason = "OK",
+                        contentType = "application/json; charset=utf-8",
+                        respBody = payload.toString(),
+                        extraHeaders = mapOf("Cache-Control" to "no-cache")
+                    )
+                }
+
+                path == "/api/accessibility/stream" && method == "GET" -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    if (auth.grantedScopes != null && OAuthScope.TOOLS_READ !in auth.grantedScopes) {
+                        writeResponse(output, 403, "Forbidden", "application/json", """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_READ.id}"}""")
+                        return
+                    }
+                    onResponseStarted()
+                    onForceClose()
+                    socket.soTimeout = 0
+                    val sessionId = "vis-" + UUID.randomUUID().toString()
+                    val modeParam = queryParams["mode"]?.uppercase().orEmpty()
+                    val level = TokenOptimizationLevel.entries.firstOrNull { it.name == modeParam }
+                        ?: TokenOptimizationLevel.DETAILED
+                    val allWindows = queryParams["all_windows"]?.equals("false", ignoreCase = true) != true
+                    val headerStr = buildSseHeaders(
+                        sessionId = sessionId,
+                        corsOrigin = corsOrigin,
+                        includeConnectedComment = true
+                    )
+                    val handle = registerSseStream(sessionId, output, socket)
+                    synchronized(handle.output) {
+                        handle.output.write(headerStr.toByteArray(Charsets.UTF_8))
+                        handle.output.flush()
+                    }
+                    try {
+                        var lastEventStamp = -1L
+                        while (!socket.isClosed && sseStreams[sessionId] === handle) {
+                            val currentStamp = AppStateRegistry.accessibilityTelemetry.value.lastEventAtMs ?: 0L
+                            if (lastEventStamp == -1L || currentStamp != lastEventStamp) {
+                                lastEventStamp = currentStamp
+                                val snapshotJson = AccessibilityVisualizerExporter.captureLiveHierarchyJson(
+                                    baseUrl = baseUrl,
+                                    level = level,
+                                    includeAllWindows = allWindows
+                                ).toString()
+                                synchronized(handle.output) {
+                                    handle.output.write("event: tree\ndata: $snapshotJson\n\n".toByteArray(Charsets.UTF_8))
+                                    handle.output.flush()
+                                }
+                            } else {
+                                synchronized(handle.output) {
+                                    handle.output.write(": keepalive\n\n".toByteArray(Charsets.UTF_8))
+                                    handle.output.flush()
+                                }
+                            }
+                            delay(1_200L)
+                        }
+                    } catch (_: Exception) {
+                        // Client disconnected
+                    } finally {
+                        sseStreams.remove(sessionId, handle)
+                        AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
+                    }
+                }
+
+                path == "/api/accessibility/action" && method == "POST" -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    if (auth.grantedScopes != null && OAuthScope.TOOLS_WRITE !in auth.grantedScopes) {
+                        writeResponse(output, 403, "Forbidden", "application/json", """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_WRITE.id}"}""")
+                        return
+                    }
+                    if (AppStateRegistry.config.value.readOnlyMode) {
+                        writeResponse(output, 403, "Forbidden", "application/json", """{"success":false,"error":"read_only_mode","message":"Read-Only Safety Lock is active. Disable Read-Only Mode in Remote MCP to interact with UI elements."}""")
+                        return
+                    }
+                    val req = runCatching { JSONObject(body) }.getOrNull()
+                    if (req == null) {
+                        writeResponse(output, 400, "Bad Request", "application/json", """{"success":false,"error":"invalid_json","message":"Request body must be a JSON object."}""")
+                        return
+                    }
+                    val action = req.optString("action", "").trim().lowercase()
+                    val ref = req.optString("ref", req.optString("target", "")).trim()
+                    val source = "${auth.clientLabel} (Visualizer)"
+                    val execResult = when (action) {
+                        "click", "tap" -> rpcHandler.executeToolDirect(
+                            "accessibility_node_click",
+                            JSONObject().apply {
+                                if (ref.isNotEmpty()) put("target", ref)
+                                if (req.has("x")) put("x", req.optDouble("x"))
+                                if (req.has("y")) put("y", req.optDouble("y"))
+                                put("click_type", "click")
+                                put("strategy", req.optString("strategy", "auto"))
+                            },
+                            source
+                        )
+                        "long_click", "long_press" -> rpcHandler.executeToolDirect(
+                            "accessibility_node_click",
+                            JSONObject().apply {
+                                if (ref.isNotEmpty()) put("target", ref)
+                                if (req.has("x")) put("x", req.optDouble("x"))
+                                if (req.has("y")) put("y", req.optDouble("y"))
+                                put("click_type", "long_click")
+                                put("strategy", req.optString("strategy", "auto"))
+                            },
+                            source
+                        )
+                        "double_tap" -> rpcHandler.executeToolDirect(
+                            "accessibility_node_click",
+                            JSONObject().apply {
+                                if (ref.isNotEmpty()) put("target", ref)
+                                if (req.has("x")) put("x", req.optDouble("x"))
+                                if (req.has("y")) put("y", req.optDouble("y"))
+                                put("click_type", "double_tap")
+                                put("strategy", req.optString("strategy", "auto"))
+                            },
+                            source
+                        )
+                        "focus", "scroll_forward", "scroll_backward", "expand", "collapse", "dismiss" -> rpcHandler.executeToolDirect(
+                            "perform_node_action",
+                            JSONObject().apply {
+                                put("target", ref)
+                                put("action", action)
+                            },
+                            source
+                        )
+                        "type_text", "type" -> rpcHandler.executeToolDirect(
+                            "type_text",
+                            JSONObject().apply {
+                                if (ref.isNotEmpty()) put("target", ref)
+                                put("text", req.optString("text", ""))
+                                put("clear_first", req.optBoolean("clear_first", false))
+                                put("submit", req.optBoolean("submit", false))
+                            },
+                            source
+                        )
+                        "clear_text" -> rpcHandler.executeToolDirect(
+                            "clear_text",
+                            JSONObject().apply {
+                                if (ref.isNotEmpty()) put("target", ref)
+                            },
+                            source
+                        )
+                        "back" -> rpcHandler.executeToolDirect("press_back", JSONObject(), source)
+                        "home" -> rpcHandler.executeToolDirect("press_home", JSONObject(), source)
+                        "recents" -> rpcHandler.executeToolDirect("press_recents", JSONObject(), source)
+                        else -> ToolExecutionResult(false, "Unsupported visualizer action '$action'.")
+                    }
+                    val respObj = JSONObject().apply {
+                        put("success", execResult.success)
+                        put("action", action)
+                        if (ref.isNotEmpty()) put("ref", ref)
+                        put("message", execResult.text)
+                    }
+                    writeResponse(
+                        output = output,
+                        status = if (execResult.success) 200 else 400,
+                        reason = if (execResult.success) "OK" else "Bad Request",
+                        contentType = "application/json; charset=utf-8",
+                        respBody = respObj.toString()
+                    )
                 }
 
                 (path == "/ws/ping" || path == "/ws") && method == "GET" &&

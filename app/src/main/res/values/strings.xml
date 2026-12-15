@@ -661,4 +661,21 @@
     <string name="live_tunnel_card_reconnect_btn">Reconnect</string>
     <string name="live_tunnel_card_copy_desc">Copy live tunnel URL</string>
     <string name="live_tunnel_card_logs_desc">Open tunnel and WebSocket logs</string>
+
+    <!-- Live Accessibility Node Hierarchy Visualizer -->
+    <string name="a11y_vis_title">Live Node Hierarchy Visualizer</string>
+    <string name="a11y_vis_back_desc">Return from Accessibility Visualizer</string>
+    <string name="a11y_vis_open_cta">Open Live Hierarchy Visualizer</string>
+    <string name="a11y_vis_remote_url_label">REMOTE MCP WEB VISUALIZER</string>
+    <string name="a11y_vis_spatial_title">Spatial Node Wireframe</string>
+    <string name="a11y_vis_tree_title">Node Hierarchy Tree</string>
+    <string name="a11y_vis_inspector_title">Selected Element Inspector</string>
+    <string name="a11y_vis_select_node_hint">Tap any bounding box on the spatial wireframe or row in the hierarchy tree to inspect metadata and trigger live UI actions.</string>
+    <string name="a11y_vis_readonly_notice">Read-Only Mode is active. Disable it on the dashboard to execute live clicks or text input.</string>
+    <string name="a11y_vis_type_placeholder">Type text into element…</string>
+    <string name="a11y_vis_send_text">Send text</string>
+    <string name="a11y_vis_copy_mcp_call">Copy MCP Tool Call JSON</string>
+    <string name="a11y_vis_search_placeholder">Filter by @ref, text, view_id, or class…</string>
+    <string name="a11y_vis_no_matching_nodes">No visible UI nodes match your current filter or depth layer.</string>
+    <string name="a11y_vis_enable_hint">Enable Remote MCP Control in Android Accessibility Settings to stream and interact with live UI nodes.</string>
 </resources>

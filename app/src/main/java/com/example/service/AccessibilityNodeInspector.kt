@@ -66,6 +66,7 @@ internal object AccessibilityNodeInspector {
             traverseNode(
                 node = entry.root,
                 depth = 0,
+                parentRefId = null,
                 windowId = entry.windowId,
                 level = level,
                 maxNodes = maxNodes.coerceIn(100, 800),
@@ -417,6 +418,7 @@ internal object AccessibilityNodeInspector {
     private fun traverseNode(
         node: AccessibilityNodeInfo?,
         depth: Int,
+        parentRefId: String?,
         windowId: Int,
         level: TokenOptimizationLevel,
         maxNodes: Int,
@@ -432,6 +434,7 @@ internal object AccessibilityNodeInspector {
         val rect = Rect()
         node.getBoundsInScreen(rect)
         val hasPositiveBounds = rect.width() > 0 && rect.height() > 0
+        var nextParentRefId = parentRefId
 
         if (hasPositiveBounds) {
             val text = node.text?.toString()?.trim().orEmpty()
@@ -502,8 +505,11 @@ internal object AccessibilityNodeInspector {
                     windowId = windowId,
                     depth = depth,
                     supportedActions = actions,
-                    roleDescription = roleDesc
+                    roleDescription = roleDesc,
+                    parentRefId = parentRefId,
+                    childCount = node.childCount
                 )
+                nextParentRefId = refId
                 targetCache[refId] = indexed
                 collectedNodes.add(indexed)
 
@@ -553,6 +559,7 @@ internal object AccessibilityNodeInspector {
             traverseNode(
                 node = child,
                 depth = depth + 1,
+                parentRefId = nextParentRefId,
                 windowId = windowId,
                 level = level,
                 maxNodes = maxNodes,

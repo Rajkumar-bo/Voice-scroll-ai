@@ -66,6 +66,15 @@ object McpToolRegistry {
             sampleArgsJson = """{"interactive_only":true}"""
         ),
         McpToolDescriptor(
+            name = "get_accessibility_visualizer",
+            title = "Live Accessibility Node Hierarchy Visualizer",
+            description = "Returns the complete live Accessibility node hierarchy (with parent_ref links, depth, exact screen bounds, widget classes, interactive flags, supported actions, and active windows) plus the live interactive Web Visualizer URL (/visualizer) and SSE stream endpoint (/api/accessibility/stream) so remote MCP clients can visually inspect and interact with Android UI elements.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"mode":{"type":"string","enum":["aggressive","balanced","detailed"],"default":"detailed","description":"Hierarchy detail level"},"all_windows":{"type":"boolean","default":true,"description":"Include dialogs, IME keyboard, overlays, and split-screen windows"},"max_nodes":{"type":"integer","default":360,"minimum":100,"maximum":800,"description":"Maximum UI nodes to include"}},"additionalProperties":false}""",
+            sampleArgsJson = """{"mode":"detailed","all_windows":true}"""
+        ),
+        McpToolDescriptor(
             name = "read_screen",
             title = "Read Compact Screen Tree",
             description = "Captures a token-optimized UI hierarchy of the active Android screen (or all interactive windows) with @nodeIds, labels, bounds centers [x,y], and interactive flags. Applies Privacy Mode PII redaction.",

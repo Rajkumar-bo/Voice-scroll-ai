@@ -98,6 +98,7 @@ import com.example.ui.components.TunnelStatusHeaderBar
 import com.example.ui.components.UpdatePromptDialog
 import com.example.ui.components.press3D
 import com.example.ui.components.selected3DNavIcon
+import com.example.ui.screens.AccessibilityVisualizerScreen
 import com.example.ui.screens.AiAgentScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ConnectAndToolsScreen
@@ -501,6 +502,7 @@ private fun RemoteMcpAppShell(
                 AppDestination.SECURITY -> vm.closeSecurityScreen()
                 AppDestination.TELEMETRY_LOGS -> vm.closeTelemetryLogsScreen()
                 AppDestination.MACRO_RETRY_CONFIG -> vm.closeMacroRetryConfigScreen()
+                AppDestination.ACCESSIBILITY_VISUALIZER -> vm.closeAccessibilityVisualizer()
                 else -> vm.selectDestination(AppDestination.CONTROL)
             }
         }
@@ -541,6 +543,7 @@ private fun RemoteMcpAppShell(
             onPreviewSwipe = vm::dispatchPreviewSwipe,
             onClearGestures = vm::clearGestureVisualEvents,
             onOpenAccessibilitySettings = { launchSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
+            onOpenVisualizer = vm::openAccessibilityVisualizer,
             onDismiss = vm::closeAccessibilityInspector
         )
     }
@@ -762,6 +765,7 @@ private fun RemoteMcpAppShell(
                             onTapLiveNode = vm::dispatchLiveNodeClick,
                             onClearGestureTrails = vm::clearGestureVisualEvents,
                             onOpenAccessibilityInspector = vm::openAccessibilityInspector,
+                            onOpenAccessibilityVisualizer = vm::openAccessibilityVisualizer,
                             updateState = updateState,
                             onCheckForUpdates = { vm.checkForAppUpdates() },
                             onOpenUpdatesSection = vm::openUpdatesSection,
@@ -1012,6 +1016,21 @@ private fun RemoteMcpAppShell(
                             onSavePolicy = vm::updateMacroRetryPolicy,
                             onResetPolicy = vm::resetMacroRetryPolicy,
                             onBack = vm::closeMacroRetryConfigScreen
+                        )
+
+                        AppDestination.ACCESSIBILITY_VISUALIZER -> AccessibilityVisualizerScreen(
+                            telemetry = accessibilityTelemetry,
+                            snapshot = accessibilitySnapshot ?: latestScreenSnapshot,
+                            gestureEvents = gestureVisualEvents,
+                            readOnlyMode = config.readOnlyMode,
+                            remoteVisualizerUrl = "${config.effectiveBaseUrl(stats.localIp, stats.liveTunnelUrl).trimEnd('/')}/visualizer",
+                            actionFeedback = accessibilityTestStatus,
+                            onScanNow = vm::scanVisualizerNodes,
+                            onPerformNodeAction = vm::performVisualizerNodeAction,
+                            onTypeTextIntoNode = vm::typeTextIntoVisualizerNode,
+                            onPerformSystemNav = vm::performVisualizerSystemNav,
+                            onOpenAccessibilitySettings = { launchSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
+                            onBack = vm::closeAccessibilityVisualizer
                         )
                         }
                         }

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.TouchApp
@@ -82,6 +83,7 @@ fun AccessibilityInspectorSheet(
     onPreviewSwipe: (Float, Float, Float, Float) -> Unit,
     onClearGestures: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
+    onOpenVisualizer: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -281,6 +283,23 @@ fun AccessibilityInspectorSheet(
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.a11y_test_gesture), maxLines = 1)
                 }
+            }
+
+            Button(
+                onClick = onOpenVisualizer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .press3D()
+                    .testTag("a11y_inspector_open_visualizer_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AccountTree,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.a11y_vis_open_cta))
             }
 
             OutlinedButton(

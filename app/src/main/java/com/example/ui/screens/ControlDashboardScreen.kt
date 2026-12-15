@@ -179,6 +179,7 @@ fun ControlDashboardScreen(
     onTapLiveNode: (IndexedUiNode) -> Unit = {},
     onClearGestureTrails: () -> Unit,
     onOpenAccessibilityInspector: () -> Unit,
+    onOpenAccessibilityVisualizer: () -> Unit = {},
     updateState: UpdateCheckState,
     onCheckForUpdates: () -> Unit,
     onOpenUpdatesSection: () -> Unit,
@@ -421,7 +422,8 @@ fun ControlDashboardScreen(
                     onTriggerBack = onTriggerBack,
                     onTapLiveNode = onTapLiveNode,
                     onClearGestures = onClearGestureTrails,
-                    onOpenInspector = onOpenAccessibilityInspector
+                    onOpenInspector = onOpenAccessibilityInspector,
+                    onOpenVisualizer = onOpenAccessibilityVisualizer
                 )
             }
 

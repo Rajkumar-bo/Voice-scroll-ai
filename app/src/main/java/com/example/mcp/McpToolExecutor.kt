@@ -107,6 +107,7 @@ class McpToolExecutor(private val context: Context) {
                 "live_screen_interact" -> handleLiveScreenInteract(args)
                 "click_live_node" -> handleClickLiveNode(args)
                 "get_live_screen_state" -> handleGetLiveScreenState(args)
+                "get_accessibility_visualizer" -> handleGetAccessibilityVisualizer(args)
                 "read_screen" -> handleReadScreen(args)
                 "inspect_node" -> handleInspectNode(args)
                 "list_windows" -> handleListWindows()
@@ -296,6 +297,30 @@ class McpToolExecutor(private val context: Context) {
             success = true,
             text = header + snapshot.compactText,
             estimatedTokensSaved = snapshot.estimatedTokensSaved
+        )
+    }
+
+    private fun handleGetAccessibilityVisualizer(args: JSONObject): ToolExecutionResult {
+        val cfg = AppStateRegistry.config.value
+        val stats = AppStateRegistry.runtimeStats.value
+        val baseUrl = cfg.effectiveBaseUrl(stats.localIp, stats.liveTunnelUrl).trimEnd('/')
+        val modeRaw = args.optString("mode", "detailed").uppercase()
+        val level = TokenOptimizationLevel.entries.firstOrNull { it.name == modeRaw }
+            ?: TokenOptimizationLevel.DETAILED
+        val allWindows = args.optBoolean("all_windows", true)
+        val maxNodes = args.optInt("max_nodes", 360).coerceIn(100, 800)
+        val payload = AccessibilityVisualizerExporter.captureLiveHierarchyJson(
+            baseUrl = baseUrl,
+            level = level,
+            includeAllWindows = allWindows,
+            maxNodes = maxNodes
+        )
+        payload.put("stream_url", "$baseUrl/api/accessibility/stream")
+        payload.put("action_url", "$baseUrl/api/accessibility/action")
+        val connected = payload.optBoolean("connected", false)
+        return ToolExecutionResult(
+            success = connected,
+            text = payload.toString(2)
         )
     }
 
