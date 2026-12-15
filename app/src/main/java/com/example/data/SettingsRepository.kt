@@ -106,6 +106,12 @@ class SettingsRepository(private val context: Context) {
         val AUTO_RECONNECT_ON_WS_DROP = booleanPreferencesKey("auto_reconnect_on_ws_drop")
         val AUTO_RETRY_FAILED_MACROS_ON_SPIKE = booleanPreferencesKey("auto_retry_failed_macros_on_spike")
         val MACRO_MAX_LATENCY_RETRIES = intPreferencesKey("macro_max_latency_retries")
+        val MACRO_BACKOFF_STRATEGY = stringPreferencesKey("macro_backoff_strategy")
+        val MACRO_INITIAL_BACKOFF_MS = longPreferencesKey("macro_initial_backoff_ms")
+        val MACRO_BACKOFF_MULTIPLIER = floatPreferencesKey("macro_backoff_multiplier")
+        val MACRO_MAX_BACKOFF_MS = longPreferencesKey("macro_max_backoff_ms")
+        val MACRO_BACKOFF_JITTER_PCT = intPreferencesKey("macro_backoff_jitter_pct")
+        val MACRO_CUSTOM_BACKOFF_INTERVALS_JSON = stringPreferencesKey("macro_custom_backoff_intervals_json")
         val TELEMETRY_EVENT_LOGS_JSON = stringPreferencesKey("telemetry_event_logs_json")
     }
 
@@ -236,6 +242,27 @@ class SettingsRepository(private val context: Context) {
             autoRetryFailedMacrosOnLatencySpike = prefs[Keys.AUTO_RETRY_FAILED_MACROS_ON_SPIKE] ?: true,
             macroMaxLatencyRetries = MacroRetryDefaults.normalizeRetries(
                 prefs[Keys.MACRO_MAX_LATENCY_RETRIES] ?: MacroRetryDefaults.DEFAULT_MAX_RETRIES
+            ),
+            macroBackoffStrategy = prefs[Keys.MACRO_BACKOFF_STRATEGY]?.let { raw ->
+                runCatching { MacroBackoffStrategy.valueOf(raw) }.getOrNull()
+            } ?: MacroBackoffStrategy.EXPONENTIAL,
+            macroInitialBackoffMs = MacroRetryDefaults.normalizeBackoffMs(
+                prefs[Keys.MACRO_INITIAL_BACKOFF_MS] ?: MacroRetryDefaults.DEFAULT_INITIAL_BACKOFF_MS
+            ),
+            macroBackoffMultiplier = MacroRetryDefaults.normalizeMultiplier(
+                prefs[Keys.MACRO_BACKOFF_MULTIPLIER] ?: MacroRetryDefaults.DEFAULT_BACKOFF_MULTIPLIER
+            ),
+            macroMaxBackoffMs = MacroRetryDefaults.normalizeMaxBackoffMs(
+                prefs[Keys.MACRO_MAX_BACKOFF_MS] ?: MacroRetryDefaults.DEFAULT_MAX_BACKOFF_MS,
+                prefs[Keys.MACRO_INITIAL_BACKOFF_MS] ?: MacroRetryDefaults.DEFAULT_INITIAL_BACKOFF_MS
+            ),
+            macroBackoffJitterPercent = MacroRetryDefaults.normalizeJitterPercent(
+                prefs[Keys.MACRO_BACKOFF_JITTER_PCT] ?: 0
+            ),
+            macroCustomBackoffIntervalsMs = MacroRetryDefaults.normalizeCustomIntervals(
+                parseCustomIntervals(prefs[Keys.MACRO_CUSTOM_BACKOFF_INTERVALS_JSON].orEmpty()),
+                prefs[Keys.MACRO_MAX_LATENCY_RETRIES] ?: MacroRetryDefaults.DEFAULT_MAX_RETRIES,
+                prefs[Keys.MACRO_INITIAL_BACKOFF_MS] ?: MacroRetryDefaults.DEFAULT_INITIAL_BACKOFF_MS
             )
         )
     }
@@ -345,7 +372,22 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.WS_PING_WARNING_THRESHOLD_MS] = TunnelAutoTurboDefaults.normalize(updated.wsPingWarningThresholdMs)
             prefs[Keys.AUTO_RECONNECT_ON_WS_DROP] = updated.autoReconnectOnWsDrop
             prefs[Keys.AUTO_RETRY_FAILED_MACROS_ON_SPIKE] = updated.autoRetryFailedMacrosOnLatencySpike
-            prefs[Keys.MACRO_MAX_LATENCY_RETRIES] = MacroRetryDefaults.normalizeRetries(updated.macroMaxLatencyRetries)
+            val safeRetries = MacroRetryDefaults.normalizeRetries(updated.macroMaxLatencyRetries)
+            val safeBase = MacroRetryDefaults.normalizeBackoffMs(updated.macroInitialBackoffMs)
+            val safeCap = MacroRetryDefaults.normalizeMaxBackoffMs(updated.macroMaxBackoffMs, safeBase)
+            prefs[Keys.MACRO_MAX_LATENCY_RETRIES] = safeRetries
+            prefs[Keys.MACRO_BACKOFF_STRATEGY] = updated.macroBackoffStrategy.name
+            prefs[Keys.MACRO_INITIAL_BACKOFF_MS] = safeBase
+            prefs[Keys.MACRO_BACKOFF_MULTIPLIER] = MacroRetryDefaults.normalizeMultiplier(updated.macroBackoffMultiplier)
+            prefs[Keys.MACRO_MAX_BACKOFF_MS] = safeCap
+            prefs[Keys.MACRO_BACKOFF_JITTER_PCT] = MacroRetryDefaults.normalizeJitterPercent(updated.macroBackoffJitterPercent)
+            prefs[Keys.MACRO_CUSTOM_BACKOFF_INTERVALS_JSON] = encodeCustomIntervals(
+                MacroRetryDefaults.normalizeCustomIntervals(
+                    updated.macroCustomBackoffIntervalsMs,
+                    safeRetries,
+                    safeBase
+                )
+            )
         }
         ServerPersistenceHelper.syncPreferences(
             context = context,
@@ -354,6 +396,25 @@ class SettingsRepository(private val context: Context) {
             continuousAccessibilityEnabled = updated.continuousAccessibilityEnabled
         )
         AppStateRegistry.updateConfig(updated)
+    }
+
+    private fun parseCustomIntervals(raw: String): List<Long> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optLong(i, -1L)
+                    if (v > 0L) add(v)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeCustomIntervals(intervals: List<Long>): String {
+        val arr = JSONArray()
+        intervals.forEach { arr.put(it) }
+        return arr.toString()
     }
 
     private fun parseMountedFolders(raw: String): List<MountedPhoneFolder> {

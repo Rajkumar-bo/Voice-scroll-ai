@@ -99,8 +99,10 @@ import com.example.data.TermuxCommandHistoryItem
 import com.example.data.TermuxPacketLog
 import com.example.data.TelemetryLogCategory
 import com.example.data.TokenOptimizationLevel
+import com.example.data.TunnelConnectionMetrics
 import com.example.data.TunnelMode
 import com.example.data.TunnelStatus
+import com.example.mcp.TunnelProbeState
 import com.example.mcp.TurboRelayCandidate
 import com.example.mcp.TurboTunnelState
 import com.example.mcp.WebSocketPingState
@@ -113,6 +115,7 @@ import com.example.ui.components.AutonomousWorkflowCard
 import com.example.ui.components.DeviceScreenPreviewCard
 import com.example.ui.components.Floating3DDepthCard
 import com.example.ui.components.GestureMacroStudioCard
+import com.example.ui.components.LiveTunnelStatusCard
 import com.example.ui.components.MacroStatisticsDashboardCard
 import com.example.ui.components.McpCore3DOrb
 import com.example.ui.components.PhoneSearchAccessCard
@@ -269,12 +272,18 @@ fun ControlDashboardScreen(
     onResetMacroLatencyThresholds: () -> Unit = {},
     wsPingState: WebSocketPingState = WebSocketPingState(),
     turboTunnelState: TurboTunnelState = TurboTunnelState(),
+    tunnelMetrics: TunnelConnectionMetrics = TunnelConnectionMetrics(),
+    tunnelProbeState: TunnelProbeState = TunnelProbeState(),
     onToggleWsMonitor: (Boolean) -> Unit = {},
     onPingWsNow: () -> Unit = {},
     onToggleTurboTunnel: () -> Unit = {},
     onRescanTurboRelays: (String?) -> Unit = {},
     onSelectTurboRelay: (TurboRelayCandidate) -> Unit = {},
+    onPingTunnel: () -> Unit = {},
+    onBurstPingTunnel: () -> Unit = {},
+    onReconnectTunnel: () -> Unit = {},
     onOpenTelemetryLogs: (TelemetryLogCategory?) -> Unit = {},
+    onOpenMacroRetryConfig: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -351,6 +360,19 @@ fun ControlDashboardScreen(
                 MetricsStrip(stats = stats, config = config)
             }
 
+            item(key = "live_tunnel_status") {
+                LiveTunnelStatusCard(
+                    config = config,
+                    stats = stats,
+                    tunnelMetrics = tunnelMetrics,
+                    probeState = tunnelProbeState,
+                    onPingTunnel = onPingTunnel,
+                    onBurstPingTunnel = onBurstPingTunnel,
+                    onReconnectTunnel = onReconnectTunnel,
+                    onOpenTelemetryLogs = { onOpenTelemetryLogs(TelemetryLogCategory.WS_RECONNECT) }
+                )
+            }
+
             item(key = "ws_turbo_monitor") {
                 WebSocketTurboDashboardWidget(
                     config = config,
@@ -413,6 +435,8 @@ fun ControlDashboardScreen(
                     readOnlyMode = config.readOnlyMode,
                     autoRetryOnSpike = config.autoRetryFailedMacrosOnLatencySpike,
                     maxRetries = config.macroMaxLatencyRetries,
+                    backoffStrategy = config.macroBackoffStrategy,
+                    initialBackoffMs = config.macroInitialBackoffMs,
                     wsPingThresholdMs = config.wsPingWarningThresholdMs,
                     macroLatencyWarnMs = config.macroLatencyWarningMs,
                     onOpenRecorder = onOpenGestureRecorder,
@@ -424,6 +448,7 @@ fun ControlDashboardScreen(
                     onToggleVoiceConfirmation = onToggleVoiceConfirmation,
                     onClearVoiceCommands = onClearVoiceCommands,
                     onUpdateRetrySettings = onUpdateMacroRetrySettings,
+                    onOpenRetryConfig = onOpenMacroRetryConfig,
                     onEditTimeline = onEditGestureTimeline,
                     onExportMacros = onExportGestureMacros,
                     onImportMacrosJson = onImportGestureMacrosJson,
@@ -446,6 +471,7 @@ fun ControlDashboardScreen(
                     maxRetries = config.macroMaxLatencyRetries,
                     onUpdateLatencyThresholds = onUpdateMacroLatencyThresholds,
                     onUpdateRetrySettings = onUpdateMacroRetrySettings,
+                    onOpenRetryConfig = onOpenMacroRetryConfig,
                     onResetLatencyThresholds = onResetMacroLatencyThresholds,
                     onOpenLogs = onOpenTelemetryLogs
                 )

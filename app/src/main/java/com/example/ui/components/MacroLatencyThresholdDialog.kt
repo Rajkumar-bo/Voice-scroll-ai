@@ -90,6 +90,7 @@ fun MacroLatencyThresholdDialog(
     currentAvgLatencyMs: Long,
     onSave: (enabled: Boolean, warningMs: Long, criticalMs: Long, audioEnabled: Boolean, vibrationEnabled: Boolean) -> Unit,
     onUpdateRetrySettings: (enabled: Boolean, maxRetries: Int) -> Unit = { _, _ -> },
+    onOpenRetryConfig: () -> Unit = {},
     onReset: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -447,8 +448,11 @@ fun MacroLatencyThresholdDialog(
                                 fontFamily = MonoFontFamily,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            val quickRetryCounts = remember(maxRetries) {
+                                if (maxRetries > 3) listOf(1, 2, 3, maxRetries) else listOf(1, 2, 3)
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                (MacroRetryDefaults.MIN_RETRIES..MacroRetryDefaults.MAX_RETRIES).forEach { count ->
+                                quickRetryCounts.forEach { count ->
                                     FilterChip(
                                         selected = maxRetries == count,
                                         enabled = autoRetryOnSpike,
@@ -464,6 +468,25 @@ fun MacroLatencyThresholdDialog(
                                     )
                                 }
                             }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenRetryConfig()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("latency_dialog_open_retry_config_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.RestartAlt,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.macro_retry_config_open_btn))
                         }
                     }
                 }

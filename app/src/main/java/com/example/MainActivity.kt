@@ -102,6 +102,7 @@ import com.example.ui.screens.AiAgentScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ConnectAndToolsScreen
 import com.example.ui.screens.ControlDashboardScreen
+import com.example.ui.screens.MacroRetryConfigScreen
 import com.example.ui.screens.McpPlaygroundScreen
 import com.example.ui.screens.PrivacyAndLogsScreen
 import com.example.ui.screens.SecurityAndTokensScreen
@@ -324,6 +325,7 @@ private fun RemoteMcpAppShell(
     val playgroundLogs by vm.playgroundLogs.collectAsStateWithLifecycle()
     val isPlaygroundRunning by vm.isPlaygroundRunning.collectAsStateWithLifecycle()
     val tunnelProbeState by vm.tunnelProbeState.collectAsStateWithLifecycle()
+    val tunnelMetrics by vm.tunnelMetrics.collectAsStateWithLifecycle()
     val wsPingState by vm.wsPingState.collectAsStateWithLifecycle()
     val turboTunnelState by vm.turboTunnelState.collectAsStateWithLifecycle()
     val registeredOAuthClients by vm.registeredOAuthClients.collectAsStateWithLifecycle()
@@ -498,6 +500,7 @@ private fun RemoteMcpAppShell(
             when (selectedDest) {
                 AppDestination.SECURITY -> vm.closeSecurityScreen()
                 AppDestination.TELEMETRY_LOGS -> vm.closeTelemetryLogsScreen()
+                AppDestination.MACRO_RETRY_CONFIG -> vm.closeMacroRetryConfigScreen()
                 else -> vm.selectDestination(AppDestination.CONTROL)
             }
         }
@@ -854,12 +857,18 @@ private fun RemoteMcpAppShell(
                             onResetMacroLatencyThresholds = vm::resetMacroLatencyThresholds,
                             wsPingState = wsPingState,
                             turboTunnelState = turboTunnelState,
+                            tunnelMetrics = tunnelMetrics,
+                            tunnelProbeState = tunnelProbeState,
                             onToggleWsMonitor = vm::toggleWebSocketMonitor,
                             onPingWsNow = vm::pingWebSocketNow,
                             onToggleTurboTunnel = vm::toggleTurboTunnel,
                             onRescanTurboRelays = vm::rescanTurboRelays,
                             onSelectTurboRelay = vm::selectTurboRelayCandidate,
-                            onOpenTelemetryLogs = vm::openTelemetryLogsScreen
+                            onPingTunnel = vm::pingConfiguredTunnel,
+                            onBurstPingTunnel = vm::runTunnelBurstTest,
+                            onReconnectTunnel = vm::reconnectBuiltInTunnel,
+                            onOpenTelemetryLogs = vm::openTelemetryLogsScreen,
+                            onOpenMacroRetryConfig = vm::openMacroRetryConfigScreen
                         )
 
                         AppDestination.AGENT -> AiAgentScreen(
@@ -933,6 +942,7 @@ private fun RemoteMcpAppShell(
                             onUpdateAutoTurboSettings = vm::updateAutoTurboSettings,
                             onToggleAutoReconnectOnWsDrop = vm::updateAutoReconnectOnWsDrop,
                             onUpdateMacroRetrySettings = vm::updateMacroLatencyRetrySettings,
+                            onOpenMacroRetryConfig = vm::openMacroRetryConfigScreen,
                             onDismissToolOutput = vm::dismissToolTestOutput
                         )
 
@@ -993,6 +1003,15 @@ private fun RemoteMcpAppShell(
                             onSelectCategory = vm::selectTelemetryLogCategory,
                             onClearLogs = vm::clearTelemetryEventLogs,
                             onBack = vm::closeTelemetryLogsScreen
+                        )
+
+                        AppDestination.MACRO_RETRY_CONFIG -> MacroRetryConfigScreen(
+                            policy = config.toMacroRetryPolicy(),
+                            wsPingThresholdMs = config.wsPingWarningThresholdMs,
+                            macroLatencyWarnMs = config.macroLatencyWarningMs,
+                            onSavePolicy = vm::updateMacroRetryPolicy,
+                            onResetPolicy = vm::resetMacroRetryPolicy,
+                            onBack = vm::closeMacroRetryConfigScreen
                         )
                         }
                         }

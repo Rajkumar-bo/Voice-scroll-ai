@@ -253,11 +253,12 @@ object GestureMacroPlayer {
 
             retriesPerformed++
             lastRetryReason = spike.reason
-            val backoffMs = when (retriesPerformed) {
-                1 -> 900L
-                2 -> 1600L
-                else -> 2400L
-            }
+            val retryPolicy = latestCfg.toMacroRetryPolicy()
+            val backoffMs = MacroRetryDefaults.computeDelayForAttempt(
+                attemptNumber = retriesPerformed,
+                policy = retryPolicy,
+                applyJitter = true
+            )
 
             AppStateRegistry.recordTelemetryEvent(
                 TelemetryEventLog(
@@ -266,7 +267,7 @@ object GestureMacroPlayer {
                     title = "Macro retry $retriesPerformed/$maxRetriesNow scheduled",
                     message = "Retrying '${macro.name}' due to ${spike.reason} (backoff ${backoffMs}ms).",
                     source = "GestureMacroPlayer",
-                    detail = "Failed step: ${activeOutcome.failedStepIndex ?: "?"}/${macro.steps.size} • Attempt msg: ${activeOutcome.result.message}"
+                    detail = "Strategy: ${retryPolicy.strategy.label} (${retryPolicy.initialBackoffMs}ms base, ±${retryPolicy.jitterPercent}% jitter) • Failed step: ${activeOutcome.failedStepIndex ?: "?"}/${macro.steps.size} • Attempt msg: ${activeOutcome.result.message}"
                 )
             )
 

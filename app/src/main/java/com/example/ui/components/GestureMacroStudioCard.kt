@@ -82,6 +82,7 @@ import com.example.data.GestureMacroPlaybackState
 import com.example.data.GestureMacroRunRecord
 import com.example.data.GestureMacroStats
 import com.example.data.GestureMacroStepType
+import com.example.data.MacroBackoffStrategy
 import com.example.data.MacroLatencyThresholdDefaults
 import com.example.data.MacroRetryDefaults
 import com.example.data.TunnelAutoTurboDefaults
@@ -98,6 +99,8 @@ fun GestureMacroStudioCard(
     readOnlyMode: Boolean,
     autoRetryOnSpike: Boolean = true,
     maxRetries: Int = MacroRetryDefaults.DEFAULT_MAX_RETRIES,
+    backoffStrategy: MacroBackoffStrategy = MacroBackoffStrategy.EXPONENTIAL,
+    initialBackoffMs: Long = MacroRetryDefaults.DEFAULT_INITIAL_BACKOFF_MS,
     wsPingThresholdMs: Long = TunnelAutoTurboDefaults.DEFAULT_WS_PING_THRESHOLD_MS,
     macroLatencyWarnMs: Long = MacroLatencyThresholdDefaults.DEFAULT_WARNING_MS,
     onOpenRecorder: () -> Unit,
@@ -109,6 +112,7 @@ fun GestureMacroStudioCard(
     onToggleVoiceConfirmation: (Boolean) -> Unit = {},
     onClearVoiceCommands: () -> Unit = {},
     onUpdateRetrySettings: (Boolean, Int) -> Unit = { _, _ -> },
+    onOpenRetryConfig: () -> Unit = {},
     onEditTimeline: (GestureMacro) -> Unit = {},
     onExportMacros: (List<GestureMacro>) -> Unit = {},
     onImportMacrosJson: () -> Unit = {},
@@ -300,32 +304,64 @@ fun GestureMacroStudioCard(
                     }
 
                     AnimatedVisibility(visible = autoRetryOnSpike) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = stringResource(R.string.macro_auto_retry_max_label),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = MonoFontFamily,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                (MacroRetryDefaults.MIN_RETRIES..MacroRetryDefaults.MAX_RETRIES).forEach { count ->
-                                    FilterChip(
-                                        selected = normalizedRetries == count,
-                                        onClick = { onUpdateRetrySettings(true, count) },
-                                        label = {
-                                            Text(
-                                                text = "${count}×",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontFamily = MonoFontFamily
-                                            )
-                                        },
-                                        modifier = Modifier.testTag("macro_studio_retry_chip_$count")
-                                    )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.macro_auto_retry_max_label),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = MonoFontFamily,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                val quickRetryCounts = remember(normalizedRetries) {
+                                    if (normalizedRetries > 3) listOf(1, 2, 3, normalizedRetries) else listOf(1, 2, 3)
                                 }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    quickRetryCounts.forEach { count ->
+                                        FilterChip(
+                                            selected = normalizedRetries == count,
+                                            onClick = { onUpdateRetrySettings(true, count) },
+                                            label = {
+                                                Text(
+                                                    text = "${count}×",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = MonoFontFamily
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("macro_studio_retry_chip_$count")
+                                        )
+                                    }
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onOpenRetryConfig,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("macro_studio_open_retry_config"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.RestartAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "${stringResource(R.string.macro_retry_config_open_btn)} • ${
+                                        stringResource(
+                                            R.string.macro_retry_config_policy_summary,
+                                            normalizedRetries,
+                                            backoffStrategy.shortBadge,
+                                            initialBackoffMs
+                                        )
+                                    }",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = MonoFontFamily
+                                )
                             }
                         }
                     }

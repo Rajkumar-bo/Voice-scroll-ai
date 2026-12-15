@@ -613,4 +613,52 @@
     <string name="telemetry_logs_open_banner_subtitle">%1$d WebSocket reconnects • %2$d alerts • %3$d macro retries</string>
     <string name="telemetry_logs_open_banner_desc">Open Telemetry and Alert Logs</string>
     <string name="telemetry_logs_quick_btn">Event Logs</string>
+
+    <!-- Macro Retry & Backoff Configuration Screen -->
+    <string name="macro_retry_config_title">Macro Retry &amp; Backoff</string>
+    <string name="macro_retry_config_subtitle">Configure custom retry attempts and backoff schedules</string>
+    <string name="macro_retry_config_back_desc">Back from retry configuration</string>
+    <string name="macro_retry_config_reset_desc">Reset retry policy to defaults</string>
+    <string name="macro_retry_config_open_btn">Configure Backoff</string>
+    <string name="macro_retry_config_presets">QUICK PROFILES</string>
+    <string name="macro_retry_config_preset_fast">Fast Burst</string>
+    <string name="macro_retry_config_preset_balanced">Balanced</string>
+    <string name="macro_retry_config_preset_resilient">Resilient Tunnel</string>
+    <string name="macro_retry_config_attempts_title">Maximum Retry Attempts</string>
+    <string name="macro_retry_config_attempts_value">%1$d retry attempt(s)</string>
+    <string name="macro_retry_config_strategy_title">Backoff Interval Strategy</string>
+    <string name="macro_retry_config_base_delay">Base / Initial Interval</string>
+    <string name="macro_retry_config_multiplier">Exponential Multiplier</string>
+    <string name="macro_retry_config_max_cap">Maximum Backoff Cap</string>
+    <string name="macro_retry_config_jitter_title">Random Jitter Variance</string>
+    <string name="macro_retry_config_jitter_hint">Adds randomized ±variance to prevent retry bursts when tunnels recover</string>
+    <string name="macro_retry_config_custom_steps_title">Per-Attempt Backoff Intervals</string>
+    <string name="macro_retry_config_step_label">Retry #%1$d Delay</string>
+    <string name="macro_retry_config_schedule_title">Live Backoff Schedule Preview</string>
+    <string name="macro_retry_config_total_budget">Total wait budget: %1$s</string>
+    <string name="macro_retry_config_save_btn">Save Retry Policy</string>
+    <string name="macro_retry_config_saved_toast">Saved macro retry policy (%1$d× • %2$s)</string>
+    <string name="macro_retry_config_policy_summary">%1$d× max • %2$s (%3$dms base)</string>
+
+    <!-- Live Tunnel Connection Status Card -->
+    <string name="live_tunnel_card_title">Live Tunnel Connection Status</string>
+    <string name="live_tunnel_card_subtitle_idle">Monitor uptime, reconnect recovery &amp; HTTPS RTT latency</string>
+    <string name="live_tunnel_card_locked_badge">LOCKED URL</string>
+    <string name="live_tunnel_card_uptime_label">UPTIME</string>
+    <string name="live_tunnel_card_reconnects_label">RECONNECTS</string>
+    <string name="live_tunnel_card_resets_label">RESETS HEALED</string>
+    <string name="live_tunnel_card_handshake_label">HANDSHAKE</string>
+    <string name="live_tunnel_card_kpi_rtt">TUNNEL RTT</string>
+    <string name="live_tunnel_card_kpi_avg">AVG / P95</string>
+    <string name="live_tunnel_card_kpi_jitter">JITTER</string>
+    <string name="live_tunnel_card_kpi_success">SUCCESS</string>
+    <string name="live_tunnel_card_chart_title">TUNNEL HTTP LATENCY TRACKER (MS)</string>
+    <string name="live_tunnel_card_chart_empty">Tap Ping or start server to stream live HTTPS tunnel RTT samples.</string>
+    <string name="live_tunnel_card_events_title">RECENT TUNNEL RECONNECTS</string>
+    <string name="live_tunnel_card_events_empty">No reconnect or reset events yet.</string>
+    <string name="live_tunnel_card_ping_btn">Ping</string>
+    <string name="live_tunnel_card_burst_btn">3x Burst</string>
+    <string name="live_tunnel_card_reconnect_btn">Reconnect</string>
+    <string name="live_tunnel_card_copy_desc">Copy live tunnel URL</string>
+    <string name="live_tunnel_card_logs_desc">Open tunnel and WebSocket logs</string>
 </resources>

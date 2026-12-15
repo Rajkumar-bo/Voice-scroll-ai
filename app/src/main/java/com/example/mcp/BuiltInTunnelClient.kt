@@ -1,6 +1,7 @@
 package com.example.mcp
 
 import android.util.Log
+import com.example.data.TunnelEventKind
 import com.example.data.TunnelStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,10 +14,13 @@ import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -26,18 +30,56 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+sealed class TunnelClientEvent {
+    data class Connecting(
+        val relayHost: String,
+        val lockedSubdomain: String,
+        val isUrlLocked: Boolean
+    ) : TunnelClientEvent()
+
+    data class Connected(
+        val publicUrl: String,
+        val relayHost: String,
+        val resolvedRelayIp: String?,
+        val transportProtocol: String,
+        val handshakeLatencyMs: Long,
+        val workerCount: Int,
+        val wasReconnect: Boolean
+    ) : TunnelClientEvent()
+
+    data class ResetHealed(
+        val reason: String,
+        val transportProtocol: String,
+        val resolvedRelayIp: String?
+    ) : TunnelClientEvent()
+
+    data class Reconnecting(
+        val attempt: Int,
+        val nextRetryAtMs: Long,
+        val reason: String,
+        val isErrorState: Boolean
+    ) : TunnelClientEvent()
+
+    data class Failed(
+        val reason: String,
+        val attempt: Int
+    ) : TunnelClientEvent()
+
+    data class BridgeCountChanged(val activeBridges: Int) : TunnelClientEvent()
+}
+
 /**
- * High-speed, low-latency pure-Kotlin HTTPS reverse tunnel client implementing the LocalTunnel
+ * High-speed, resilient pure-Kotlin HTTPS reverse tunnel client implementing the LocalTunnel
  * wire protocol (`GET https://localtunnel.me/<subdomain>` -> TCP reverse-forwarding worker pool ->
  * `127.0.0.1:<port>`).
  *
- * Optimizations:
- * - Full 4..10 concurrent worker pool (matching relay `max_conn_count`) so SSE + parallel tool
- *   calls never queue behind busy workers
- * - Cached DNS resolution + loopback InetAddress per lease
- * - TCP_NODELAY + IPTOS_LOWDELAY + 64KB socket & reused per-worker relay buffers
- * - Instant zero-delay worker re-arming after completed requests
- * - Strict static subdomain pinning so Claude, ChatGPT & Gemini keep the exact same URL forever
+ * Connection-Reset & Locked-URL Hardening:
+ * - IPv4-first DNS resolution + Cloudflare/Google DoH A-record fallback to bypass IPv6/carrier RSTs
+ * - Automatic ConnectionPool eviction + fresh HTTP/1.1 (`Connection: close`) socket retry on
+ *   `SocketException("Connection reset")` / `SSLException` / `EOFException` / HTTP 5xx
+ * - Automatic bypass of stale pinned Turbo IP or custom relay if that edge IP resets TLS sockets
+ * - Multi-IP worker rotation & non-flapping liveness probe (verifies with HTTP/1.1 fallback before
+ *   tearing down an active lease)
  */
 class BuiltInTunnelClient {
 
@@ -75,6 +117,7 @@ class BuiltInTunnelClient {
                 return cached.second
             }
             val resolved = Dns.SYSTEM.lookup(hostname)
+                .sortedBy { if (it is Inet4Address) 0 else 1 }
             if (resolved.isNotEmpty()) {
                 dnsCache[hostname] = (now + DNS_CACHE_TTL_MS) to resolved
             }
@@ -82,14 +125,47 @@ class BuiltInTunnelClient {
         }
     }
 
+    private val fallbackIpv4Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val sysResolved = runCatching { Dns.SYSTEM.lookup(hostname) }.getOrDefault(emptyList())
+            val ipv4Only = sysResolved.filterIsInstance<Inet4Address>()
+            if (ipv4Only.isNotEmpty()) {
+                return ipv4Only
+            }
+            val dohResolved = resolveIpv4ViaDoh(hostname)
+            if (dohResolved.isNotEmpty()) {
+                dnsCache[hostname] = (System.currentTimeMillis() + DNS_CACHE_TTL_MS) to dohResolved
+                return dohResolved
+            }
+            return sysResolved.ifEmpty { Dns.SYSTEM.lookup(hostname) }
+        }
+    }
+
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .callTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
+        .callTimeout(11, TimeUnit.SECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
         .dns(fastDns)
         .retryOnConnectionFailure(true)
         .connectionPool(ConnectionPool(8, 10, TimeUnit.MINUTES))
+        .build()
+
+    // Dedicated HTTP/1.1 non-pooled fallback client used whenever a TLS/HTTP2 socket hits Connection reset
+    private val leaseFallbackClient = OkHttpClient.Builder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
+        .dns(fallbackIpv4Dns)
+        .retryOnConnectionFailure(true)
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+        .build()
+
+    private val dohClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
         .build()
 
     private val running = AtomicBoolean(false)
@@ -101,12 +177,28 @@ class BuiltInTunnelClient {
 
     fun isRunning(): Boolean = running.get()
 
+    fun stop() {
+        running.set(false)
+        pinnedRelayOverride = null
+        workerJobs.forEach { it.cancel() }
+        workerJobs = emptyList()
+        openSockets.forEach { sock -> runCatching { sock.close() } }
+        openSockets.clear()
+        activeBridges.set(0)
+        consecutiveFailures.set(0)
+        runCatching { httpClient.connectionPool.evictAll() }
+        runCatching { leaseFallbackClient.connectionPool.evictAll() }
+        scope?.cancel()
+        scope = null
+    }
+
     fun start(
         localPort: Int,
         preferredSubdomain: String = "",
         strictSubdomain: Boolean = false,
         relayHost: String = DEFAULT_RELAY_HOST,
         preferredRelayIp: String? = null,
+        onMetricsEvent: (TunnelClientEvent) -> Unit = {},
         onStateChanged: (status: TunnelStatus, publicUrl: String, activeConnections: Int, error: String?) -> Unit
     ) {
         stop()
@@ -114,11 +206,23 @@ class BuiltInTunnelClient {
         val tunnelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope = tunnelScope
 
+        val baseHost = relayHost.trim().trimEnd('/').ifBlank { DEFAULT_RELAY_HOST }
+        val cleanSub = preferredSubdomain.trim().lowercase()
+        val hasValidSub = cleanSub.isNotEmpty() && SUBDOMAIN_REGEX.matches(cleanSub)
+        val enforceExact = strictSubdomain && hasValidSub
+
+        onMetricsEvent(
+            TunnelClientEvent.Connecting(
+                relayHost = baseHost,
+                lockedSubdomain = cleanSub,
+                isUrlLocked = enforceExact
+            )
+        )
         onStateChanged(TunnelStatus.CONNECTING, "", 0, null)
 
         tunnelScope.launch {
-            val baseHost = relayHost.trim().trimEnd('/').ifBlank { DEFAULT_RELAY_HOST }
-            val remoteHostName = runCatching { URI(baseHost).host }.getOrNull().orEmpty().ifBlank { "localtunnel.me" }
+            var activeRelayBase = baseHost
+            var remoteHostName = runCatching { URI(activeRelayBase).host }.getOrNull().orEmpty().ifBlank { "localtunnel.me" }
             val cleanPreferredIp = preferredRelayIp?.trim().orEmpty()
             pinnedRelayOverride = if (cleanPreferredIp.isNotEmpty()) {
                 runCatching {
@@ -128,32 +232,56 @@ class BuiltInTunnelClient {
             } else {
                 null
             }
-            val cleanSub = preferredSubdomain.trim().lowercase()
-            val hasValidSub = cleanSub.isNotEmpty() && SUBDOMAIN_REGEX.matches(cleanSub)
-            val enforceExact = strictSubdomain && hasValidSub
-            val retryDelaysMs = longArrayOf(250L, 500L, 1_000L, 1_500L, 2_500L, 4_000L)
+
+            val retryDelaysMs = longArrayOf(350L, 750L, 1_400L, 2_200L, 3_200L, 4_500L)
             var attempt = 0
+            var everConnected = false
+            var preferCleanHttp1 = false
 
             while (running.get() && isActive) {
                 try {
-                    val lease = requestLease(
-                        baseHost = baseHost,
+                    val outcome = requestLeaseWithRecovery(
+                        baseHost = activeRelayBase,
+                        remoteHostName = remoteHostName,
                         cleanSub = cleanSub,
                         hasValidSub = hasValidSub,
-                        enforceExact = enforceExact
+                        enforceExact = enforceExact,
+                        preferFallbackFirst = preferCleanHttp1,
+                        attemptIndex = attempt,
+                        onResetHealed = { reason, proto, resolvedIp ->
+                            onMetricsEvent(TunnelClientEvent.ResetHealed(reason, proto, resolvedIp))
+                        }
                     )
 
                     if (!running.get() || !isActive) return@launch
 
+                    val lease = outcome.lease
                     consecutiveFailures.set(0)
                     attempt = 0
-                    val remoteHost = remoteHostName
-                    // Pre-resolve relay DNS once per lease so worker reconnects avoid repeated DNS stalls
-                    val resolvedRemoteAddr = pinnedRelayOverride?.second
-                        ?: runCatching { InetAddress.getByName(remoteHost) }.getOrNull()
+                    preferCleanHttp1 = outcome.usedFallbackClient
+
+                    val resolvedRemoteAddr = outcome.resolvedAddress
+                        ?: pinnedRelayOverride?.second
+                        ?: runCatching { fallbackIpv4Dns.lookup(remoteHostName).firstOrNull() }.getOrNull()
+                    val resolvedIp = resolvedRemoteAddr?.hostAddress
+                    val wasReconnect = everConnected
+                    everConnected = true
+
                     Log.i(
                         TAG,
-                        "Tunnel leased: ${lease.assignedUrl} -> $remoteHost(${resolvedRemoteAddr?.hostAddress ?: "auto"}):${lease.remotePort} (workers=${lease.maxConn}, locked=$enforceExact)"
+                        "Tunnel leased: ${lease.assignedUrl} -> $remoteHostName(${resolvedIp ?: "auto"}):${lease.remotePort} " +
+                            "(workers=${lease.maxConn}, locked=$enforceExact, proto=${outcome.transportProtocol}, rtt=${outcome.handshakeMs}ms)"
+                    )
+                    onMetricsEvent(
+                        TunnelClientEvent.Connected(
+                            publicUrl = lease.assignedUrl,
+                            relayHost = activeRelayBase,
+                            resolvedRelayIp = resolvedIp,
+                            transportProtocol = outcome.transportProtocol,
+                            handshakeLatencyMs = outcome.handshakeMs,
+                            workerCount = lease.maxConn,
+                            wasReconnect = wasReconnect
+                        )
                     )
                     onStateChanged(TunnelStatus.CONNECTED, lease.assignedUrl, 0, null)
 
@@ -162,13 +290,14 @@ class BuiltInTunnelClient {
                         launch {
                             runWorkerLoop(
                                 workerIndex = workerIndex,
-                                remoteHost = remoteHost,
+                                remoteHost = remoteHostName,
                                 initialRemoteAddr = resolvedRemoteAddr,
                                 remotePort = lease.remotePort,
                                 localPort = localPort,
                                 leaseLost = leaseLost,
                                 onBridgeCountChanged = { count ->
                                     if (running.get() && !leaseLost.get()) {
+                                        onMetricsEvent(TunnelClientEvent.BridgeCountChanged(count))
                                         onStateChanged(TunnelStatus.CONNECTED, lease.assignedUrl, count, null)
                                     }
                                 }
@@ -178,26 +307,25 @@ class BuiltInTunnelClient {
                     workerJobs = jobs
 
                     // Monitor lease health with lightweight end-to-end /health probes so silent NAT or
-                    // LocalTunnel relay drops auto-heal immediately while keeping TLS sessions warm.
+                    // LocalTunnel relay drops auto-heal cleanly without flapping on single probe resets.
                     var missedHealthProbes = 0
                     var tick = 0
                     while (running.get() && isActive && !leaseLost.get()) {
                         delay(2_000L)
                         tick++
                         if (consecutiveFailures.get() >= lease.maxConn * 3) {
-                            Log.w(TAG, "Tunnel lease dropped after repeated socket failures — re-claiming same URL ($cleanSub)")
+                            Log.w(TAG, "Tunnel lease dropped after repeated socket failures — reclaiming ($cleanSub)")
                             leaseLost.set(true)
                             break
                         }
-                        // Probe at 2s to warm the relay pipeline, then every 20s
                         if (tick == 1 || (tick > 1 && tick % 10 == 0)) {
                             val ok = probeTunnelLiveness(lease.assignedUrl)
                             if (ok) {
                                 missedHealthProbes = 0
                             } else {
                                 missedHealthProbes++
-                                Log.w(TAG, "End-to-end tunnel probe failed ($missedHealthProbes/2) for ${lease.assignedUrl}")
-                                if (missedHealthProbes >= 2) {
+                                Log.w(TAG, "End-to-end tunnel probe failed ($missedHealthProbes/3) for ${lease.assignedUrl}")
+                                if (missedHealthProbes >= 3) {
                                     Log.w(TAG, "Public tunnel unreachable — auto-reclaiming ${lease.assignedUrl}")
                                     leaseLost.set(true)
                                 }
@@ -205,43 +333,82 @@ class BuiltInTunnelClient {
                         }
                     }
 
-                    // Clean up current workers before re-leasing
+                    // Clean up workers & evict stale HTTP connections before re-leasing
                     jobs.forEach { it.cancel() }
                     workerJobs = emptyList()
                     openSockets.forEach { sock -> runCatching { sock.close() } }
                     openSockets.clear()
                     activeBridges.set(0)
+                    resetTransportPools(remoteHostName, dropPinnedIp = false)
 
                     if (running.get() && isActive) {
+                        val nextAt = System.currentTimeMillis() + 450L
+                        onMetricsEvent(
+                            TunnelClientEvent.Reconnecting(
+                                attempt = 1,
+                                nextRetryAtMs = nextAt,
+                                reason = "Lease reset — reclaiming ${lease.assignedUrl}",
+                                isErrorState = false
+                            )
+                        )
                         onStateChanged(TunnelStatus.CONNECTING, "", 0, null)
-                        delay(150L)
+                        delay(450L)
                     }
                 } catch (e: SubdomainBusyException) {
                     if (!running.get() || !isActive) return@launch
                     val waitMs = retryDelaysMs[attempt.coerceAtMost(retryDelaysMs.lastIndex)]
                     attempt++
-                    Log.w(
-                        TAG,
-                        "Pinned subdomain '$cleanSub' still releasing previous session (got '${e.returnedUrl}'); retrying in ${waitMs}ms to preserve exact URL"
+                    val nextAt = System.currentTimeMillis() + waitMs
+                    val msg = "Reclaiming locked URL https://$cleanSub.loca.lt (waiting for prior session release)..."
+                    Log.w(TAG, "Pinned subdomain '$cleanSub' releasing previous session (got '${e.returnedUrl}'); retry #$attempt in ${waitMs}ms")
+                    onMetricsEvent(
+                        TunnelClientEvent.Reconnecting(
+                            attempt = attempt,
+                            nextRetryAtMs = nextAt,
+                            reason = msg,
+                            isErrorState = false
+                        )
                     )
-                    onStateChanged(
-                        TunnelStatus.CONNECTING,
-                        "",
-                        0,
-                        "Reclaiming locked URL https://$cleanSub.loca.lt (waiting for old session to clear)..."
-                    )
+                    onStateChanged(TunnelStatus.CONNECTING, "", 0, msg)
                     delay(waitMs)
                 } catch (e: Exception) {
                     if (!running.get() || !isActive) return@launch
-                    Log.w(TAG, "Failed to establish built-in HTTPS tunnel (attempt=${attempt + 1})", e)
-                    if (enforceExact) {
+                    val rawReason = simplifyResetMessage(e)
+                    Log.w(TAG, "Built-in HTTPS tunnel lease attempt=${attempt + 1} failed: $rawReason", e)
+
+                    // Evict pooled sockets & stale DNS immediately; drop custom/pinned relay override after 2 failures
+                    preferCleanHttp1 = true
+                    resetTransportPools(remoteHostName, dropPinnedIp = attempt >= 1)
+                    if (attempt >= 2 && !activeRelayBase.equals(DEFAULT_RELAY_HOST, ignoreCase = true)) {
+                        Log.w(TAG, "Switching from unresponsive relay $activeRelayBase back to $DEFAULT_RELAY_HOST")
+                        activeRelayBase = DEFAULT_RELAY_HOST
+                        remoteHostName = "localtunnel.me"
+                        pinnedRelayOverride = null
+                    }
+
+                    if (enforceExact || attempt < 2) {
                         val waitMs = retryDelaysMs[attempt.coerceAtMost(retryDelaysMs.lastIndex)]
                         attempt++
+                        val nextAt = System.currentTimeMillis() + waitMs
+                        val surfaceError = attempt >= 3
+                        val statusLabel = if (enforceExact) {
+                            "$rawReason — recovering locked URL in ${(waitMs / 1000.0).let { "%.1f".format(it) }}s (attempt #$attempt)"
+                        } else {
+                            "$rawReason — retrying with IPv4 HTTP/1.1 fallback in ${(waitMs / 1000.0).let { "%.1f".format(it) }}s..."
+                        }
+                        onMetricsEvent(
+                            TunnelClientEvent.Reconnecting(
+                                attempt = attempt,
+                                nextRetryAtMs = nextAt,
+                                reason = statusLabel,
+                                isErrorState = surfaceError
+                            )
+                        )
                         onStateChanged(
-                            TunnelStatus.ERROR,
+                            if (surfaceError) TunnelStatus.ERROR else TunnelStatus.CONNECTING,
                             "",
                             0,
-                            "${e.localizedMessage ?: "Tunnel unreachable"} — retrying locked URL in ${(waitMs / 1000.0).let { "%.1f".format(it) }}s..."
+                            statusLabel
                         )
                         delay(waitMs)
                         if (running.get() && isActive) {
@@ -249,11 +416,12 @@ class BuiltInTunnelClient {
                         }
                     } else {
                         running.set(false)
+                        onMetricsEvent(TunnelClientEvent.Failed(rawReason, attempt + 1))
                         onStateChanged(
                             TunnelStatus.ERROR,
                             "",
                             0,
-                            e.localizedMessage ?: "Unable to connect to tunnel relay"
+                            rawReason
                         )
                         return@launch
                     }
@@ -268,14 +436,106 @@ class BuiltInTunnelClient {
         val maxConn: Int
     )
 
+    private data class LeaseAttemptOutcome(
+        val lease: TunnelLease,
+        val handshakeMs: Long,
+        val resolvedAddress: InetAddress?,
+        val transportProtocol: String,
+        val usedFallbackClient: Boolean
+    )
+
     private class SubdomainBusyException(val returnedUrl: String) :
         IllegalStateException("Relay assigned '$returnedUrl' instead of locked subdomain")
 
-    private fun requestLease(
+    private fun requestLeaseWithRecovery(
+        baseHost: String,
+        remoteHostName: String,
+        cleanSub: String,
+        hasValidSub: Boolean,
+        enforceExact: Boolean,
+        preferFallbackFirst: Boolean,
+        attemptIndex: Int,
+        onResetHealed: (reason: String, protocol: String, resolvedIp: String?) -> Unit
+    ): LeaseAttemptOutcome {
+        if (!preferFallbackFirst && attemptIndex == 0) {
+            val t0 = System.nanoTime()
+            try {
+                val lease = executeLeaseRequest(
+                    client = httpClient,
+                    baseHost = baseHost,
+                    cleanSub = cleanSub,
+                    hasValidSub = hasValidSub,
+                    enforceExact = enforceExact,
+                    forceConnectionClose = false
+                )
+                val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                val resolved = pinnedRelayOverride?.second
+                    ?: dnsCache[remoteHostName]?.second?.firstOrNull()
+                    ?: runCatching { fastDns.lookup(remoteHostName).firstOrNull() }.getOrNull()
+                return LeaseAttemptOutcome(
+                    lease = lease,
+                    handshakeMs = ms,
+                    resolvedAddress = resolved,
+                    transportProtocol = if (pinnedRelayOverride != null) "HTTPS Pinned Edge" else "HTTPS HTTP/2",
+                    usedFallbackClient = false
+                )
+            } catch (e: IOException) {
+                // Immediate in-attempt recovery for Connection reset / EOF / SSL / socket timeout
+                val reason = simplifyResetMessage(e)
+                Log.w(TAG, "Primary lease request hit '$reason' — evicting pool & recovering over HTTP/1.1 IPv4", e)
+                resetTransportPools(remoteHostName, dropPinnedIp = true)
+
+                val t1 = System.nanoTime()
+                val lease = executeLeaseRequest(
+                    client = leaseFallbackClient,
+                    baseHost = baseHost,
+                    cleanSub = cleanSub,
+                    hasValidSub = hasValidSub,
+                    enforceExact = enforceExact,
+                    forceConnectionClose = true
+                )
+                val ms = ((System.nanoTime() - t1) / 1_000_000L).coerceAtLeast(1L)
+                val resolved = runCatching { fallbackIpv4Dns.lookup(remoteHostName).firstOrNull() }.getOrNull()
+                onResetHealed(reason, "HTTP/1.1 IPv4", resolved?.hostAddress)
+                return LeaseAttemptOutcome(
+                    lease = lease,
+                    handshakeMs = ms,
+                    resolvedAddress = resolved,
+                    transportProtocol = "HTTP/1.1 IPv4",
+                    usedFallbackClient = true
+                )
+            }
+        }
+
+        // Subsequent attempts or recovery pass: force clean HTTP/1.1 + IPv4/DoH DNS
+        resetTransportPools(remoteHostName, dropPinnedIp = attemptIndex >= 1)
+        val t0 = System.nanoTime()
+        val lease = executeLeaseRequest(
+            client = leaseFallbackClient,
+            baseHost = baseHost,
+            cleanSub = cleanSub,
+            hasValidSub = hasValidSub,
+            enforceExact = enforceExact,
+            forceConnectionClose = true
+        )
+        val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+        val resolved = runCatching { fallbackIpv4Dns.lookup(remoteHostName).firstOrNull() }.getOrNull()
+        return LeaseAttemptOutcome(
+            lease = lease,
+            handshakeMs = ms,
+            resolvedAddress = resolved,
+            transportProtocol = "HTTP/1.1 IPv4",
+            usedFallbackClient = true
+        )
+    }
+
+    private fun executeLeaseRequest(
+        client: OkHttpClient,
         baseHost: String,
         cleanSub: String,
         hasValidSub: Boolean,
-        enforceExact: Boolean
+        enforceExact: Boolean,
+        forceConnectionClose: Boolean
     ): TunnelLease {
         val registrationUrl = if (hasValidSub) {
             "$baseHost/$cleanSub"
@@ -283,17 +543,21 @@ class BuiltInTunnelClient {
             "$baseHost/?new"
         }
 
-        val request = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url(registrationUrl)
             .get()
             .header("Accept", "application/json")
+            .header("Accept-Encoding", "identity")
+            .header("Cache-Control", "no-cache")
             .header("User-Agent", "RemoteMCP-Android/1.0")
-            .build()
+        if (forceConnectionClose) {
+            reqBuilder.header("Connection", "close")
+        }
 
-        val responseBody = httpClient.newCall(request).execute().use { resp ->
+        val responseBody = client.newCall(reqBuilder.build()).execute().use { resp ->
             val bodyStr = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw IllegalStateException(
+                throw IOException(
                     "Relay HTTP ${resp.code}: ${bodyStr.take(120).ifBlank { resp.message }}"
                 )
             }
@@ -323,6 +587,64 @@ class BuiltInTunnelClient {
         )
     }
 
+    private fun resetTransportPools(remoteHostName: String, dropPinnedIp: Boolean) {
+        if (dropPinnedIp) {
+            pinnedRelayOverride = null
+        }
+        dnsCache.remove(remoteHostName)
+        runCatching { httpClient.connectionPool.evictAll() }
+        runCatching { leaseFallbackClient.connectionPool.evictAll() }
+    }
+
+    private fun resolveIpv4ViaDoh(hostname: String): List<InetAddress> {
+        val endpoints = listOf(
+            "https://1.1.1.1/dns-query?name=$hostname&type=A",
+            "https://dns.google/resolve?name=$hostname&type=A"
+        )
+        for (url in endpoints) {
+            val ips = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .get()
+                    .header("Accept", "application/dns-json")
+                    .build()
+                dohClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use emptyList()
+                    val json = JSONObject(resp.body?.string().orEmpty())
+                    val answers = json.optJSONArray("Answer") ?: return@use emptyList()
+                    val list = mutableListOf<InetAddress>()
+                    for (i in 0 until answers.length()) {
+                        val ans = answers.optJSONObject(i) ?: continue
+                        if (ans.optInt("type", -1) == 1) {
+                            val ip = ans.optString("data").trim()
+                            if (ip.isNotEmpty()) {
+                                val bytes = InetAddress.getByName(ip).address
+                                list.add(InetAddress.getByAddress(hostname, bytes))
+                            }
+                        }
+                    }
+                    list
+                }
+            }.getOrDefault(emptyList())
+            if (ips.isNotEmpty()) return ips
+        }
+        return emptyList()
+    }
+
+    private fun simplifyResetMessage(error: Throwable): String {
+        val msg = error.localizedMessage.orEmpty()
+        return when {
+            msg.contains("Connection reset", ignoreCase = true) ->
+                "Relay reset socket (switching to IPv4 HTTP/1.1)"
+            msg.contains("ECONNRESET", ignoreCase = true) ->
+                "Peer reset connection (switching edge route)"
+            msg.contains("timed out", ignoreCase = true) ->
+                "Relay handshake timed out"
+            msg.isNotBlank() -> msg
+            else -> error.javaClass.simpleName
+        }
+    }
+
     private fun probeTunnelLiveness(assignedUrl: String): Boolean {
         val probeUrl = "${assignedUrl.trimEnd('/')}/health"
         val headReq = Request.Builder()
@@ -346,26 +668,25 @@ class BuiltInTunnelClient {
             .header("Bypass-Tunnel-Reminder", "true")
             .header("User-Agent", "RemoteMCP-Watchdog/1.0")
             .build()
-        return runCatching {
+        val primaryGetOk = runCatching {
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use false
                 val text = resp.body?.string().orEmpty()
                 text.contains("\"status\"") && text.contains("ok")
             }
         }.getOrDefault(false)
-    }
+        if (primaryGetOk) return true
 
-    fun stop() {
-        running.set(false)
-        pinnedRelayOverride = null
-        workerJobs.forEach { it.cancel() }
-        workerJobs = emptyList()
-        openSockets.forEach { sock -> runCatching { sock.close() } }
-        openSockets.clear()
-        activeBridges.set(0)
-        consecutiveFailures.set(0)
-        scope?.cancel()
-        scope = null
+        // Verify once with clean HTTP/1.1 before declaring lease lost
+        runCatching { httpClient.connectionPool.evictAll() }
+        val fallbackReq = req.newBuilder().header("Connection", "close").build()
+        return runCatching {
+            leaseFallbackClient.newCall(fallbackReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use false
+                val text = resp.body?.string().orEmpty()
+                text.contains("\"status\"") && text.contains("ok")
+            }
+        }.getOrDefault(false)
     }
 
     private suspend fun runWorkerLoop(
@@ -379,7 +700,6 @@ class BuiltInTunnelClient {
     ) {
         var backoffMs = 100L
         var cachedRemoteAddr = initialRemoteAddr
-        // Reuse per-worker buffers across connections to avoid 64KB allocations per request
         val upBuf = ByteArray(RELAY_BUFFER_BYTES)
         val downBuf = ByteArray(RELAY_BUFFER_BYTES)
         val localEndpoint = InetSocketAddress(LOOPBACK_ADDR, localPort)
@@ -388,13 +708,15 @@ class BuiltInTunnelClient {
             var remoteSocket: Socket? = null
             var localSocket: Socket? = null
             try {
-                val remoteAddr = cachedRemoteAddr ?: InetAddress.getByName(remoteHost).also { cachedRemoteAddr = it }
+                val remoteAddr = cachedRemoteAddr ?: fallbackIpv4Dns.lookup(remoteHost).firstOrNull()
+                    ?.also { cachedRemoteAddr = it }
+                    ?: InetAddress.getByName(remoteHost).also { cachedRemoteAddr = it }
                 val rSock = Socket()
                 remoteSocket = rSock
                 openSockets.add(rSock)
                 configureFastSocket(rSock)
                 rSock.connect(InetSocketAddress(remoteAddr, remotePort), 10_000)
-                rSock.soTimeout = 0 // Wait indefinitely for incoming public HTTP request
+                rSock.soTimeout = 0
 
                 backoffMs = 100L
                 consecutiveFailures.set(0)
@@ -402,18 +724,15 @@ class BuiltInTunnelClient {
                 val remoteIn = rSock.getInputStream()
                 val firstRead = remoteIn.read(upBuf)
                 if (firstRead <= 0) {
-                    // Clean idle close by relay — immediately re-arm worker without sleeping
                     closeQuietly(rSock)
                     continue
                 }
 
-                // Connect instantly to loopback MCP server using pre-cached loopback address
                 val lSock = Socket()
                 localSocket = lSock
                 openSockets.add(lSock)
                 configureFastSocket(lSock)
                 lSock.connect(localEndpoint, 3_000)
-                // Keep unlimited read timeout so long-lived MCP SSE streams never get cut off at 60s
                 lSock.soTimeout = 0
 
                 val count = activeBridges.incrementAndGet()
@@ -427,7 +746,6 @@ class BuiltInTunnelClient {
                     val remoteOut = rSock.getOutputStream()
                     val localIn = lSock.getInputStream()
 
-                    // Bidirectional relay with pre-allocated 64KB buffers
                     val parentScope = scope
                     val upJob = parentScope?.launch(Dispatchers.IO) {
                         pipeStream(remoteIn, localOut, upBuf)
@@ -443,7 +761,7 @@ class BuiltInTunnelClient {
                 }
             } catch (e: Exception) {
                 if (running.get() && !leaseLost.get()) {
-                    cachedRemoteAddr = null // Refresh DNS in case network interface changed
+                    cachedRemoteAddr = null
                     consecutiveFailures.incrementAndGet()
                     Log.d(TAG, "Tunnel worker #$workerIndex reconnect: ${e.localizedMessage}")
                     delay(backoffMs)
@@ -462,7 +780,7 @@ class BuiltInTunnelClient {
             socket.keepAlive = true
             socket.sendBufferSize = RELAY_BUFFER_BYTES
             socket.receiveBufferSize = RELAY_BUFFER_BYTES
-            socket.trafficClass = 0x10 // IPTOS_LOWDELAY
+            socket.trafficClass = 0x10
         }
     }
 

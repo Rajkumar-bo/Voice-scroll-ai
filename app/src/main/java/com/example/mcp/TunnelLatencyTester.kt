@@ -6,7 +6,10 @@ import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Protocol
 import org.json.JSONObject
+import java.io.IOException
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
@@ -39,16 +42,25 @@ data class TunnelProbeState(
     val avgLatencyMs: Long? = null,
     val minLatencyMs: Long? = null,
     val maxLatencyMs: Long? = null,
+    val p95LatencyMs: Long? = null,
+    val jitterMs: Long? = null,
+    val totalProbes: Int = 0,
+    val successfulProbes: Int = 0,
+    val consecutiveFailures: Int = 0,
     val lastHttpCode: Int? = null,
     val lastCheckedAtMs: Long? = null,
     val lastMessage: String = "Start MCP Server or configure a tunnel URL to test latency.",
     val history: List<LatencySample> = emptyList()
-)
+) {
+    val successRatePercent: Int
+        get() = if (totalProbes <= 0) 100 else ((successfulProbes * 100f) / totalProbes).toInt().coerceIn(0, 100)
+}
 
 /**
  * Probes the configured MCP tunnel/server /health endpoint over HTTP(S)
  * using a persistent, pre-warmed HTTP/2 + keep-alive connection pool and
- * 120s in-memory DNS caching so steady-state round-trip probes stay fast.
+ * 120s in-memory IPv4-prioritized DNS caching, with automatic HTTP/1.1
+ * Connection: close fallback if a relay resets a pooled socket.
  */
 object TunnelLatencyTester {
 
@@ -76,10 +88,11 @@ object TunnelLatencyTester {
                 return cached.addresses
             }
             val resolved = Dns.SYSTEM.lookup(hostname)
-            if (resolved.isNotEmpty()) {
-                dnsCache[hostname] = CachedDnsEntry(resolved, now + DNS_CACHE_TTL_MS)
+            val prioritized = resolved.sortedBy { if (it is Inet4Address) 0 else 1 }
+            if (prioritized.isNotEmpty()) {
+                dnsCache[hostname] = CachedDnsEntry(prioritized, now + DNS_CACHE_TTL_MS)
             }
-            return resolved
+            return prioritized
         }
     }
 
@@ -90,6 +103,19 @@ object TunnelLatencyTester {
             .writeTimeout(4, TimeUnit.SECONDS)
             .pingInterval(12, TimeUnit.SECONDS)
             .connectionPool(ConnectionPool(8, 10, TimeUnit.MINUTES))
+            .dns(fastDns)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .build()
+    }
+
+    private val fallbackHttp1Client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .writeTimeout(4, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
             .dns(fastDns)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
@@ -116,7 +142,11 @@ object TunnelLatencyTester {
         val cleanBase = baseUrl.trim().trimEnd('/')
         if (cleanBase.isNotEmpty()) {
             warmedEndpoints.remove(cleanBase)
+            runCatching { URI(cleanBase).host }.getOrNull()?.let { host ->
+                dnsCache.remove(host)
+            }
         }
+        client.connectionPool.evictAll()
     }
 
     /**
@@ -177,32 +207,24 @@ object TunnelLatencyTester {
 
         val startNs = System.nanoTime()
         try {
-            client.newCall(request).execute().use { resp ->
-                val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
-                val body = resp.body?.string().orEmpty()
-                if (resp.isSuccessful) {
-                    warmedEndpoints[cleanBase] = System.currentTimeMillis()
-                    val parsedStatus = runCatching { JSONObject(body).optString("status", "") }.getOrDefault("")
-                    val detail = if (parsedStatus.equals("ok", ignoreCase = true)) {
-                        "HTTP ${resp.code} OK • MCP /health verified (${elapsedMs}ms)"
-                    } else {
-                        "HTTP ${resp.code} reachable (${elapsedMs}ms)"
-                    }
-                    LatencySample(
-                        latencyMs = elapsedMs,
-                        httpCode = resp.code,
-                        reachable = true,
-                        detail = detail
-                    )
-                } else {
-                    warmedEndpoints.remove(cleanBase)
-                    LatencySample(
-                        latencyMs = elapsedMs,
-                        httpCode = resp.code,
-                        reachable = false,
-                        detail = "HTTP ${resp.code} ${resp.message.ifBlank { "error" }} (${elapsedMs}ms)"
-                    )
-                }
+            executeProbeCall(client, request, cleanBase, startNs, fallbackUsed = false)
+        } catch (e: IOException) {
+            // Stale pooled TLS/HTTP2 socket reset: evict pool, refresh DNS, and retry once over fresh HTTP/1.1 socket
+            invalidateEndpoint(cleanBase)
+            val fallbackRequest = request.newBuilder()
+                .header("Connection", "close")
+                .build()
+            val retryStartNs = System.nanoTime()
+            try {
+                executeProbeCall(fallbackHttp1Client, fallbackRequest, cleanBase, retryStartNs, fallbackUsed = true)
+            } catch (retryErr: Exception) {
+                val elapsedMs = ((System.nanoTime() - retryStartNs) / 1_000_000L).coerceAtLeast(1L)
+                LatencySample(
+                    latencyMs = null,
+                    httpCode = null,
+                    reachable = false,
+                    detail = "${retryErr.javaClass.simpleName}: ${retryErr.localizedMessage ?: "Connection failed"} (${elapsedMs}ms)"
+                )
             }
         } catch (e: Exception) {
             warmedEndpoints.remove(cleanBase)
@@ -213,6 +235,43 @@ object TunnelLatencyTester {
                 reachable = false,
                 detail = "${e.javaClass.simpleName}: ${e.localizedMessage ?: "Connection failed"} (${elapsedMs}ms)"
             )
+        }
+    }
+
+    private fun executeProbeCall(
+        httpClient: OkHttpClient,
+        request: Request,
+        cleanBase: String,
+        startNs: Long,
+        fallbackUsed: Boolean
+    ): LatencySample {
+        return httpClient.newCall(request).execute().use { resp ->
+            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            val body = resp.body?.string().orEmpty()
+            if (resp.isSuccessful) {
+                warmedEndpoints[cleanBase] = System.currentTimeMillis()
+                val parsedStatus = runCatching { JSONObject(body).optString("status", "") }.getOrDefault("")
+                val protoTag = if (fallbackUsed) " [HTTP/1.1 recovered]" else ""
+                val detail = if (parsedStatus.equals("ok", ignoreCase = true)) {
+                    "HTTP ${resp.code} OK • MCP /health verified (${elapsedMs}ms)$protoTag"
+                } else {
+                    "HTTP ${resp.code} reachable (${elapsedMs}ms)$protoTag"
+                }
+                LatencySample(
+                    latencyMs = elapsedMs,
+                    httpCode = resp.code,
+                    reachable = true,
+                    detail = detail
+                )
+            } else {
+                warmedEndpoints.remove(cleanBase)
+                LatencySample(
+                    latencyMs = elapsedMs,
+                    httpCode = resp.code,
+                    reachable = false,
+                    detail = "HTTP ${resp.code} ${resp.message.ifBlank { "error" }} (${elapsedMs}ms)"
+                )
+            }
         }
     }
 

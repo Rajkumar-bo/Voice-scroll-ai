@@ -324,12 +324,158 @@ object TunnelAutoTurboDefaults {
     fun normalize(ms: Long): Long = ms.coerceIn(MIN_WS_PING_THRESHOLD_MS, MAX_WS_PING_THRESHOLD_MS)
 }
 
+enum class MacroBackoffStrategy(
+    val label: String,
+    val shortBadge: String,
+    val description: String
+) {
+    FIXED(
+        label = "Fixed",
+        shortBadge = "FIXED",
+        description = "Waits the same delay before every retry attempt"
+    ),
+    LINEAR(
+        label = "Linear",
+        shortBadge = "LINEAR",
+        description = "Increases evenly per attempt: base × attempt"
+    ),
+    EXPONENTIAL(
+        label = "Exponential",
+        shortBadge = "EXP",
+        description = "Scales multiplicatively: base × multiplier^(attempt - 1)"
+    ),
+    CUSTOM(
+        label = "Custom Steps",
+        shortBadge = "CUSTOM",
+        description = "Uses an explicit millisecond delay for each retry step"
+    )
+}
+
+data class MacroRetryPolicyConfig(
+    val enabled: Boolean = true,
+    val maxRetries: Int = MacroRetryDefaults.DEFAULT_MAX_RETRIES,
+    val strategy: MacroBackoffStrategy = MacroBackoffStrategy.EXPONENTIAL,
+    val initialBackoffMs: Long = MacroRetryDefaults.DEFAULT_INITIAL_BACKOFF_MS,
+    val multiplier: Float = MacroRetryDefaults.DEFAULT_BACKOFF_MULTIPLIER,
+    val maxBackoffMs: Long = MacroRetryDefaults.DEFAULT_MAX_BACKOFF_MS,
+    val jitterPercent: Int = 0,
+    val customIntervalsMs: List<Long> = MacroRetryDefaults.DEFAULT_CUSTOM_INTERVALS_MS
+)
+
 object MacroRetryDefaults {
     const val MIN_RETRIES = 1
-    const val MAX_RETRIES = 3
+    const val MAX_RETRIES = 10
     const val DEFAULT_MAX_RETRIES = 3
 
+    const val MIN_BACKOFF_MS = 200L
+    const val MAX_BACKOFF_MS = 30_000L
+    const val MIN_MAX_BACKOFF_MS = 500L
+    const val MAX_CAP_BACKOFF_MS = 60_000L
+    const val DEFAULT_INITIAL_BACKOFF_MS = 900L
+
+    const val MIN_MULTIPLIER = 1.0f
+    const val MAX_MULTIPLIER = 4.0f
+    const val DEFAULT_BACKOFF_MULTIPLIER = 1.75f
+    const val DEFAULT_MAX_BACKOFF_MS = 10_000L
+
+    const val MIN_JITTER_PERCENT = 0
+    const val MAX_JITTER_PERCENT = 30
+
+    val DEFAULT_CUSTOM_INTERVALS_MS = listOf(900L, 1600L, 2400L)
+
     fun normalizeRetries(retries: Int): Int = retries.coerceIn(MIN_RETRIES, MAX_RETRIES)
+
+    fun normalizeBackoffMs(ms: Long): Long = ms.coerceIn(MIN_BACKOFF_MS, MAX_BACKOFF_MS)
+
+    fun normalizeMaxBackoffMs(maxMs: Long, baseMs: Long): Long {
+        val safeBase = normalizeBackoffMs(baseMs)
+        val floor = maxOf(safeBase, MIN_MAX_BACKOFF_MS)
+        return maxMs.coerceIn(floor, MAX_CAP_BACKOFF_MS)
+    }
+
+    fun normalizeMultiplier(multiplier: Float): Float {
+        val clamped = multiplier.coerceIn(MIN_MULTIPLIER, MAX_MULTIPLIER)
+        return kotlin.math.round(clamped * 100f) / 100f
+    }
+
+    fun normalizeJitterPercent(percent: Int): Int =
+        percent.coerceIn(MIN_JITTER_PERCENT, MAX_JITTER_PERCENT)
+
+    fun normalizeCustomIntervals(
+        intervals: List<Long>,
+        targetCount: Int,
+        fallbackBaseMs: Long
+    ): List<Long> {
+        val count = normalizeRetries(targetCount)
+        val safeBase = normalizeBackoffMs(fallbackBaseMs)
+        if (intervals.isEmpty()) {
+            return (1..count).map { attempt ->
+                if (attempt <= DEFAULT_CUSTOM_INTERVALS_MS.size && safeBase == DEFAULT_INITIAL_BACKOFF_MS) {
+                    DEFAULT_CUSTOM_INTERVALS_MS[attempt - 1]
+                } else {
+                    (safeBase * attempt).coerceIn(MIN_BACKOFF_MS, MAX_CAP_BACKOFF_MS)
+                }
+            }
+        }
+        return (0 until count).map { idx ->
+            val raw = intervals.getOrNull(idx)
+                ?: intervals.lastOrNull()?.let { last ->
+                    (last * 1.4f).toLong().coerceAtLeast(safeBase)
+                }
+                ?: safeBase
+            raw.coerceIn(MIN_BACKOFF_MS, MAX_CAP_BACKOFF_MS)
+        }
+    }
+
+    fun computeNominalDelayForAttempt(
+        attemptNumber: Int,
+        policy: MacroRetryPolicyConfig
+    ): Long {
+        val attempt = attemptNumber.coerceIn(1, MAX_RETRIES)
+        val base = normalizeBackoffMs(policy.initialBackoffMs)
+        val cap = normalizeMaxBackoffMs(policy.maxBackoffMs, base)
+        val mult = normalizeMultiplier(policy.multiplier)
+        val raw = when (policy.strategy) {
+            MacroBackoffStrategy.FIXED -> base
+            MacroBackoffStrategy.LINEAR -> base * attempt
+            MacroBackoffStrategy.EXPONENTIAL -> {
+                var factor = 1.0
+                repeat(attempt - 1) { factor *= mult.toDouble() }
+                kotlin.math.round(base.toDouble() * factor).toLong()
+            }
+            MacroBackoffStrategy.CUSTOM -> {
+                val list = normalizeCustomIntervals(
+                    policy.customIntervalsMs,
+                    policy.maxRetries,
+                    base
+                )
+                list.getOrElse(attempt - 1) { list.lastOrNull() ?: base }
+            }
+        }
+        return raw.coerceIn(MIN_BACKOFF_MS, cap)
+    }
+
+    fun computeDelayForAttempt(
+        attemptNumber: Int,
+        policy: MacroRetryPolicyConfig,
+        applyJitter: Boolean = true
+    ): Long {
+        val nominal = computeNominalDelayForAttempt(attemptNumber, policy)
+        val jitter = normalizeJitterPercent(policy.jitterPercent)
+        if (!applyJitter || jitter <= 0) return nominal
+        val base = normalizeBackoffMs(policy.initialBackoffMs)
+        val cap = normalizeMaxBackoffMs(policy.maxBackoffMs, base)
+        val fraction = (jitter / 100.0) * (kotlin.random.Random.nextDouble(-1.0, 1.0))
+        val adjusted = kotlin.math.round(nominal * (1.0 + fraction)).toLong()
+        return adjusted.coerceIn(MIN_BACKOFF_MS, cap)
+    }
+
+    fun computeBackoffSchedule(policy: MacroRetryPolicyConfig): List<Long> {
+        val count = normalizeRetries(policy.maxRetries)
+        return (1..count).map { attempt ->
+            computeNominalDelayForAttempt(attempt, policy)
+        }
+    }
 }
 
 data class NetworkLatencyTelemetry(
@@ -391,8 +537,34 @@ data class ServerConfig(
     val wsPingWarningThresholdMs: Long = TunnelAutoTurboDefaults.DEFAULT_WS_PING_THRESHOLD_MS,
     val autoReconnectOnWsDrop: Boolean = true,
     val autoRetryFailedMacrosOnLatencySpike: Boolean = true,
-    val macroMaxLatencyRetries: Int = MacroRetryDefaults.DEFAULT_MAX_RETRIES
+    val macroMaxLatencyRetries: Int = MacroRetryDefaults.DEFAULT_MAX_RETRIES,
+    val macroBackoffStrategy: MacroBackoffStrategy = MacroBackoffStrategy.EXPONENTIAL,
+    val macroInitialBackoffMs: Long = MacroRetryDefaults.DEFAULT_INITIAL_BACKOFF_MS,
+    val macroBackoffMultiplier: Float = MacroRetryDefaults.DEFAULT_BACKOFF_MULTIPLIER,
+    val macroMaxBackoffMs: Long = MacroRetryDefaults.DEFAULT_MAX_BACKOFF_MS,
+    val macroBackoffJitterPercent: Int = 0,
+    val macroCustomBackoffIntervalsMs: List<Long> = MacroRetryDefaults.DEFAULT_CUSTOM_INTERVALS_MS
 ) {
+    fun toMacroRetryPolicy(): MacroRetryPolicyConfig {
+        val safeRetries = MacroRetryDefaults.normalizeRetries(macroMaxLatencyRetries)
+        val safeBase = MacroRetryDefaults.normalizeBackoffMs(macroInitialBackoffMs)
+        val safeCap = MacroRetryDefaults.normalizeMaxBackoffMs(macroMaxBackoffMs, safeBase)
+        return MacroRetryPolicyConfig(
+            enabled = autoRetryFailedMacrosOnLatencySpike,
+            maxRetries = safeRetries,
+            strategy = macroBackoffStrategy,
+            initialBackoffMs = safeBase,
+            multiplier = MacroRetryDefaults.normalizeMultiplier(macroBackoffMultiplier),
+            maxBackoffMs = safeCap,
+            jitterPercent = MacroRetryDefaults.normalizeJitterPercent(macroBackoffJitterPercent),
+            customIntervalsMs = MacroRetryDefaults.normalizeCustomIntervals(
+                macroCustomBackoffIntervalsMs,
+                safeRetries,
+                safeBase
+            )
+        )
+    }
+
     fun pinnedTunnelBaseUrl(): String {
         val cleanSub = tunnelSubdomain.trim().lowercase()
         return if (tunnelMode == TunnelMode.BUILT_IN_HTTPS && cleanSub.isNotBlank()) {

@@ -138,6 +138,7 @@ fun MacroStatisticsDashboardCard(
         vibrationEnabled: Boolean
     ) -> Unit = { _, _, _, _, _ -> },
     onUpdateRetrySettings: (enabled: Boolean, maxRetries: Int) -> Unit = { _, _ -> },
+    onOpenRetryConfig: () -> Unit = {},
     onResetLatencyThresholds: () -> Unit = {},
     onOpenLogs: (TelemetryLogCategory?) -> Unit = {},
     modifier: Modifier = Modifier
@@ -847,6 +848,7 @@ fun MacroStatisticsDashboardCard(
             currentAvgLatencyMs = analytics.avgLatencyMs,
             onSave = onUpdateLatencyThresholds,
             onUpdateRetrySettings = onUpdateRetrySettings,
+            onOpenRetryConfig = onOpenRetryConfig,
             onReset = onResetLatencyThresholds,
             onDismiss = { showThresholdDialog = false }
         )

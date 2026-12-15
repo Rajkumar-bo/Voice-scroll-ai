@@ -85,6 +85,9 @@ object AppStateRegistry {
     private val _telemetryEventLogs = MutableStateFlow<List<TelemetryEventLog>>(emptyList())
     val telemetryEventLogs: StateFlow<List<TelemetryEventLog>> = _telemetryEventLogs.asStateFlow()
 
+    private val _tunnelMetrics = MutableStateFlow(TunnelConnectionMetrics())
+    val tunnelMetrics: StateFlow<TunnelConnectionMetrics> = _tunnelMetrics.asStateFlow()
+
     fun updateConfig(newConfig: ServerConfig) {
         _config.value = newConfig
     }
@@ -370,5 +373,17 @@ object AppStateRegistry {
             _telemetryEventLogs.update { current -> current.filterNot { it.category == category } }
         }
         return _telemetryEventLogs.value
+    }
+
+    fun updateTunnelMetrics(transform: (TunnelConnectionMetrics) -> TunnelConnectionMetrics) {
+        _tunnelMetrics.update(transform)
+    }
+
+    fun recordTunnelEvent(event: TunnelReconnectEvent) {
+        _tunnelMetrics.update { current ->
+            current.copy(
+                recentEvents = (listOf(event) + current.recentEvents.filterNot { it.id == event.id }).take(16)
+            )
+        }
     }
 }

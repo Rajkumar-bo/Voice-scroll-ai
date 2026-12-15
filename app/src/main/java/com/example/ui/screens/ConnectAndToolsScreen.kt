@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -143,6 +144,7 @@ fun ConnectAndToolsScreen(
     onUpdateAutoTurboSettings: (Boolean, Long) -> Unit = { _, _ -> },
     onToggleAutoReconnectOnWsDrop: (Boolean) -> Unit = {},
     onUpdateMacroRetrySettings: (Boolean, Int) -> Unit = { _, _ -> },
+    onOpenMacroRetryConfig: () -> Unit = {},
     onDismissToolOutput: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -266,6 +268,7 @@ fun ConnectAndToolsScreen(
                         onUpdateAutoTurboSettings = onUpdateAutoTurboSettings,
                         onToggleAutoReconnectOnWsDrop = onToggleAutoReconnectOnWsDrop,
                         onUpdateMacroRetrySettings = onUpdateMacroRetrySettings,
+                        onOpenMacroRetryConfig = onOpenMacroRetryConfig,
                         onUpdateApiKeys = onUpdateApiKeys
                     )
                     1 -> McpToolsTab(
@@ -314,6 +317,7 @@ private fun ClientsAndTunnelTab(
     onUpdateAutoTurboSettings: (Boolean, Long) -> Unit,
     onToggleAutoReconnectOnWsDrop: (Boolean) -> Unit,
     onUpdateMacroRetrySettings: (Boolean, Int) -> Unit,
+    onOpenMacroRetryConfig: () -> Unit,
     onUpdateApiKeys: (String, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
@@ -925,32 +929,64 @@ private fun ClientsAndTunnelTab(
                             }
 
                             AnimatedVisibility(visible = config.autoRetryFailedMacrosOnLatencySpike) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.macro_auto_retry_max_label),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = MonoFontFamily,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        (MacroRetryDefaults.MIN_RETRIES..MacroRetryDefaults.MAX_RETRIES).forEach { count ->
-                                            FilterChip(
-                                                selected = normalizedMaxRetries == count,
-                                                onClick = { onUpdateMacroRetrySettings(true, count) },
-                                                label = {
-                                                    Text(
-                                                        text = "${count}×",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontFamily = MonoFontFamily
-                                                    )
-                                                },
-                                                modifier = Modifier.testTag("connect_auto_retry_chip_$count")
-                                            )
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.macro_auto_retry_max_label),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = MonoFontFamily,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        val quickCounts = remember(normalizedMaxRetries) {
+                                            if (normalizedMaxRetries > 3) listOf(1, 2, 3, normalizedMaxRetries) else listOf(1, 2, 3)
                                         }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            quickCounts.forEach { count ->
+                                                FilterChip(
+                                                    selected = normalizedMaxRetries == count,
+                                                    onClick = { onUpdateMacroRetrySettings(true, count) },
+                                                    label = {
+                                                        Text(
+                                                            text = "${count}×",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontFamily = MonoFontFamily
+                                                        )
+                                                    },
+                                                    modifier = Modifier.testTag("connect_auto_retry_chip_$count")
+                                                )
+                                            }
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = onOpenMacroRetryConfig,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("connect_open_retry_config_btn"),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.RestartAlt,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "${stringResource(R.string.macro_retry_config_open_btn)} • ${
+                                                stringResource(
+                                                    R.string.macro_retry_config_policy_summary,
+                                                    normalizedMaxRetries,
+                                                    config.macroBackoffStrategy.shortBadge,
+                                                    config.macroInitialBackoffMs
+                                                )
+                                            }",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = MonoFontFamily
+                                        )
                                     }
                                 }
                             }

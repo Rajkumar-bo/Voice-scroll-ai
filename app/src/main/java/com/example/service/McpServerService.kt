@@ -21,10 +21,16 @@ import com.example.data.AppStateRegistry
 import com.example.data.AutonomousWorkflowRun
 import com.example.data.ServerConfig
 import com.example.data.SettingsRepository
+import com.example.data.TelemetryEventLog
+import com.example.data.TelemetryLogCategory
+import com.example.data.TelemetryLogSeverity
+import com.example.data.TunnelEventKind
 import com.example.data.TunnelMode
+import com.example.data.TunnelReconnectEvent
 import com.example.data.TunnelStatus
 import com.example.data.WorkflowRunStatus
 import com.example.mcp.BuiltInTunnelClient
+import com.example.mcp.TunnelClientEvent
 import com.example.mcp.McpHttpServer
 import com.example.mcp.McpJsonRpcHandler
 import com.example.mcp.McpToolExecutor
@@ -54,6 +60,7 @@ class McpServerService : Service() {
         const val ACTION_START_TUNNEL = "com.example.action.START_MCP_TUNNEL"
         const val ACTION_STOP_TUNNEL = "com.example.action.STOP_MCP_TUNNEL"
         const val ACTION_SWITCH_TUNNEL_RELAY = "com.example.action.SWITCH_TUNNEL_RELAY"
+        const val ACTION_RECONNECT_TUNNEL = "com.example.action.RECONNECT_MCP_TUNNEL"
         const val ACTION_RUN_WORKFLOW = "com.example.action.RUN_AUTONOMOUS_WORKFLOW"
         const val ACTION_CANCEL_WORKFLOW = "com.example.action.CANCEL_AUTONOMOUS_WORKFLOW"
         const val ACTION_SYNC_CONTINUOUS = "com.example.action.SYNC_CONTINUOUS_MODE"
@@ -107,6 +114,16 @@ class McpServerService : Service() {
         fun switchTunnelRelay(context: Context) {
             ServerPersistenceHelper.markExplicitUserStop(context, false)
             val intent = Intent(context, McpServerService::class.java).setAction(ACTION_SWITCH_TUNNEL_RELAY)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun reconnectTunnel(context: Context) {
+            ServerPersistenceHelper.markExplicitUserStop(context, false)
+            val intent = Intent(context, McpServerService::class.java).setAction(ACTION_RECONNECT_TUNNEL)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
@@ -214,13 +231,28 @@ class McpServerService : Service() {
                 }
                 return START_STICKY
             }
-            ACTION_START_TUNNEL, ACTION_SWITCH_TUNNEL_RELAY -> {
+            ACTION_START_TUNNEL, ACTION_SWITCH_TUNNEL_RELAY, ACTION_RECONNECT_TUNNEL -> {
                 ensureForegroundStarted()
+                val manualReconnect = intent.action == ACTION_RECONNECT_TUNNEL ||
+                    intent.action == ACTION_SWITCH_TUNNEL_RELAY
                 serviceScope.launch {
                     serverMutex.withLock {
                         val repo = SettingsRepository(applicationContext)
                         val config = repo.ensureInitialized()
                         val currentIp = discoverLocalIpv4()
+                        if (manualReconnect) {
+                            AppStateRegistry.recordTunnelEvent(
+                                TunnelReconnectEvent(
+                                    kind = TunnelEventKind.RECONNECTING,
+                                    title = if (intent.action == ACTION_SWITCH_TUNNEL_RELAY) {
+                                        "Switching tunnel relay"
+                                    } else {
+                                        "Manual tunnel reconnect requested"
+                                    },
+                                    detail = "Evicting socket pools and re-establishing HTTPS reverse tunnel"
+                                )
+                            )
+                        }
                         if (httpServer == null || !AppStateRegistry.runtimeStats.value.isRunning) {
                             startHttpServerAndOptionalTunnelLocked(repo, config, currentIp, forceStartTunnel = true)
                         } else {
@@ -533,6 +565,164 @@ class McpServerService : Service() {
             strictSubdomain = config.lockServerUrl,
             relayHost = effectiveRelayHost,
             preferredRelayIp = effectiveRelayIp,
+            onMetricsEvent = { event ->
+                val now = System.currentTimeMillis()
+                when (event) {
+                    is TunnelClientEvent.Connecting -> {
+                        AppStateRegistry.updateTunnelMetrics { cur ->
+                            cur.copy(
+                                status = TunnelStatus.CONNECTING,
+                                lockedSubdomain = event.lockedSubdomain,
+                                isUrlLocked = event.isUrlLocked,
+                                relayHost = event.relayHost,
+                                relayLabel = effectiveRelayLabel,
+                                nextRetryAtMs = null
+                            )
+                        }
+                    }
+                    is TunnelClientEvent.ResetHealed -> {
+                        AppStateRegistry.updateTunnelMetrics { cur ->
+                            cur.copy(
+                                connectionResetCount = cur.connectionResetCount + 1,
+                                transportProtocol = event.transportProtocol,
+                                resolvedRelayIp = event.resolvedRelayIp ?: cur.resolvedRelayIp,
+                                lastResetReason = "Auto-healed: ${event.reason}"
+                            )
+                        }
+                        AppStateRegistry.recordTunnelEvent(
+                            TunnelReconnectEvent(
+                                kind = TunnelEventKind.RESET_HEALED,
+                                title = "Connection reset auto-healed",
+                                detail = "${event.reason} -> ${event.transportProtocol} (${event.resolvedRelayIp ?: "edge"})"
+                            )
+                        )
+                        AppStateRegistry.recordTelemetryEvent(
+                            TelemetryEventLog(
+                                category = TelemetryLogCategory.WS_RECONNECT,
+                                severity = TelemetryLogSeverity.INFO,
+                                title = "Tunnel connection reset healed",
+                                message = "Recovered automatically using ${event.transportProtocol}.",
+                                source = "BuiltInTunnelClient",
+                                detail = "${event.reason} • IP: ${event.resolvedRelayIp ?: "auto"}"
+                            )
+                        )
+                    }
+                    is TunnelClientEvent.Connected -> {
+                        val isRecovery = event.wasReconnect || AppStateRegistry.tunnelMetrics.value.reconnectCount > 0
+                        AppStateRegistry.updateTunnelMetrics { cur ->
+                            cur.copy(
+                                status = TunnelStatus.CONNECTED,
+                                activeUrl = event.publicUrl,
+                                lockedSubdomain = pinnedSub,
+                                isUrlLocked = config.lockServerUrl,
+                                relayHost = event.relayHost,
+                                relayLabel = effectiveRelayLabel,
+                                resolvedRelayIp = event.resolvedRelayIp,
+                                transportProtocol = event.transportProtocol,
+                                activeWorkers = event.workerCount,
+                                connectedSinceMs = now,
+                                lastReconnectAtMs = if (isRecovery) now else cur.lastReconnectAtMs,
+                                reconnectCount = if (event.wasReconnect) cur.reconnectCount + 1 else cur.reconnectCount,
+                                consecutiveFailures = 0,
+                                currentRetryAttempt = 0,
+                                nextRetryAtMs = null,
+                                lastResetReason = null,
+                                lastHandshakeLatencyMs = event.handshakeLatencyMs
+                            )
+                        }
+                        AppStateRegistry.recordTunnelEvent(
+                            TunnelReconnectEvent(
+                                kind = TunnelEventKind.CONNECTED,
+                                title = if (event.wasReconnect) "Tunnel reconnected" else "Tunnel connected",
+                                detail = "${event.transportProtocol} • ${event.resolvedRelayIp ?: "anycast"} • ${event.workerCount} workers",
+                                latencyMs = event.handshakeLatencyMs
+                            )
+                        )
+                        if (event.wasReconnect) {
+                            AppStateRegistry.recordTelemetryEvent(
+                                TelemetryEventLog(
+                                    category = TelemetryLogCategory.WS_RECONNECT,
+                                    severity = TelemetryLogSeverity.INFO,
+                                    title = "HTTPS tunnel reconnected",
+                                    message = "Restored ${event.publicUrl} in ${event.handshakeLatencyMs}ms.",
+                                    source = "BuiltInTunnelClient",
+                                    detail = "Route: $effectiveRelayLabel (${event.transportProtocol}) • IP: ${event.resolvedRelayIp ?: "auto"}"
+                                )
+                            )
+                        }
+                    }
+                    is TunnelClientEvent.Reconnecting -> {
+                        AppStateRegistry.updateTunnelMetrics { cur ->
+                            cur.copy(
+                                status = if (event.isErrorState) TunnelStatus.ERROR else TunnelStatus.CONNECTING,
+                                activeUrl = "",
+                                connectedSinceMs = null,
+                                lastDisconnectedAtMs = now,
+                                reconnectCount = cur.reconnectCount + 1,
+                                consecutiveFailures = cur.consecutiveFailures + 1,
+                                currentRetryAttempt = event.attempt,
+                                nextRetryAtMs = event.nextRetryAtMs,
+                                lastResetReason = event.reason
+                            )
+                        }
+                        AppStateRegistry.recordTunnelEvent(
+                            TunnelReconnectEvent(
+                                kind = if (event.isErrorState) TunnelEventKind.ERROR else TunnelEventKind.RECONNECTING,
+                                title = "Reconnect attempt #${event.attempt}",
+                                detail = event.reason
+                            )
+                        )
+                        if (event.attempt == 1 || event.isErrorState) {
+                            AppStateRegistry.recordTelemetryEvent(
+                                TelemetryEventLog(
+                                    category = TelemetryLogCategory.WS_RECONNECT,
+                                    severity = if (event.isErrorState) TelemetryLogSeverity.ERROR else TelemetryLogSeverity.WARNING,
+                                    title = "Tunnel recovering (attempt #${event.attempt})",
+                                    message = event.reason,
+                                    source = "BuiltInTunnelClient",
+                                    detail = "Locked subdomain: ${pinnedSub.ifBlank { "auto" }} • Relay: $effectiveRelayLabel"
+                                )
+                            )
+                        }
+                    }
+                    is TunnelClientEvent.Failed -> {
+                        AppStateRegistry.updateTunnelMetrics { cur ->
+                            cur.copy(
+                                status = TunnelStatus.ERROR,
+                                activeUrl = "",
+                                connectedSinceMs = null,
+                                lastDisconnectedAtMs = now,
+                                consecutiveFailures = cur.consecutiveFailures + 1,
+                                currentRetryAttempt = event.attempt,
+                                nextRetryAtMs = null,
+                                lastResetReason = event.reason
+                            )
+                        }
+                        AppStateRegistry.recordTunnelEvent(
+                            TunnelReconnectEvent(
+                                kind = TunnelEventKind.ERROR,
+                                title = "Tunnel connection failed",
+                                detail = event.reason
+                            )
+                        )
+                        AppStateRegistry.recordTelemetryEvent(
+                            TelemetryEventLog(
+                                category = TelemetryLogCategory.WARNING_ALERT,
+                                severity = TelemetryLogSeverity.ERROR,
+                                title = "HTTPS tunnel error",
+                                message = event.reason,
+                                source = "BuiltInTunnelClient",
+                                detail = "Attempt #${event.attempt} • Relay: $effectiveRelayLabel"
+                            )
+                        )
+                    }
+                    is TunnelClientEvent.BridgeCountChanged -> {
+                        AppStateRegistry.updateTunnelMetrics { cur ->
+                            cur.copy(activeBridges = event.activeBridges)
+                        }
+                    }
+                }
+            },
             onStateChanged = { status, publicUrl, activeCount, err ->
                 if (status == TunnelStatus.CONNECTED && publicUrl.startsWith("https://")) {
                     val assignedSub = BuiltInTunnelClient.extractSubdomain(publicUrl)
@@ -575,6 +765,23 @@ class McpServerService : Service() {
                 activeRelayLabel = ""
             )
         }
+        AppStateRegistry.updateTunnelMetrics { cur ->
+            cur.copy(
+                status = TunnelStatus.IDLE,
+                activeUrl = "",
+                activeWorkers = 0,
+                activeBridges = 0,
+                connectedSinceMs = null,
+                nextRetryAtMs = null
+            )
+        }
+        AppStateRegistry.recordTunnelEvent(
+            TunnelReconnectEvent(
+                kind = TunnelEventKind.STOPPED,
+                title = "Tunnel stopped",
+                detail = "Closed worker pool and evicted relay sockets"
+            )
+        )
         val latestCfg = AppStateRegistry.config.value
         val ip = AppStateRegistry.runtimeStats.value.localIp
         if (AppStateRegistry.runtimeStats.value.isRunning) {
@@ -600,6 +807,16 @@ class McpServerService : Service() {
                 tunnelStatus = TunnelStatus.IDLE,
                 tunnelError = null,
                 tunnelActiveConnections = 0
+            )
+        }
+        AppStateRegistry.updateTunnelMetrics { cur ->
+            cur.copy(
+                status = TunnelStatus.IDLE,
+                activeUrl = "",
+                activeWorkers = 0,
+                activeBridges = 0,
+                connectedSinceMs = null,
+                nextRetryAtMs = null
             )
         }
     }

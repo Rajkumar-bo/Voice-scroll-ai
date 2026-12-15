@@ -38,8 +38,10 @@ import com.example.data.GestureMacroPlaybackState
 import com.example.data.GestureMacroRunRecord
 import com.example.data.GestureMacroStep
 import com.example.data.GestureMacroTimelineOps
+import com.example.data.MacroBackoffStrategy
 import com.example.data.MacroLatencyThresholdDefaults
 import com.example.data.MacroRetryDefaults
+import com.example.data.MacroRetryPolicyConfig
 import com.example.data.MountedPhoneFile
 import com.example.data.MountedPhoneFolder
 import com.example.data.NetworkLatencyTelemetry
@@ -61,8 +63,10 @@ import com.example.data.TermuxPacketLog
 import com.example.data.TokenOptimizationLevel
 import com.example.data.ToolCallTrace
 import com.example.data.TunnelAutoTurboDefaults
+import com.example.data.TunnelConnectionMetrics
 import com.example.data.TunnelMode
 import com.example.data.TunnelStatus
+import kotlin.math.abs
 import com.example.mcp.BuiltInTunnelClient
 import com.example.mcp.ClientConfigGenerator
 import com.example.mcp.ConnectionHealthState
@@ -138,7 +142,8 @@ enum class AppDestination(val route: String) {
     CONNECT("connect"),
     PRIVACY("privacy"),
     SECURITY("security"),
-    TELEMETRY_LOGS("telemetry_logs")
+    TELEMETRY_LOGS("telemetry_logs"),
+    MACRO_RETRY_CONFIG("macro_retry_config")
 }
 
 enum class PlaygroundLogLevel {
@@ -338,6 +343,8 @@ class MainViewModel(
 
     private val _tunnelProbeState = MutableStateFlow(TunnelProbeState())
     val tunnelProbeState: StateFlow<TunnelProbeState> = _tunnelProbeState.asStateFlow()
+
+    val tunnelMetrics: StateFlow<TunnelConnectionMetrics> = AppStateRegistry.tunnelMetrics
 
     private val wsPingMonitor = WebSocketPingMonitor()
     val wsPingState: StateFlow<WebSocketPingState> = wsPingMonitor.state
@@ -620,7 +627,9 @@ class MainViewModel(
 
                 if (!cfg.autoReconnectOnWsDrop) return@collect
                 if (!st.isRunning || cfg.tunnelMode != TunnelMode.BUILT_IN_HTTPS) return@collect
-                if (st.tunnelStatus == TunnelStatus.CONNECTING) return@collect
+                if (st.tunnelStatus == TunnelStatus.CONNECTING || tunnelMetrics.value.nextRetryAtMs != null) {
+                    return@collect
+                }
 
                 val now = System.currentTimeMillis()
                 if (now - lastDropTunnelReconnectAtMs < 30_000L) return@collect
@@ -892,7 +901,10 @@ class MainViewModel(
     }
 
     fun selectDestination(dest: AppDestination) {
-        if (dest != AppDestination.SECURITY && dest != AppDestination.TELEMETRY_LOGS) {
+        if (dest != AppDestination.SECURITY &&
+            dest != AppDestination.TELEMETRY_LOGS &&
+            dest != AppDestination.MACRO_RETRY_CONFIG
+        ) {
             previousTabDestination = dest
         }
         _selectedDestination.value = dest
@@ -903,7 +915,10 @@ class MainViewModel(
 
     fun openSecurityScreen() {
         val current = _selectedDestination.value
-        if (current != AppDestination.SECURITY && current != AppDestination.TELEMETRY_LOGS) {
+        if (current != AppDestination.SECURITY &&
+            current != AppDestination.TELEMETRY_LOGS &&
+            current != AppDestination.MACRO_RETRY_CONFIG
+        ) {
             previousTabDestination = current
         }
         _selectedDestination.value = AppDestination.SECURITY
@@ -924,7 +939,10 @@ class MainViewModel(
 
     fun openTelemetryLogsScreen(initialCategory: TelemetryLogCategory? = null) {
         val current = _selectedDestination.value
-        if (current != AppDestination.SECURITY && current != AppDestination.TELEMETRY_LOGS) {
+        if (current != AppDestination.SECURITY &&
+            current != AppDestination.TELEMETRY_LOGS &&
+            current != AppDestination.MACRO_RETRY_CONFIG
+        ) {
             previousTabDestination = current
         }
         _selectedTelemetryLogCategory.value = initialCategory
@@ -936,6 +954,21 @@ class MainViewModel(
     }
 
     fun closeTelemetryLogsScreen() {
+        _selectedDestination.value = previousTabDestination
+    }
+
+    fun openMacroRetryConfigScreen() {
+        val current = _selectedDestination.value
+        if (current != AppDestination.SECURITY &&
+            current != AppDestination.TELEMETRY_LOGS &&
+            current != AppDestination.MACRO_RETRY_CONFIG
+        ) {
+            previousTabDestination = current
+        }
+        _selectedDestination.value = AppDestination.MACRO_RETRY_CONFIG
+    }
+
+    fun closeMacroRetryConfigScreen() {
         _selectedDestination.value = previousTabDestination
     }
 
@@ -1001,9 +1034,26 @@ class MainViewModel(
 
         val sample = TunnelLatencyTester.probeEndpoint(targetBase)
         _tunnelProbeState.update { current ->
-            val updatedHistory = (current.history + sample).takeLast(12)
+            val updatedHistory = (current.history + sample).takeLast(20)
             val validLatencies = updatedHistory.mapNotNull { if (it.reachable) it.latencyMs else null }
             val nextHealth = TunnelLatencyTester.classifyHealth(sample, isPublic)
+            val sortedValid = validLatencies.sorted()
+            val p95 = if (sortedValid.isNotEmpty()) {
+                val idx = ((sortedValid.size - 1) * 0.95f).toInt().coerceIn(0, sortedValid.lastIndex)
+                sortedValid[idx]
+            } else null
+            val jitter = if (validLatencies.size >= 2) {
+                var sumDiff = 0L
+                for (i in 1 until validLatencies.size) {
+                    sumDiff += abs(validLatencies[i] - validLatencies[i - 1])
+                }
+                sumDiff / (validLatencies.size - 1)
+            } else {
+                0L
+            }
+            val nextTotal = current.totalProbes + 1
+            val nextSuccess = current.successfulProbes + if (sample.reachable) 1 else 0
+            val nextFailures = if (sample.reachable) 0 else current.consecutiveFailures + 1
             current.copy(
                 targetBaseUrl = targetBase,
                 isPublicTunnel = isPublic,
@@ -1013,6 +1063,11 @@ class MainViewModel(
                 avgLatencyMs = if (validLatencies.isNotEmpty()) validLatencies.sum() / validLatencies.size else null,
                 minLatencyMs = validLatencies.minOrNull(),
                 maxLatencyMs = validLatencies.maxOrNull(),
+                p95LatencyMs = p95,
+                jitterMs = if (validLatencies.isNotEmpty()) jitter else null,
+                totalProbes = nextTotal,
+                successfulProbes = nextSuccess,
+                consecutiveFailures = nextFailures,
                 lastHttpCode = sample.httpCode,
                 lastCheckedAtMs = sample.timestampMs,
                 lastMessage = sample.detail,
@@ -2015,6 +2070,37 @@ class MainViewModel(
                 )
             }
         }
+    }
+
+    fun updateMacroRetryPolicy(policy: MacroRetryPolicyConfig) {
+        val safeRetries = MacroRetryDefaults.normalizeRetries(policy.maxRetries)
+        val safeBase = MacroRetryDefaults.normalizeBackoffMs(policy.initialBackoffMs)
+        val safeCap = MacroRetryDefaults.normalizeMaxBackoffMs(policy.maxBackoffMs, safeBase)
+        val safeMult = MacroRetryDefaults.normalizeMultiplier(policy.multiplier)
+        val safeJitter = MacroRetryDefaults.normalizeJitterPercent(policy.jitterPercent)
+        val safeCustom = MacroRetryDefaults.normalizeCustomIntervals(
+            policy.customIntervalsMs,
+            safeRetries,
+            safeBase
+        )
+        viewModelScope.launch {
+            settingsRepo.saveConfig { cfg ->
+                cfg.copy(
+                    autoRetryFailedMacrosOnLatencySpike = policy.enabled,
+                    macroMaxLatencyRetries = safeRetries,
+                    macroBackoffStrategy = policy.strategy,
+                    macroInitialBackoffMs = safeBase,
+                    macroBackoffMultiplier = safeMult,
+                    macroMaxBackoffMs = safeCap,
+                    macroBackoffJitterPercent = safeJitter,
+                    macroCustomBackoffIntervalsMs = safeCustom
+                )
+            }
+        }
+    }
+
+    fun resetMacroRetryPolicy() {
+        updateMacroRetryPolicy(MacroRetryPolicyConfig())
     }
 
     // ==================== WHOLE-PHONE TERMUX & MOUNTED SHELL BRIDGE ====================
@@ -3467,6 +3553,11 @@ class MainViewModel(
 
     fun startBuiltInTunnel(subdomain: String? = null) {
         viewModelScope.launch {
+            val currentBase = config.value.effectiveBaseUrl(
+                runtimeStats.value.localIp,
+                runtimeStats.value.liveTunnelUrl
+            )
+            TunnelLatencyTester.invalidateEndpoint(currentBase)
             settingsRepo.saveConfig { current ->
                 val requested = subdomain?.trim()?.lowercase().orEmpty()
                 val effectiveSub = when {
@@ -3486,6 +3577,21 @@ class MainViewModel(
 
     fun stopBuiltInTunnel() {
         McpServerService.stopTunnel(appContext)
+    }
+
+    fun reconnectBuiltInTunnel() {
+        viewModelScope.launch {
+            val base = config.value.effectiveBaseUrl(
+                runtimeStats.value.localIp,
+                runtimeStats.value.liveTunnelUrl
+            )
+            TunnelLatencyTester.invalidateEndpoint(base)
+            if (config.value.tunnelMode != TunnelMode.BUILT_IN_HTTPS) {
+                startBuiltInTunnel()
+            } else {
+                McpServerService.reconnectTunnel(appContext)
+            }
+        }
     }
 
     fun updateTunnelConfig(mode: TunnelMode, publicUrl: String, subdomain: String = config.value.tunnelSubdomain) {
