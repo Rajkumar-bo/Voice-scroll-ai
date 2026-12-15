@@ -46,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -63,6 +64,7 @@ import com.example.R
 import com.example.ui.theme.MonoFontFamily
 import com.example.update.ApkInstallDiagnostics
 import com.example.update.AppUpdateChecker
+import com.example.update.InstallCompatibilityStatus
 import com.example.update.UpdateCheckState
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -78,6 +80,9 @@ fun UpdatePromptDialog(
     val targetUrl = release.apkDownloadUrl ?: release.htmlUrl
     val sizeLabel = AppUpdateChecker.formatBytesMb(release.apkSizeBytes)
     val publishedLabel = AppUpdateChecker.formatPublishedDate(release.publishedAt)
+    val compatibility = remember(context, release) {
+        ApkInstallDiagnostics.checkReleaseCompatibility(context, release)
+    }
 
     Dialog(
         onDismissRequest = onDismissLater,
@@ -370,18 +375,33 @@ fun UpdatePromptDialog(
                     }
                 }
 
-                // Safe Install Explanation + Legacy Signature Conflict Tip
-                Text(
-                    text = "Downloads directly from GitHub over HTTPS via Android's browser. Tap the finished APK download notification to install.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                // Real-time Signing & Version Code Compatibility Banner
+                val isVerifiedCompatible = compatibility.status == InstallCompatibilityStatus.VERIFIED_COMPATIBLE
+                val isBlockedOrMismatch = compatibility.status == InstallCompatibilityStatus.DOWNGRADE_BLOCKED ||
+                    compatibility.status == InstallCompatibilityStatus.SIGNING_KEY_MISMATCH
+                val compatContainer = when {
+                    isVerifiedCompatible -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f)
+                    isBlockedOrMismatch -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.42f)
+                    else -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f)
+                }
+                val compatBorder = when {
+                    isVerifiedCompatible -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+                    isBlockedOrMismatch -> MaterialTheme.colorScheme.error.copy(alpha = 0.50f)
+                    else -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.38f)
+                }
+                val compatTint = when {
+                    isVerifiedCompatible -> MaterialTheme.colorScheme.secondary
+                    isBlockedOrMismatch -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.tertiary
+                }
 
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.38f)),
-                    modifier = Modifier.fillMaxWidth()
+                    color = compatContainer,
+                    border = BorderStroke(1.dp, compatBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("update_dialog_compatibility_banner")
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
@@ -392,38 +412,52 @@ fun UpdatePromptDialog(
                             verticalAlignment = Alignment.Top
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.WarningAmber,
+                                imageVector = if (isVerifiedCompatible) Icons.Rounded.VerifiedUser else Icons.Rounded.WarningAmber,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
+                                tint = compatTint,
                                 modifier = Modifier.size(16.dp)
                             )
-                            Text(
-                                text = stringResource(R.string.update_dialog_conflict_tip),
-                                style = MaterialTheme.typography.bodySmall,
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = compatibility.headline,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (compatibility.status == InstallCompatibilityStatus.UNKNOWN) {
+                                        stringResource(R.string.update_dialog_conflict_tip)
+                                    } else {
+                                        compatibility.detail
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
-                        TextButton(
-                            onClick = {
-                                if (!ApkInstallDiagnostics.openAppInfoSettings(context)) {
-                                    Toast.makeText(context, "Unable to open Android App Info.", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier
-                                .align(Alignment.End)
-                                .height(48.dp)
-                                .testTag("update_dialog_open_app_info_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.apk_diag_open_app_info))
+                        if (!isVerifiedCompatible) {
+                            TextButton(
+                                onClick = {
+                                    if (!ApkInstallDiagnostics.openAppInfoSettings(context)) {
+                                        Toast.makeText(context, "Unable to open Android App Info.", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier
+                                    .align(Alignment.End)
+                                    .height(48.dp)
+                                    .testTag("update_dialog_open_app_info_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.apk_diag_open_app_info))
+                            }
                         }
                     }
                 }

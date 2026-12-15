@@ -72,6 +72,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -147,10 +149,19 @@ fun LiveTunnelStatusCard(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1500, easing = FastOutSlowInEasing),
+            animation = tween(1600, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "tunnel_beacon_pulse"
+    )
+    val breatheAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "tunnel_live_breathe"
     )
     val sweepPhase by infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -188,8 +199,12 @@ fun LiveTunnelStatusCard(
         cornerRadius = 20.dp,
         accentColor = statusColor,
         borderColor = when (effectiveStatus) {
-            TunnelStatus.CONNECTED -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.58f)
-            TunnelStatus.CONNECTING -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
+            TunnelStatus.CONNECTED -> MaterialTheme.colorScheme.secondary.copy(
+                alpha = 0.44f + (0.34f * breatheAlpha)
+            )
+            TunnelStatus.CONNECTING -> MaterialTheme.colorScheme.tertiary.copy(
+                alpha = 0.42f + (0.30f * breatheAlpha)
+            )
             TunnelStatus.ERROR -> MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
             TunnelStatus.IDLE -> MaterialTheme.colorScheme.outlineVariant
         }
@@ -215,7 +230,9 @@ fun LiveTunnelStatusCard(
                         color = statusColor,
                         isLive = effectiveStatus == TunnelStatus.CONNECTED,
                         isBusy = effectiveStatus == TunnelStatus.CONNECTING,
-                        pulsePhase = pulsePhase
+                        isError = effectiveStatus == TunnelStatus.ERROR,
+                        pulsePhase = pulsePhase,
+                        breatheAlpha = breatheAlpha
                     )
                     Column {
                         Text(
@@ -251,19 +268,44 @@ fun LiveTunnelStatusCard(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    val isLiveConnected = effectiveStatus == TunnelStatus.CONNECTED
+                    val isAnimatingStatus = effectiveStatus != TunnelStatus.IDLE
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = statusColor.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.55f))
+                        color = statusColor.copy(
+                            alpha = if (isLiveConnected) 0.14f + (0.08f * breatheAlpha) else 0.16f
+                        ),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = statusColor.copy(
+                                alpha = if (isAnimatingStatus) 0.42f + (0.40f * breatheAlpha) else 0.45f
+                            )
+                        ),
+                        modifier = Modifier.testTag("live_tunnel_status_pill")
                     ) {
-                        Text(
-                            text = effectiveStatus.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = MonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            color = statusColor,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            PulsingLiveIndicator(
+                                color = statusColor,
+                                isPulsing = isAnimatingStatus,
+                                pulsePhase = pulsePhase,
+                                breatheAlpha = breatheAlpha,
+                                statusLabel = effectiveStatus.label,
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .testTag("live_tunnel_pulsing_indicator")
+                            )
+                            Text(
+                                text = if (isLiveConnected) "LIVE • ${effectiveStatus.label}" else effectiveStatus.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                color = statusColor
+                            )
+                        }
                     }
                     if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS && config.lockServerUrl) {
                         Surface(
@@ -665,32 +707,160 @@ fun LiveTunnelStatusCard(
 }
 
 @Composable
+private fun PulsingLiveIndicator(
+    color: Color,
+    isPulsing: Boolean,
+    pulsePhase: Float,
+    breatheAlpha: Float,
+    statusLabel: String,
+    modifier: Modifier = Modifier
+) {
+    val highlightColor = MaterialTheme.colorScheme.onPrimary
+    Box(
+        modifier = modifier.semantics {
+            contentDescription = "Live tunnel status indicator: $statusLabel"
+        },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.matchParentSize()) {
+            if (size.minDimension <= 1f) return@Canvas
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val maxR = size.minDimension / 2f
+
+            if (isPulsing) {
+                val phase1 = pulsePhase
+                val phase2 = (pulsePhase + 0.5f) % 1f
+
+                // Ambient breathing radial halo
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            color.copy(alpha = (0.42f * breatheAlpha).coerceIn(0f, 1f)),
+                            Color.Transparent
+                        ),
+                        center = center,
+                        radius = maxR
+                    ),
+                    radius = maxR,
+                    center = center
+                )
+
+                // Primary expanding live radar wave
+                drawCircle(
+                    color = color.copy(alpha = ((1f - phase1) * 0.72f).coerceIn(0f, 1f)),
+                    radius = maxR * (0.36f + 0.64f * phase1),
+                    center = center,
+                    style = Stroke(width = 1.6.dp.toPx())
+                )
+
+                // Secondary staggered live wave
+                drawCircle(
+                    color = color.copy(alpha = ((1f - phase2) * 0.48f).coerceIn(0f, 1f)),
+                    radius = maxR * (0.36f + 0.64f * phase2),
+                    center = center,
+                    style = Stroke(width = 1.2.dp.toPx())
+                )
+            }
+
+            // Heartbeat-scaled core orb
+            val coreScale = if (isPulsing) 0.92f + 0.14f * breatheAlpha else 0.86f
+            val coreRadius = (maxR * 0.36f * coreScale).coerceAtLeast(1.5f)
+            drawCircle(
+                color = color,
+                radius = coreRadius,
+                center = center
+            )
+            // Specular 3D core glint
+            drawCircle(
+                color = highlightColor.copy(alpha = 0.75f),
+                radius = (coreRadius * 0.36f).coerceAtLeast(0.8f),
+                center = Offset(center.x - coreRadius * 0.25f, center.y - coreRadius * 0.25f)
+            )
+        }
+    }
+}
+
+@Composable
 private fun Tunnel3DStatusBeacon(
     color: Color,
     isLive: Boolean,
     isBusy: Boolean,
-    pulsePhase: Float
+    isError: Boolean,
+    pulsePhase: Float,
+    breatheAlpha: Float
 ) {
-    Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.size(36.dp)) {
+    val highlightColor = MaterialTheme.colorScheme.onPrimary
+    val isPulsing = isLive || isBusy || isError
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .semantics {
+                contentDescription = when {
+                    isLive -> "Tunnel live pulsing beacon"
+                    isBusy -> "Tunnel connecting pulsing beacon"
+                    isError -> "Tunnel error alert beacon"
+                    else -> "Tunnel standby beacon"
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(40.dp)) {
             val center = Offset(size.width / 2f, size.height / 2f)
-            if (isLive || isBusy) {
-                val outerRadius = (size.minDimension / 2f) * (0.45f + 0.50f * pulsePhase)
+            val maxR = size.minDimension / 2f
+
+            if (isPulsing) {
+                val phase1 = pulsePhase
+                val phase2 = (pulsePhase + 0.5f) % 1f
+
+                // Soft breathing aura glow behind the beacon
                 drawCircle(
-                    color = color.copy(alpha = (1f - pulsePhase) * 0.45f),
-                    radius = outerRadius,
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            color.copy(alpha = (0.34f * breatheAlpha).coerceIn(0f, 1f)),
+                            color.copy(alpha = (0.10f * breatheAlpha).coerceIn(0f, 1f)),
+                            Color.Transparent
+                        ),
+                        center = center,
+                        radius = maxR
+                    ),
+                    radius = maxR,
+                    center = center
+                )
+
+                // Dual staggered concentric radar rings
+                val ring1Radius = maxR * (0.38f + 0.58f * phase1)
+                drawCircle(
+                    color = color.copy(alpha = ((1f - phase1) * 0.62f).coerceIn(0f, 1f)),
+                    radius = ring1Radius,
                     center = center,
-                    style = Stroke(width = 2.5f)
+                    style = Stroke(width = 2.dp.toPx())
+                )
+
+                val ring2Radius = maxR * (0.38f + 0.58f * phase2)
+                drawCircle(
+                    color = color.copy(alpha = ((1f - phase2) * 0.40f).coerceIn(0f, 1f)),
+                    radius = ring2Radius,
+                    center = center,
+                    style = Stroke(width = 1.4.dp.toPx())
                 )
             }
+
+            val orbScale = if (isLive || isBusy) 0.94f + 0.10f * breatheAlpha else 1f
+            val orbRadius = (size.minDimension * 0.24f * orbScale).coerceAtLeast(2f)
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(color.copy(alpha = 0.95f), color.copy(alpha = 0.45f)),
-                    center = Offset(center.x - 2f, center.y - 2f),
-                    radius = size.minDimension * 0.28f
+                    colors = listOf(color.copy(alpha = 0.98f), color.copy(alpha = 0.55f)),
+                    center = Offset(center.x - orbRadius * 0.25f, center.y - orbRadius * 0.25f),
+                    radius = orbRadius * 1.25f
                 ),
-                radius = size.minDimension * 0.25f,
+                radius = orbRadius,
                 center = center
+            )
+            // 3D specular glint on core orb
+            drawCircle(
+                color = highlightColor.copy(alpha = 0.72f),
+                radius = (orbRadius * 0.28f).coerceAtLeast(1f),
+                center = Offset(center.x - orbRadius * 0.30f, center.y - orbRadius * 0.30f)
             )
         }
     }

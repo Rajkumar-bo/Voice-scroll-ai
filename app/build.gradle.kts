@@ -13,8 +13,10 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    val defaultEpochVersionCode = (System.currentTimeMillis() / 60_000L).toInt().coerceAtLeast(200)
-    val ciVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: defaultEpochVersionCode
+    // Fixed monotonic baseline strictly above legacy epoch-minute (~29.96M) builds and strictly below
+    // GitHub Actions release codes (31,000,000+), preventing INSTALL_FAILED_VERSION_DOWNGRADE from clock skew.
+    val defaultBaseVersionCode = 30_100_000
+    val ciVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: defaultBaseVersionCode
     val ciVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "2.0.0"
     val ciGithubRepo = ((project.findProperty("githubRepo") as? String) ?: "")
       .trim()

@@ -51,6 +51,19 @@ enum class DiagnosticHapticCue {
     WARNING_THUD
 }
 
+enum class InstallCompatibilityStatus {
+    VERIFIED_COMPATIBLE,
+    DOWNGRADE_BLOCKED,
+    SIGNING_KEY_MISMATCH,
+    UNKNOWN
+}
+
+data class ReleaseInstallCompatibility(
+    val status: InstallCompatibilityStatus,
+    val headline: String,
+    val detail: String
+)
+
 /**
  * Zero-permission inspector for the currently installed Remote MCP APK's package identity,
  * monotonic version code, signing certificate SHA-256 fingerprint, upgrade readiness,
@@ -68,6 +81,50 @@ object ApkInstallDiagnostics {
             signingCertSha256 = certSha256,
             signingModeLabel = signingMode
         )
+    }
+
+    fun checkReleaseCompatibility(
+        context: Context,
+        release: GitHubReleaseInfo
+    ): ReleaseInstallCompatibility {
+        val installed = inspectCurrentInstall(context)
+        val remoteCode = release.remoteVersionCode
+        if (remoteCode != null && remoteCode < installed.versionCode) {
+            return ReleaseInstallCompatibility(
+                status = InstallCompatibilityStatus.DOWNGRADE_BLOCKED,
+                headline = "Build code downgrade blocked (#$remoteCode < #${installed.versionCode})",
+                detail = "Android blocks installing a lower build code over an existing install. Wait for the next GitHub build (code 31,000,000+) or uninstall the older build once via Open App Info."
+            )
+        }
+
+        val installedHex = normalizeCertHex(installed.signingCertSha256)
+        val remoteHex = normalizeCertHex(release.signingCertSha256)
+        if (installedHex != null && remoteHex != null) {
+            if (!installedHex.equals(remoteHex, ignoreCase = true)) {
+                return ReleaseInstallCompatibility(
+                    status = InstallCompatibilityStatus.SIGNING_KEY_MISMATCH,
+                    headline = "Signing key differs from installed APK",
+                    detail = "This release was signed with a different certificate than the build currently on your phone. Tap Open App Info to uninstall once, then install the downloaded APK so all future updates upgrade in place."
+                )
+            }
+            return ReleaseInstallCompatibility(
+                status = InstallCompatibilityStatus.VERIFIED_COMPATIBLE,
+                headline = "Verified compatible in-place upgrade",
+                detail = "Matching signing certificate (${formatShortFingerprint(installed.signingCertSha256)}) and valid build code — installs smoothly over your current app."
+            )
+        }
+
+        return ReleaseInstallCompatibility(
+            status = InstallCompatibilityStatus.UNKNOWN,
+            headline = "Ready to download & install",
+            detail = "Downloads directly from GitHub over HTTPS via Android's browser. Tap the finished APK download notification to install."
+        )
+    }
+
+    private fun normalizeCertHex(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val hex = raw.replace(":", "").replace(" ", "").trim().uppercase(Locale.US)
+        return hex.takeIf { it.length == 64 && it.all { ch -> ch in '0'..'9' || ch in 'A'..'F' } }
     }
 
     fun initialDiagnosticStages(): List<DiagnosticStageItem> = listOf(

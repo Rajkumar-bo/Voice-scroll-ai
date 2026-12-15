@@ -61,13 +61,27 @@ jobs:
 
       - name: Compute auto-incrementing version
         id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          VERSION_CODE=$(( $(date +%s) / 60 ))
+          # Strictly above legacy epoch-minute (~29.96M) and AI Studio baseline (30,100,000),
+          # immune to runner vs. container clock skew so Android never throws VERSION_DOWNGRADE.
+          BASE_CODE=$(( 31000000 + GITHUB_RUN_NUMBER ))
+          LAST_RELEASE_CODE=$(gh release list --limit 10 --json body --jq '.[].body' 2>/dev/null \
+            | grep -oE 'Version Code:\*\*[[:space:]]*[0-9]+|Version Code:[[:space:]]*[0-9]+' \
+            | grep -oE '[0-9]+' \
+            | sort -nr | head -n 1 || true)
+          if [ -n "$LAST_RELEASE_CODE" ] && [ "$LAST_RELEASE_CODE" -ge "$BASE_CODE" ]; then
+            VERSION_CODE=$(( LAST_RELEASE_CODE + 1 ))
+          else
+            VERSION_CODE="$BASE_CODE"
+          fi
           VERSION_NAME="2.0.${GITHUB_RUN_NUMBER}"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Building Remote MCP v${VERSION_NAME} (versionCode=${VERSION_CODE})"
+          echo "Building Remote MCP v${VERSION_NAME} (versionCode=${VERSION_CODE}, prevReleaseCode=${LAST_RELEASE_CODE:-none})"
 
       - name: Cache fallback debug keystore across runs
         uses: actions/cache@v4
@@ -122,7 +136,7 @@ jobs:
               tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore || rm -f debug.keystore
             fi
 
-            if [ -f "debug.keystore" ] && ! keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
+            if [ -f "debug.keystore" ] && ! keytool -list -keystore debug.keystore -alias androiddebugkey -storepass android >/dev/null 2>&1; then
               echo "Decoded debug.keystore was invalid; regenerating a fresh fallback keystore."
               rm -f debug.keystore
             fi
@@ -149,7 +163,7 @@ jobs:
           gradle-version: "9.3.1"
           cache-provider: "basic"
 
-      - name: Build APK
+      - name: Build, Verify & Package APK + ZIP
         id: build
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -177,43 +191,79 @@ jobs:
               -PappVersionCode="$APP_VERSION_CODE" \
               -PappVersionName="$APP_VERSION_NAME" \
               -PgithubRepo="$REPO_SLUG"
-            APK_SOURCE=$(find app/build/outputs/apk/release -type f -name "*.apk" | head -n 1 || true)
+            APK_SOURCE=$(find app/build/outputs/apk/release -type f -name "*.apk" ! -name "*unsigned*" ! -name "*androidTest*" | head -n 1 || true)
           else
             $GRADLE_CMD :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace \
               -PappVersionCode="$APP_VERSION_CODE" \
               -PappVersionName="$APP_VERSION_NAME" \
               -PgithubRepo="$REPO_SLUG"
-            APK_SOURCE=$(find app/build/outputs/apk/debug -type f -name "*.apk" | head -n 1 || true)
+            APK_SOURCE=$(find app/build/outputs/apk/debug -type f -name "*.apk" ! -name "*unsigned*" ! -name "*androidTest*" | head -n 1 || true)
           fi
 
           if [ -z "$APK_SOURCE" ] || [ ! -f "$APK_SOURCE" ]; then
-            echo "No APK artifact found after Gradle build."
+            echo "No signed APK artifact found after Gradle build."
             exit 1
           fi
 
           APK_NAME="RemoteMCP-${APP_TAG}.apk"
+          ZIP_NAME="RemoteMCP-${APP_TAG}.zip"
           cp "$APK_SOURCE" "$APK_NAME"
+
+          # Verify APK integrity, signature scheme (v2/v3 required on Android 11+), and metadata
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS_DIR=$(ls -d "$SDK_ROOT"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+            echo "Verifying APK signature with $BUILD_TOOLS_DIR/apksigner..."
+            VERIFY_OUT=$("$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_NAME")
+            echo "$VERIFY_OUT"
+            RAW_CERT_HEX=$(echo "$VERIFY_OUT" | grep -i "certificate SHA-256 digest:" | head -n 1 | awk '{print $NF}' | tr '[:lower:]' '[:upper:]' || true)
+            if [ -n "$RAW_CERT_HEX" ] && [ "${#RAW_CERT_HEX}" -eq 64 ]; then
+              COLON_CERT=$(echo "$RAW_CERT_HEX" | sed 's/\(..\)/\1:/g; s/:$//')
+              echo "SIGNING_CERT_SHA256=${COLON_CERT}" >> "$GITHUB_ENV"
+              echo "Verified embedded APK signing cert SHA-256: ${COLON_CERT}"
+            fi
+          fi
+
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/aapt2" ]; then
+            echo "Inspecting APK badging metadata..."
+            BADGING=$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_NAME" | head -n 5)
+            echo "$BADGING"
+            if ! echo "$BADGING" | grep -q "versionCode='${APP_VERSION_CODE}'"; then
+              echo "::warning::APK versionCode did not match expected ${APP_VERSION_CODE}"
+            fi
+          fi
+
           APK_SHA256=$(sha256sum "$APK_NAME" | awk '{print $1}')
-          echo "Built APK: ${APK_NAME} (SHA-256: ${APK_SHA256})"
+          printf '%s  %s\n' "$APK_SHA256" "$APK_NAME" > "${APK_NAME}.sha256"
+          zip -j -9 "$ZIP_NAME" "$APK_NAME" "${APK_NAME}.sha256"
+          ZIP_SHA256=$(sha256sum "$ZIP_NAME" | awk '{print $1}')
+          echo "Built verified APK: ${APK_NAME} (SHA-256: ${APK_SHA256})"
+          echo "Packaged release ZIP: ${ZIP_NAME} (SHA-256: ${ZIP_SHA256})"
           echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
           echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+          echo "zip_sha256=${ZIP_SHA256}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload APK Workflow Artifact
+      - name: Upload APK & ZIP Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
           name: RemoteMCP-APK-${{ steps.version.outputs.tag }}
-          path: ${{ steps.build.outputs.apk_name }}
+          path: |
+            ${{ steps.build.outputs.apk_name }}
+            ${{ steps.build.outputs.zip_name }}
           retention-days: 30
 
-      - name: Publish GitHub Release with APK
+      - name: Publish GitHub Release with APK & ZIP
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.version.outputs.tag }}
           APK_NAME: ${{ steps.build.outputs.apk_name }}
+          ZIP_NAME: ${{ steps.build.outputs.zip_name }}
           APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
           APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
           APK_SHA256: ${{ steps.build.outputs.apk_sha256 }}
+          ZIP_SHA256: ${{ steps.build.outputs.zip_sha256 }}
           REF_NAME: ${{ github.ref_name }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
@@ -223,6 +273,7 @@ jobs:
             printf -- '- **Version Code:** %s\n' "$APP_VERSION_CODE"
             printf -- '- **Commit:** `%s`\n' "$COMMIT_SHA"
             printf -- '- **APK SHA-256:** `%s`\n' "$APK_SHA256"
+            printf -- '- **ZIP SHA-256:** `%s`\n' "$ZIP_SHA256"
             printf -- '- **Signing Cert SHA-256:** `%s`\n' "${SIGNING_CERT_SHA256:-unknown}"
             if [ "${FIREBASE_CONFIG_PRESENT:-false}" = "true" ]; then
               printf -- '- **Firebase AI Config:** Bundled (`app/google-services.json` included)\n\n'
@@ -234,18 +285,18 @@ jobs:
           } > release_notes.md
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_NAME" --clobber
+            gh release upload "$TAG" "$APK_NAME" "$ZIP_NAME" --clobber
             gh release edit "$TAG" \
               --title "Remote MCP ${TAG}" \
               --notes-file release_notes.md \
               --latest
           elif git ls-remote --tags origin "refs/tags/${TAG}" 2>/dev/null | grep -q "${TAG}"; then
-            gh release create "$TAG" "$APK_NAME" \
+            gh release create "$TAG" "$APK_NAME" "$ZIP_NAME" \
               --title "Remote MCP ${TAG}" \
               --notes-file release_notes.md \
               --latest
           else
-            gh release create "$TAG" "$APK_NAME" \
+            gh release create "$TAG" "$APK_NAME" "$ZIP_NAME" \
               --target "$COMMIT_SHA" \
               --title "Remote MCP ${TAG}" \
               --notes-file release_notes.md \
@@ -255,8 +306,10 @@ jobs:
           {
             echo "### Remote MCP ${TAG} Built & Released"
             echo "- **APK:** \`${APK_NAME}\`"
+            echo "- **ZIP Archive:** \`${ZIP_NAME}\`"
             echo "- **Version:** \`${APP_VERSION_NAME}\` (Build \`${APP_VERSION_CODE}\`)"
-            echo "- **SHA-256:** \`${APK_SHA256}\`"
+            echo "- **APK SHA-256:** \`${APK_SHA256}\`"
+            echo "- **Signing Cert SHA-256:** \`${SIGNING_CERT_SHA256:-unknown}\`"
             echo "- **Firebase AI Bundled:** \`${FIREBASE_CONFIG_PRESENT:-false}\`"
             echo "- **Release:** https://github.com/${GH_REPO}/releases/tag/${TAG}"
           } >> "$GITHUB_STEP_SUMMARY"

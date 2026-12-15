@@ -31,6 +31,9 @@ data class GitHubReleaseInfo(
     val apkDownloadUrl: String?,
     val apkSizeBytes: Long,
     val apkSha256: String? = null,
+    val signingCertSha256: String? = null,
+    val zipAssetName: String? = null,
+    val zipDownloadUrl: String? = null,
     val apkDownloadCount: Int = 0,
     val isPrerelease: Boolean = false
 )
@@ -95,7 +98,12 @@ object AppUpdateChecker {
 
     private val REPO_SLUG_REGEX = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
     private val VERSION_CODE_REGEX = Regex("""Version Code:\*\*\s*(\d+)|Version Code:\s*(\d+)""", RegexOption.IGNORE_CASE)
+    private val APK_SHA256_REGEX = Regex("""APK SHA-?256:\*\*\s*`?([a-fA-F0-9]{64})`?|APK SHA-?256:\s*`?([a-fA-F0-9]{64})`?""", RegexOption.IGNORE_CASE)
     private val SHA256_REGEX = Regex("""SHA-?256:\*\*\s*`?([a-fA-F0-9]{64})`?|SHA-?256:\s*`?([a-fA-F0-9]{64})`?""", RegexOption.IGNORE_CASE)
+    private val SIGNING_CERT_SHA256_REGEX = Regex(
+        """Signing Cert SHA-?256:\*\*\s*`?([A-Fa-f0-9:]{64,95})`?|Signing Cert SHA-?256:\s*`?([A-Fa-f0-9:]{64,95})`?""",
+        RegexOption.IGNORE_CASE
+    )
     private val TRUSTED_GITHUB_HOSTS = setOf(
         "github.com",
         "www.github.com",
@@ -222,7 +230,7 @@ object AppUpdateChecker {
             )
         }
 
-        // Prefer the newest stable release with an APK asset, then newest stable release, then newest prerelease.
+        // Prefer the newest stable release with a valid signed APK asset, then newest stable release, then newest prerelease.
         val release = recentReleases.firstOrNull { !it.isPrerelease && it.apkDownloadUrl != null }
             ?: recentReleases.firstOrNull { !it.isPrerelease }
             ?: recentReleases.firstOrNull()
@@ -350,14 +358,19 @@ object AppUpdateChecker {
         val parsedCode = VERSION_CODE_REGEX.find(notes)?.let { match ->
             (match.groupValues[1].ifBlank { match.groupValues[2] }).toIntOrNull()
         }
-        val parsedSha256 = SHA256_REGEX.find(notes)?.let { match ->
+        val parsedSha256 = (APK_SHA256_REGEX.find(notes) ?: SHA256_REGEX.find(notes))?.let { match ->
             (match.groupValues[1].ifBlank { match.groupValues[2] }).lowercase(Locale.US)
         }
+        val parsedSigningCert = SIGNING_CERT_SHA256_REGEX.find(notes)?.let { match ->
+            (match.groupValues[1].ifBlank { match.groupValues[2] }).trim().uppercase(Locale.US)
+        }?.takeIf { it.replace(":", "").length == 64 }
 
         var apkName: String? = null
         var apkUrl: String? = null
         var apkSize = 0L
         var apkDownloads = 0
+        var zipName: String? = null
+        var zipUrl: String? = null
 
         val assets = obj.optJSONArray("assets")
         if (assets != null) {
@@ -365,12 +378,18 @@ object AppUpdateChecker {
                 val asset = assets.getJSONObject(i)
                 val name = asset.optString("name", "")
                 val downloadUrl = asset.optString("browser_download_url", "")
-                if (name.endsWith(".apk", ignoreCase = true) && isTrustedGitHubHttpsUrl(downloadUrl)) {
+                if (!isTrustedGitHubHttpsUrl(downloadUrl)) continue
+                val isInstallableApk = name.endsWith(".apk", ignoreCase = true) &&
+                    !name.contains("unsigned", ignoreCase = true) &&
+                    !name.contains("androidTest", ignoreCase = true)
+                if (apkUrl == null && isInstallableApk) {
                     apkName = name
                     apkUrl = downloadUrl
                     apkSize = asset.optLong("size", 0L)
                     apkDownloads = asset.optInt("download_count", 0)
-                    break
+                } else if (zipUrl == null && name.endsWith(".zip", ignoreCase = true)) {
+                    zipName = name
+                    zipUrl = downloadUrl
                 }
             }
         }
@@ -387,19 +406,28 @@ object AppUpdateChecker {
             apkDownloadUrl = apkUrl,
             apkSizeBytes = apkSize,
             apkSha256 = parsedSha256,
+            signingCertSha256 = parsedSigningCert,
+            zipAssetName = zipName,
+            zipDownloadUrl = zipUrl,
             apkDownloadCount = apkDownloads,
             isPrerelease = isPrerelease
         )
     }
 
+    /**
+     * Strictly honors Android's monotonic versionCode requirement when remoteVersionCode is known.
+     * Never falls back to versionName when remoteVersionCode <= localVersionCode, preventing the app
+     * from prompting users to download an APK that Android Package Installer will reject with
+     * INSTALL_FAILED_VERSION_DOWNGRADE.
+     */
     internal fun isRemoteVersionNewer(
         localVersionCode: Int,
         localVersionName: String,
         remoteVersionCode: Int?,
         remoteVersionName: String
     ): Boolean {
-        if (remoteVersionCode != null && remoteVersionCode > localVersionCode) {
-            return true
+        if (remoteVersionCode != null) {
+            return remoteVersionCode > localVersionCode
         }
         val localParts = parseSemverParts(localVersionName)
         val remoteParts = parseSemverParts(remoteVersionName)

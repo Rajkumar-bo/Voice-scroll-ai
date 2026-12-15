@@ -38,17 +38,8 @@ import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Inventory2
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.RocketLaunch
-import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -88,8 +79,10 @@ import com.example.ui.components.depthLayer3D
 import com.example.ui.components.entrance3D
 import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
+import com.example.update.ApkInstallDiagnostics
 import com.example.update.AppUpdateChecker
 import com.example.update.GitHubReleaseInfo
+import com.example.update.InstallCompatibilityStatus
 import com.example.update.UpdateCheckState
 
 @Composable
@@ -736,6 +729,37 @@ private fun UpdateStatusHeroCard(
                             }
 
                             ReleaseMetadataPanel(release = rel, context = context)
+
+                            val compat = remember(context, rel) {
+                                ApkInstallDiagnostics.checkReleaseCompatibility(context, rel)
+                            }
+                            if (compat.status != InstallCompatibilityStatus.UNKNOWN) {
+                                val compatColor = when (compat.status) {
+                                    InstallCompatibilityStatus.VERIFIED_COMPATIBLE -> MaterialTheme.colorScheme.secondary
+                                    else -> MaterialTheme.colorScheme.error
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (compat.status == InstallCompatibilityStatus.VERIFIED_COMPATIBLE) {
+                                            Icons.Rounded.VerifiedUser
+                                        } else {
+                                            Icons.Rounded.WarningAmber
+                                        },
+                                        contentDescription = null,
+                                        tint = compatColor,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = compat.headline,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = compatColor
+                                    )
+                                }
+                            }
 
                             if (rel.releaseNotes.isNotBlank()) {
                                 Text(
