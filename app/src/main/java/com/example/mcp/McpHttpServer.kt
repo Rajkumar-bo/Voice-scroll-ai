@@ -66,7 +66,15 @@ class McpHttpServer(
         private const val KEEP_ALIVE_MAX_REQUESTS = 100
         private const val GZIP_MIN_BYTES = 1024
         private const val SOCKET_BUFFER_BYTES = 64 * 1024
+        private const val MAX_SSE_CLIENTS = 4
     }
+
+    private data class SseClientStream(
+        val sessionId: String,
+        val output: OutputStream,
+        val socket: Socket,
+        val connectedAtMs: Long = System.currentTimeMillis()
+    )
 
     private val lifecycleLock = Any()
     private var serverSocket: ServerSocket? = null
@@ -74,11 +82,34 @@ class McpHttpServer(
     private var acceptJob: Job? = null
     @Volatile private var boundHost: String = ""
     @Volatile private var boundPort: Int = -1
-    private val sseStreams = ConcurrentHashMap<String, OutputStream>()
+    private val sseStreams = ConcurrentHashMap<String, SseClientStream>()
     private val activeClientSockets = ConcurrentHashMap.newKeySet<Socket>()
     private val sharedWorkspaceFiles by lazy { WorkspaceFileManager(appContext) }
     @Volatile private var cachedAiBackend: AutonomousWorkflowEngine.WorkflowBackend? = null
     @Volatile private var cachedAiBackendAtMs: Long = 0L
+
+    fun currentBoundPort(): Int = boundPort
+
+    private fun registerSseStream(sessionId: String, output: OutputStream, socket: Socket): SseClientStream {
+        // Cap concurrent SSE streams so lingering clients can never exhaust the LocalTunnel worker pool
+        // and cause POST /mcp requests from Claude to return 502 Bad Gateway.
+        if (sseStreams.size >= MAX_SSE_CLIENTS && !sseStreams.containsKey(sessionId)) {
+            val oldest = sseStreams.values.minByOrNull { it.connectedAtMs }
+            if (oldest != null) {
+                sseStreams.remove(oldest.sessionId)
+                runCatching { oldest.socket.close() }
+                Log.i(TAG, "Evicted oldest SSE stream (${oldest.sessionId}) to preserve tunnel capacity")
+            }
+        }
+        val handle = SseClientStream(sessionId = sessionId, output = output, socket = socket)
+        sseStreams.put(sessionId, handle)?.let { previous ->
+            if (previous.socket !== socket) {
+                runCatching { previous.socket.close() }
+            }
+        }
+        AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
+        return handle
+    }
 
     private fun fastAiBackend(): AutonomousWorkflowEngine.WorkflowBackend {
         val now = System.currentTimeMillis()
@@ -187,7 +218,10 @@ class McpHttpServer(
         serverSocket = null
         boundHost = ""
         boundPort = -1
-        sseStreams.values.forEach { runCatching { it.close() } }
+        sseStreams.values.forEach {
+            runCatching { it.output.close() }
+            runCatching { it.socket.close() }
+        }
         sseStreams.clear()
         activeClientSockets.forEach { runCatching { it.close() } }
         activeClientSockets.clear()
@@ -234,6 +268,11 @@ class McpHttpServer(
                     }
                 }
 
+                if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
+                    output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                    output.flush()
+                }
+
                 val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
                 val bodyBytes = if (isChunked) {
                     readChunkedBody(input, lineScratch)
@@ -271,19 +310,44 @@ class McpHttpServer(
 
                 requestsHandled++
                 var keepOpen = keepAlive
-                dispatchHttpRequest(
-                    socket = socket,
-                    input = input,
-                    output = output,
-                    method = method,
-                    path = path,
-                    queryParams = queryParams,
-                    headers = headers,
-                    body = body,
-                    keepAlive = keepAlive,
-                    acceptGzip = acceptGzip,
-                    onForceClose = { keepOpen = false }
-                )
+                var responseStarted = false
+                try {
+                    dispatchHttpRequest(
+                        socket = socket,
+                        input = input,
+                        output = output,
+                        method = method,
+                        path = path,
+                        queryParams = queryParams,
+                        headers = headers,
+                        body = body,
+                        keepAlive = keepAlive,
+                        acceptGzip = acceptGzip,
+                        onResponseStarted = { responseStarted = true },
+                        onForceClose = { keepOpen = false }
+                    )
+                } catch (e: Exception) {
+                    Log.e(TAG, "Unhandled error serving $method $path", e)
+                    keepOpen = false
+                    if (!responseStarted && !socket.isClosed) {
+                        runCatching {
+                            val errPayload = JSONObject().apply {
+                                put("error", "internal_server_error")
+                                put("message", e.localizedMessage ?: "Unexpected MCP server error")
+                            }.toString()
+                            writeResponseInternal(
+                                output = output,
+                                status = 500,
+                                reason = "Internal Server Error",
+                                contentType = "application/json; charset=utf-8",
+                                body = errPayload,
+                                keepAlive = false,
+                                acceptGzip = false,
+                                corsOrigin = resolveAllowedCorsOrigin(headers)
+                            )
+                        }
+                    }
+                }
                 if (!keepOpen) break
             }
         } catch (e: Exception) {
@@ -308,6 +372,7 @@ class McpHttpServer(
         body: String,
         keepAlive: Boolean,
         acceptGzip: Boolean,
+        onResponseStarted: () -> Unit,
         onForceClose: () -> Unit
     ) {
         val corsOrigin = resolveAllowedCorsOrigin(headers)
@@ -321,6 +386,7 @@ class McpHttpServer(
             extraHeaders: Map<String, String> = emptyMap(),
             headOnly: Boolean = false
         ) {
+            onResponseStarted()
             writeResponseInternal(
                 output = output,
                 status = status,
@@ -336,6 +402,7 @@ class McpHttpServer(
         }
 
         fun writeUnauthorized(out: OutputStream, baseUrl: String) {
+            onResponseStarted()
             writeUnauthorizedInternal(
                 output = out,
                 baseUrl = baseUrl,
@@ -374,24 +441,28 @@ class McpHttpServer(
                         writeUnauthorized(output, baseUrl)
                         return
                     }
+                    onResponseStarted()
                     onForceClose()
                     val sessionId = headers["mcp-session-id"] ?: UUID.randomUUID().toString()
                     socket.soTimeout = 0
                     val headerStr = buildSseHeaders(sessionId = sessionId, corsOrigin = corsOrigin, includeConnectedComment = true)
-                    output.write(headerStr.toByteArray(Charsets.UTF_8))
-                    output.flush()
-                    sseStreams[sessionId] = output
-                    AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
+                    val handle = registerSseStream(sessionId, output, socket)
+                    synchronized(handle.output) {
+                        handle.output.write(headerStr.toByteArray(Charsets.UTF_8))
+                        handle.output.flush()
+                    }
                     try {
-                        while (!socket.isClosed) {
+                        while (!socket.isClosed && sseStreams[sessionId] === handle) {
                             delay(10_000L)
-                            output.write(": keepalive\n\n".toByteArray(Charsets.UTF_8))
-                            output.flush()
+                            synchronized(handle.output) {
+                                handle.output.write(": keepalive\n\n".toByteArray(Charsets.UTF_8))
+                                handle.output.flush()
+                            }
                         }
                     } catch (_: Exception) {
                         // Client disconnected
                     } finally {
-                        sseStreams.remove(sessionId)
+                        sseStreams.remove(sessionId, handle)
                         AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
                     }
                 }
@@ -427,6 +498,7 @@ class McpHttpServer(
                         writeUnauthorized(output, baseUrl)
                         return
                     }
+                    onResponseStarted()
                     onForceClose()
                     val wsKey = headers["sec-websocket-key"].orEmpty().trim()
                     serveWebSocketPingSession(
@@ -792,6 +864,7 @@ class McpHttpServer(
                     val sessionId = headers["mcp-session-id"]?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
                     val accept = headers["accept"].orEmpty()
                     if (accept.contains("text/event-stream", ignoreCase = true)) {
+                        onResponseStarted()
                         onForceClose()
                         socket.soTimeout = 0
                         val headerStr = buildSseHeaders(
@@ -799,20 +872,23 @@ class McpHttpServer(
                             corsOrigin = corsOrigin,
                             includeConnectedComment = true
                         )
-                        output.write(headerStr.toByteArray(Charsets.UTF_8))
-                        output.flush()
-                        sseStreams[sessionId] = output
-                        AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
+                        val handle = registerSseStream(sessionId, output, socket)
+                        synchronized(handle.output) {
+                            handle.output.write(headerStr.toByteArray(Charsets.UTF_8))
+                            handle.output.flush()
+                        }
                         try {
-                            while (!socket.isClosed) {
+                            while (!socket.isClosed && sseStreams[sessionId] === handle) {
                                 delay(10_000L)
-                                output.write(": keepalive\n\n".toByteArray(Charsets.UTF_8))
-                                output.flush()
+                                synchronized(handle.output) {
+                                    handle.output.write(": keepalive\n\n".toByteArray(Charsets.UTF_8))
+                                    handle.output.flush()
+                                }
                             }
                         } catch (_: Exception) {
                             // Client disconnected
                         } finally {
-                            sseStreams.remove(sessionId)
+                            sseStreams.remove(sessionId, handle)
                             AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
                         }
                     } else {
@@ -839,7 +915,9 @@ class McpHttpServer(
                 (path == "/mcp" || path == "/") && method == "DELETE" -> {
                     val sessionId = headers["mcp-session-id"].orEmpty()
                     if (sessionId.isNotEmpty()) {
-                        sseStreams.remove(sessionId)?.let { runCatching { it.close() } }
+                        sseStreams.remove(sessionId)?.let { handle ->
+                            runCatching { handle.socket.close() }
+                        }
                         AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
                     }
                     writeResponse(output, 204, "No Content", "", "")
@@ -851,6 +929,7 @@ class McpHttpServer(
                         writeUnauthorized(output, baseUrl)
                         return
                     }
+                    onResponseStarted()
                     onForceClose()
                     val sessionId = UUID.randomUUID().toString()
                     socket.soTimeout = 0
@@ -863,21 +942,24 @@ class McpHttpServer(
                         append(buildSseHeaders(sessionId = sessionId, corsOrigin = corsOrigin, includeConnectedComment = false))
                         append("event: endpoint\ndata: $endpointPath\n\n")
                     }
-                    output.write(headerAndEndpoint.toByteArray(Charsets.UTF_8))
-                    output.flush()
-                    sseStreams[sessionId] = output
-                    AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
+                    val handle = registerSseStream(sessionId, output, socket)
+                    synchronized(handle.output) {
+                        handle.output.write(headerAndEndpoint.toByteArray(Charsets.UTF_8))
+                        handle.output.flush()
+                    }
 
                     try {
-                        while (!socket.isClosed) {
+                        while (!socket.isClosed && sseStreams[sessionId] === handle) {
                             delay(10_000L)
-                            output.write(": keepalive\n\n".toByteArray(Charsets.UTF_8))
-                            output.flush()
+                            synchronized(handle.output) {
+                                handle.output.write(": keepalive\n\n".toByteArray(Charsets.UTF_8))
+                                handle.output.flush()
+                            }
                         }
                     } catch (_: Exception) {
                         // Client disconnected
                     } finally {
-                        sseStreams.remove(sessionId)
+                        sseStreams.remove(sessionId, handle)
                         AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
                     }
                 }
@@ -891,13 +973,13 @@ class McpHttpServer(
                     val sessionId = queryParams["sessionId"].orEmpty()
                     val rpcResponse = rpcHandler.handleMessage(body, "${auth.clientLabel} (SSE)", auth.grantedScopes)
                     if (rpcResponse != null) {
-                        sseStreams[sessionId]?.let { stream ->
+                        sseStreams[sessionId]?.let { handle ->
                             runCatching {
-                                synchronized(stream) {
+                                synchronized(handle.output) {
                                     // SSE specification requires each line of data to be prefixed with 'data: '
                                     val formattedData = rpcResponse.lines().joinToString("\n") { "data: $it" }
-                                    stream.write("event: message\n$formattedData\n\n".toByteArray(Charsets.UTF_8))
-                                    stream.flush()
+                                    handle.output.write("event: message\n$formattedData\n\n".toByteArray(Charsets.UTF_8))
+                                    handle.output.flush()
                                 }
                             }
                         }
@@ -1310,7 +1392,7 @@ class McpHttpServer(
         append("HTTP/1.1 200 OK\r\n")
         append("Content-Type: text/event-stream; charset=utf-8\r\n")
         append("Cache-Control: no-cache, no-transform\r\n")
-        append("Connection: keep-alive\r\n")
+        append("Connection: close\r\n")
         append("X-Accel-Buffering: no\r\n")
         append("Mcp-Session-Id: ").append(sessionId).append("\r\n")
         append("MCP-Protocol-Version: ").append(McpJsonRpcHandler.PROTOCOL_VERSION).append("\r\n")
@@ -1410,13 +1492,16 @@ class McpHttpServer(
             if (!corsOrigin.isNullOrBlank()) add("Origin")
         }
 
+        val omitContentLength = status == 204 || status == 304 || status in 100..199
         val headersText = buildString(420) {
             append("HTTP/1.1 ").append(status).append(' ').append(reason).append("\r\n")
-            if (contentType.isNotBlank()) {
+            if (contentType.isNotBlank() && !omitContentLength) {
                 append("Content-Type: ").append(contentType).append("\r\n")
             }
-            append("Content-Length: ").append(wireBytes.size).append("\r\n")
-            if (useGzip) {
+            if (!omitContentLength) {
+                append("Content-Length: ").append(wireBytes.size).append("\r\n")
+            }
+            if (useGzip && !omitContentLength) {
                 append("Content-Encoding: gzip\r\n")
             }
             if (varyParts.isNotEmpty()) {

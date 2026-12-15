@@ -557,10 +557,11 @@ class McpServerService : Service() {
             "Standard Relay"
         }
 
+        val activeLocalPort = httpServer?.currentBoundPort()?.takeIf { it in 1..65535 } ?: config.port
         var lastNotifiedStatus: TunnelStatus? = null
         var lastNotifiedUrl: String? = null
         tunnelClient.start(
-            localPort = config.port,
+            localPort = activeLocalPort,
             preferredSubdomain = pinnedSub,
             strictSubdomain = config.lockServerUrl,
             relayHost = effectiveRelayHost,

@@ -633,6 +633,28 @@ class MainViewModel(
 
                 val now = System.currentTimeMillis()
                 if (now - lastDropTunnelReconnectAtMs < 30_000L) return@collect
+
+                // Before tearing down an active HTTPS tunnel (which causes 502 Bad Gateway in Claude),
+                // verify whether the public /health endpoint is actually broken.
+                val liveUrl = st.liveTunnelUrl.trim()
+                if (st.tunnelStatus == TunnelStatus.CONNECTED && liveUrl.startsWith("http")) {
+                    val healthCheck = TunnelLatencyTester.probeEndpoint(liveUrl)
+                    val isGatewayError = healthCheck.httpCode in setOf(502, 503, 504)
+                    if (healthCheck.reachable && !isGatewayError) {
+                        AppStateRegistry.recordTelemetryEvent(
+                            TelemetryEventLog(
+                                category = TelemetryLogCategory.WS_RECONNECT,
+                                severity = TelemetryLogSeverity.INFO,
+                                title = "WS drop ignored — HTTPS tunnel healthy",
+                                message = "Kept live HTTPS tunnel open after WebSocket drop #$dropCount (HTTP ${healthCheck.httpCode ?: 200}, ${healthCheck.latencyMs ?: 0}ms) to avoid disrupting Claude.",
+                                source = "TunnelAutoReconnect",
+                                detail = "Verified $liveUrl/health"
+                            )
+                        )
+                        return@collect
+                    }
+                }
+
                 lastDropTunnelReconnectAtMs = now
 
                 AppStateRegistry.recordTelemetryEvent(
