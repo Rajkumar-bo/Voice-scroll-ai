@@ -110,10 +110,23 @@ fun TunnelStatusHeaderBar(
     val hasHttpsTunnel = config.hasPublicHttpsUrl(stats.liveTunnelUrl)
 
     val effectiveHealth = when {
-        probeState.isProbing -> ConnectionHealthState.CHECKING
+        stats.tunnelStatus == TunnelStatus.CONNECTED -> {
+            if (probeState.consecutiveFailures >= 3 && probeState.health == ConnectionHealthState.ERROR) {
+                ConnectionHealthState.DEGRADED
+            } else {
+                ConnectionHealthState.ONLINE
+            }
+        }
         stats.tunnelStatus == TunnelStatus.CONNECTING -> ConnectionHealthState.CONNECTING
-        probeState.health != ConnectionHealthState.OFFLINE -> probeState.health
-        stats.isRunning -> ConnectionHealthState.ONLINE
+        stats.tunnelStatus == TunnelStatus.ERROR -> ConnectionHealthState.ERROR
+        stats.isRunning -> {
+            if (probeState.health == ConnectionHealthState.CONNECTING || probeState.health == ConnectionHealthState.OFFLINE) {
+                ConnectionHealthState.ONLINE
+            } else {
+                probeState.health
+            }
+        }
+        probeState.isProbing -> ConnectionHealthState.CHECKING
         else -> ConnectionHealthState.OFFLINE
     }
 

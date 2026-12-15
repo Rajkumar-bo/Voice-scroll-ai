@@ -95,8 +95,8 @@ class BuiltInTunnelClient {
         private const val DNS_CACHE_TTL_MS = 120_000L
         private const val WORKER_IDLE_REFRESH_BASE_MS = 40_000
         private const val WORKER_IDLE_REFRESH_STAGGER_MS = 3_500
-        private const val WORKER_READY_TIMEOUT_MS = 4_000L
-        private const val MAX_LOCKED_RECLAIM_ATTEMPTS = 5
+        private const val WORKER_READY_TIMEOUT_MS = 8_000L
+        private const val MAX_LOCKED_RECLAIM_ATTEMPTS = 2
         private val SUBDOMAIN_REGEX = Regex("^[a-z0-9][a-z0-9-]{2,61}[a-z0-9]$")
         private val LOOPBACK_IPV4: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
         private val LOOPBACK_FALLBACK: InetAddress = InetAddress.getLoopbackAddress()
@@ -146,8 +146,9 @@ class BuiltInTunnelClient {
             if (cached != null && cached.first > now && cached.second.isNotEmpty()) {
                 return cached.second
             }
-            val resolved = Dns.SYSTEM.lookup(hostname)
-                .sortedBy { if (it is Inet4Address) 0 else 1 }
+            val rawResolved = Dns.SYSTEM.lookup(hostname)
+            val ipv4Only = rawResolved.filterIsInstance<Inet4Address>()
+            val resolved = ipv4Only.ifEmpty { rawResolved }
             if (resolved.isNotEmpty()) {
                 dnsCache[hostname] = (now + DNS_CACHE_TTL_MS) to resolved
             }
@@ -270,11 +271,11 @@ class BuiltInTunnelClient {
             // If we just closed an active session on this device, give localtunnel-server a brief window
             // to process our worker TCP FINs and release the locked subdomain before requesting it again.
             if (hadPriorSession && enforceExact) {
-                delay(1_200L)
+                delay(450L)
             }
 
-            val transportRetryDelaysMs = longArrayOf(1_200L, 2_200L, 3_500L, 5_000L, 6_500L, 8_000L)
-            val lockedReclaimDelaysMs = longArrayOf(2_500L, 3_500L, 4_500L, 5_500L, 6_500L)
+            val transportRetryDelaysMs = longArrayOf(800L, 1_500L, 2_500L, 4_000L, 5_500L, 7_000L)
+            val lockedReclaimDelaysMs = longArrayOf(650L, 1_100L)
             var attempt = 0
             var lockedReclaimAttempts = 0
             var everConnected = false
@@ -345,6 +346,7 @@ class BuiltInTunnelClient {
                     )
 
                     val leaseLost = AtomicBoolean(false)
+                    val connectedWorkerCount = AtomicInteger(0)
                     val firstWorkerReady = CompletableDeferred<Boolean>()
                     val jobs = (0 until lease.maxConn).map { workerIndex ->
                         launch {
@@ -355,6 +357,7 @@ class BuiltInTunnelClient {
                                 remotePort = lease.remotePort,
                                 localPort = localPort,
                                 leaseLost = leaseLost,
+                                connectedWorkerCount = connectedWorkerCount,
                                 onWorkerConnected = {
                                     firstWorkerReady.complete(true)
                                 },
@@ -392,8 +395,8 @@ class BuiltInTunnelClient {
                         onStateChanged(TunnelStatus.CONNECTED, lease.assignedUrl, 0, null)
                     }
 
-                    // Monitor lease health with lightweight end-to-end /health probes after a 12s warmup
-                    // grace period so fresh leases never self-destruct during LocalTunnel edge propagation.
+                    // Monitor lease health gently: keep the connection rock-solid CONNECTED while TCP
+                    // worker sockets are healthy, only reclaiming on real socket drops or confirmed 502/503s.
                     var missedHealthProbes = 0
                     var tick = 0
                     while (running.get() && isActive && !leaseLost.get()) {
@@ -404,43 +407,54 @@ class BuiltInTunnelClient {
                             leaseLost.set(true)
                             break
                         }
-                        if (tick == 6 || (tick > 6 && tick % 12 == 0)) {
+                        if (tick == 10 || (tick > 10 && tick % 15 == 0)) {
                             when (probeTunnelLiveness(lease.assignedUrl, localPort)) {
                                 LivenessProbeResult.HEALTHY -> {
                                     missedHealthProbes = 0
                                 }
                                 LivenessProbeResult.BAD_GATEWAY -> {
-                                    // Verify twice over 6s before reclaiming so transient edge 503 blips don't kill a healthy lease.
-                                    Log.w(TAG, "502/503/504 detected on ${lease.assignedUrl} — verifying (1/3)...")
-                                    delay(3_000L)
-                                    val recheck1 = probeTunnelLiveness(lease.assignedUrl, localPort)
-                                    if (recheck1 == LivenessProbeResult.HEALTHY) {
+                                    if (activeBridges.get() > 0) {
+                                        // Active traffic is flowing; do not interrupt live client requests.
                                         missedHealthProbes = 0
                                     } else {
-                                        Log.w(TAG, "502/503/504 persists on ${lease.assignedUrl} — verifying (2/3)...")
+                                        Log.w(TAG, "502/503/504 detected on ${lease.assignedUrl} — verifying (1/3)...")
                                         delay(3_000L)
-                                        val recheck2 = probeTunnelLiveness(lease.assignedUrl, localPort)
-                                        if (recheck2 != LivenessProbeResult.HEALTHY) {
-                                            Log.w(TAG, "Confirmed 502/503 on ${lease.assignedUrl} — auto-reclaiming tunnel")
-                                            onMetricsEvent(
-                                                TunnelClientEvent.ResetHealed(
-                                                    reason = "502/503 gateway error confirmed — auto-reclaiming tunnel",
-                                                    transportProtocol = outcome.transportProtocol,
-                                                    resolvedRelayIp = resolvedIp
-                                                )
-                                            )
-                                            leaseLost.set(true)
-                                        } else {
+                                        val recheck1 = probeTunnelLiveness(lease.assignedUrl, localPort)
+                                        if (recheck1 == LivenessProbeResult.HEALTHY) {
                                             missedHealthProbes = 0
+                                        } else {
+                                            Log.w(TAG, "502/503/504 persists on ${lease.assignedUrl} — verifying (2/3)...")
+                                            delay(3_000L)
+                                            val recheck2 = probeTunnelLiveness(lease.assignedUrl, localPort)
+                                            if (recheck2 == LivenessProbeResult.BAD_GATEWAY && activeBridges.get() == 0) {
+                                                Log.w(TAG, "Confirmed 502/503 on ${lease.assignedUrl} — auto-reclaiming tunnel")
+                                                onMetricsEvent(
+                                                    TunnelClientEvent.ResetHealed(
+                                                        reason = "502/503 gateway error confirmed — auto-reclaiming tunnel",
+                                                        transportProtocol = outcome.transportProtocol,
+                                                        resolvedRelayIp = resolvedIp
+                                                    )
+                                                )
+                                                leaseLost.set(true)
+                                            } else {
+                                                missedHealthProbes = 0
+                                            }
                                         }
                                     }
                                 }
                                 LivenessProbeResult.UNREACHABLE -> {
-                                    missedHealthProbes++
-                                    Log.w(TAG, "End-to-end tunnel probe failed ($missedHealthProbes/3) for ${lease.assignedUrl}")
-                                    if (missedHealthProbes >= 3) {
-                                        Log.w(TAG, "Public tunnel unreachable — auto-reclaiming ${lease.assignedUrl}")
-                                        leaseLost.set(true)
+                                    // If TCP worker sockets are still connected and error-free, do NOT tear down
+                                    // the live tunnel on a hairpin/interstitial probe miss.
+                                    if (connectedWorkerCount.get() > 0 && consecutiveFailures.get() == 0) {
+                                        missedHealthProbes = 0
+                                        Log.d(TAG, "Hairpin probe skipped teardown — ${connectedWorkerCount.get()} worker sockets healthy")
+                                    } else {
+                                        missedHealthProbes++
+                                        Log.w(TAG, "End-to-end tunnel probe failed ($missedHealthProbes/3) for ${lease.assignedUrl}")
+                                        if (missedHealthProbes >= 3) {
+                                            Log.w(TAG, "Public tunnel unreachable with no healthy workers — reclaiming ${lease.assignedUrl}")
+                                            leaseLost.set(true)
+                                        }
                                     }
                                 }
                             }
@@ -456,8 +470,8 @@ class BuiltInTunnelClient {
                     resetTransportPools(remoteHostName, dropPinnedIp = false)
 
                     if (running.get() && isActive) {
-                        // Give localtunnel-server enough time to notice all closed worker sockets and release activeSub.
-                        val settleMs = if (enforceExact) 2_500L else 900L
+                        // Brief settle so localtunnel-server notices closed sockets before reclaiming activeSub.
+                        val settleMs = if (enforceExact) 1_200L else 500L
                         val nextAt = System.currentTimeMillis() + settleMs
                         onMetricsEvent(
                             TunnelClientEvent.Reconnecting(
@@ -479,7 +493,7 @@ class BuiltInTunnelClient {
                     val msg = if (lockedReclaimAttempts < MAX_LOCKED_RECLAIM_ATTEMPTS) {
                         "Reclaiming locked URL https://$activeSub.loca.lt ($lockedReclaimAttempts/$MAX_LOCKED_RECLAIM_ATTEMPTS)..."
                     } else {
-                        "Locked URL https://$activeSub.loca.lt is still held by relay — acquiring a fresh locked URL..."
+                        "Acquiring fresh locked URL..."
                     }
                     Log.w(
                         TAG,
@@ -852,6 +866,7 @@ class BuiltInTunnelClient {
         remotePort: Int,
         localPort: Int,
         leaseLost: AtomicBoolean,
+        connectedWorkerCount: AtomicInteger,
         onWorkerConnected: () -> Unit,
         onBridgeCountChanged: (Int) -> Unit
     ) {
@@ -866,6 +881,7 @@ class BuiltInTunnelClient {
         while (running.get() && !leaseLost.get()) {
             var remoteSocket: Socket? = null
             var localSocket: Socket? = null
+            var countedConnected = false
             try {
                 val remoteAddr = cachedRemoteAddr ?: fallbackIpv4Dns.lookup(remoteHost).firstOrNull()
                     ?.also { cachedRemoteAddr = it }
@@ -874,11 +890,13 @@ class BuiltInTunnelClient {
                 remoteSocket = rSock
                 openSockets.add(rSock)
                 configureFastSocket(rSock, isRemote = true)
-                rSock.connect(InetSocketAddress(remoteAddr, remotePort), 10_000)
+                rSock.connect(InetSocketAddress(remoteAddr, remotePort), 8_000)
                 rSock.soTimeout = idleRefreshTimeoutMs
 
                 backoffMs = 100L
                 consecutiveFailures.set(0)
+                connectedWorkerCount.incrementAndGet()
+                countedConnected = true
                 onWorkerConnected()
 
                 val remoteIn = rSock.getInputStream()
@@ -942,6 +960,9 @@ class BuiltInTunnelClient {
                     backoffMs = (backoffMs * 2).coerceAtMost(2_500L)
                 }
             } finally {
+                if (countedConnected) {
+                    connectedWorkerCount.decrementAndGet().coerceAtLeast(0)
+                }
                 closeQuietly(localSocket)
                 closeQuietly(remoteSocket)
             }

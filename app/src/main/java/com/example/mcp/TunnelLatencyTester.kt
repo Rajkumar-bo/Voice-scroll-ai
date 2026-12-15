@@ -19,7 +19,7 @@ enum class ConnectionHealthState(val label: String) {
     OFFLINE("STANDBY"),
     CONNECTING("CONNECTING"),
     CHECKING("PINGING"),
-    ONLINE("ONLINE"),
+    ONLINE("CONNECTED"),
     DEGRADED("SLOW / WARN"),
     ERROR("UNREACHABLE")
 }

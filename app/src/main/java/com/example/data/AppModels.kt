@@ -115,7 +115,7 @@ enum class TunnelMode(val label: String, val hint: String) {
 enum class TunnelStatus(val label: String) {
     IDLE("STANDBY"),
     CONNECTING("CONNECTING..."),
-    CONNECTED("TUNNEL LIVE"),
+    CONNECTED("CONNECTED"),
     ERROR("TUNNEL ERROR")
 }
 

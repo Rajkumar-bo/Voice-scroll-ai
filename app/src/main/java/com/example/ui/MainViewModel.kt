@@ -539,9 +539,16 @@ class MainViewModel(
         // Keep live WebSocket ping monitor synchronized with active local/tunnel MCP endpoint
         viewModelScope.launch {
             combine(AppStateRegistry.config, AppStateRegistry.runtimeStats) { cfg, st ->
-                Triple(cfg, st, cfg.effectiveBaseUrl(st.localIp, st.liveTunnelUrl))
-            }.distinctUntilChanged().collect { (cfg, st, baseUrl) ->
-                val isPublicLive = cfg.hasPublicHttpsUrl(st.liveTunnelUrl)
+                val isPublicLive = cfg.hasPublicHttpsUrl(st.liveTunnelUrl) &&
+                    (cfg.tunnelMode != TunnelMode.BUILT_IN_HTTPS || st.tunnelStatus == TunnelStatus.CONNECTED)
+                val wsTargetBase = if (cfg.tunnelMode == TunnelMode.BUILT_IN_HTTPS && !isPublicLive && st.isRunning) {
+                    "http://127.0.0.1:${cfg.port}"
+                } else {
+                    cfg.effectiveBaseUrl(st.localIp, st.liveTunnelUrl)
+                }
+                Triple(cfg, st, wsTargetBase to isPublicLive)
+            }.distinctUntilChanged().collect { (cfg, st, targetInfo) ->
+                val (baseUrl, isPublicLive) = targetInfo
                 val token = if (cfg.authMode == AuthMode.OPEN_LAN) null else cfg.bearerToken
                 wsPingMonitor.updateTarget(
                     httpBaseUrl = baseUrl,
@@ -802,6 +809,10 @@ class MainViewModel(
                                 current.copy(
                                     targetBaseUrl = baseUrl,
                                     isPublicTunnel = isPublic,
+                                    health = ConnectionHealthState.ONLINE,
+                                    isProbing = false,
+                                    consecutiveFailures = 0,
+                                    lastMessage = if (isPublic) "HTTPS tunnel connected" else "Local MCP server connected",
                                     history = emptyList(),
                                     lastLatencyMs = null,
                                     avgLatencyMs = null,
@@ -809,14 +820,21 @@ class MainViewModel(
                                     maxLatencyMs = null
                                 )
                             } else {
-                                current.copy(targetBaseUrl = baseUrl, isPublicTunnel = isPublic)
+                                current.copy(
+                                    targetBaseUrl = baseUrl,
+                                    isPublicTunnel = isPublic,
+                                    health = ConnectionHealthState.ONLINE,
+                                    isProbing = false,
+                                    consecutiveFailures = 0,
+                                    lastMessage = if (isPublic) "HTTPS tunnel connected" else "Local MCP server connected"
+                                )
                             }
                         }
-                        if (endpointChanged && baseUrl.startsWith("http")) {
+                        if (baseUrl.startsWith("http") && (endpointChanged || tunnelStatus == TunnelStatus.CONNECTED)) {
                             lastProbedEndpoint = baseUrl
                             delay(650L)
                             TunnelLatencyTester.warmUp(baseUrl)
-                            executeSingleTunnelProbe()
+                            executeSingleTunnelProbe(silent = true)
                         }
                     }
                 }
@@ -831,13 +849,14 @@ class MainViewModel(
                 val probe = _tunnelProbeState.value
                 val st = runtimeStats.value
                 val cfg = config.value
+                if (st.tunnelStatus == TunnelStatus.CONNECTING) continue
                 val activeUrl = cfg.effectiveBaseUrl(st.localIp, st.liveTunnelUrl)
                 val hasTarget = (st.isRunning || cfg.hasPublicHttpsUrl(st.liveTunnelUrl)) &&
                     activeUrl.startsWith("http")
                 if (!hasTarget) continue
 
                 if (probe.autoMonitorEnabled && !probe.isProbing) {
-                    executeSingleTunnelProbe()
+                    executeSingleTunnelProbe(silent = true)
                     quietWarmTicks = 0
                 } else {
                     quietWarmTicks++
@@ -1040,7 +1059,7 @@ class MainViewModel(
         }
     }
 
-    private suspend fun executeSingleTunnelProbe() {
+    private suspend fun executeSingleTunnelProbe(silent: Boolean = false) {
         val cfg = config.value
         val st = runtimeStats.value
         val targetBase = cfg.effectiveBaseUrl(st.localIp, st.liveTunnelUrl)
@@ -1050,8 +1069,12 @@ class MainViewModel(
             it.copy(
                 targetBaseUrl = targetBase,
                 isPublicTunnel = isPublic,
-                isProbing = true,
-                health = ConnectionHealthState.CHECKING
+                isProbing = !silent,
+                health = if (silent && (st.tunnelStatus == TunnelStatus.CONNECTED || it.health == ConnectionHealthState.ONLINE)) {
+                    ConnectionHealthState.ONLINE
+                } else {
+                    ConnectionHealthState.CHECKING
+                }
             )
         }
 
@@ -1059,7 +1082,13 @@ class MainViewModel(
         _tunnelProbeState.update { current ->
             val updatedHistory = (current.history + sample).takeLast(20)
             val validLatencies = updatedHistory.mapNotNull { if (it.reachable) it.latencyMs else null }
-            val nextHealth = TunnelLatencyTester.classifyHealth(sample, isPublic)
+            val nextFailures = if (sample.reachable) 0 else current.consecutiveFailures + 1
+            val classifiedHealth = TunnelLatencyTester.classifyHealth(sample, isPublic)
+            val nextHealth = if (silent && !sample.reachable && runtimeStats.value.tunnelStatus == TunnelStatus.CONNECTED && nextFailures < 3) {
+                ConnectionHealthState.ONLINE
+            } else {
+                classifiedHealth
+            }
             val sortedValid = validLatencies.sorted()
             val p95 = if (sortedValid.isNotEmpty()) {
                 val idx = ((sortedValid.size - 1) * 0.95f).toInt().coerceIn(0, sortedValid.lastIndex)
@@ -1076,13 +1105,12 @@ class MainViewModel(
             }
             val nextTotal = current.totalProbes + 1
             val nextSuccess = current.successfulProbes + if (sample.reachable) 1 else 0
-            val nextFailures = if (sample.reachable) 0 else current.consecutiveFailures + 1
             current.copy(
                 targetBaseUrl = targetBase,
                 isPublicTunnel = isPublic,
                 health = nextHealth,
                 isProbing = false,
-                lastLatencyMs = sample.latencyMs,
+                lastLatencyMs = sample.latencyMs ?: current.lastLatencyMs,
                 avgLatencyMs = if (validLatencies.isNotEmpty()) validLatencies.sum() / validLatencies.size else null,
                 minLatencyMs = validLatencies.minOrNull(),
                 maxLatencyMs = validLatencies.maxOrNull(),
@@ -1227,6 +1255,14 @@ class MainViewModel(
         enableTurbo: Boolean,
         restartTunnel: Boolean
     ) {
+        val prevCfg = config.value
+        val prevStats = runtimeStats.value
+        val alreadyConnectedOnSameRelay = prevStats.tunnelStatus == TunnelStatus.CONNECTED &&
+            prevCfg.tunnelMode == TunnelMode.BUILT_IN_HTTPS &&
+            prevCfg.turboRelayHost.ifBlank { BuiltInTunnelClient.DEFAULT_RELAY_HOST }
+                .equals(winner.relayHost, ignoreCase = true) &&
+            prevCfg.turboRelayIp.equals(winner.resolvedIp.orEmpty(), ignoreCase = true)
+
         val markedCandidates = candidates.map { it.copy(isSelected = it.id == winner.id) }
         settingsRepo.saveConfig { current ->
             val stored = BuiltInTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
@@ -1259,7 +1295,7 @@ class MainViewModel(
                 statusMessage = "Turbo locked: ${winner.regionLabel} (${winner.latencyMs ?: "--"}ms)"
             )
         }
-        if (restartTunnel) {
+        if (restartTunnel && !alreadyConnectedOnSameRelay) {
             McpServerService.switchTunnelRelay(appContext)
         }
     }

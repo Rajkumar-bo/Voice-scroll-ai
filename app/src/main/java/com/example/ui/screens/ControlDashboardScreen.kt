@@ -719,8 +719,8 @@ private fun ServerPowerHeroCard(
                 ) {
                     Text(
                         text = when {
-                            config.hasPublicHttpsUrl(stats.liveTunnelUrl) -> "HTTPS TUNNEL LIVE"
-                            stats.tunnelStatus == TunnelStatus.CONNECTING -> "TUNNELING..."
+                            config.hasPublicHttpsUrl(stats.liveTunnelUrl) -> "CONNECTED"
+                            stats.tunnelStatus == TunnelStatus.CONNECTING -> "CONNECTING..."
                             else -> config.authMode.label
                         },
                         style = MaterialTheme.typography.labelSmall,
