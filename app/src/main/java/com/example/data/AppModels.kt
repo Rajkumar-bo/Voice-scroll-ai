@@ -667,22 +667,11 @@ data class ServerConfig(
         )
     }
 
-    fun normalizedPersistentRelayBase(): String {
-        val raw = persistentRelayUrl.trim().trimEnd('/')
-        if (raw.isBlank()) return ""
-        val withScheme = when {
-            raw.startsWith("https://", ignoreCase = true) -> raw
-            raw.startsWith("http://", ignoreCase = true) -> raw
-            raw.startsWith("wss://", ignoreCase = true) -> "https://" + raw.removePrefix("wss://")
-            raw.startsWith("ws://", ignoreCase = true) -> "http://" + raw.removePrefix("ws://")
-            else -> "https://$raw"
-        }
-        return withScheme
-            .removeSuffix("/_relay/connect")
-            .removeSuffix("/mcp")
-            .removeSuffix("/sse")
-            .trimEnd('/')
-    }
+    fun normalizedPersistentRelayBase(): String =
+        normalizePublicHttpsUrl(persistentRelayUrl)
+
+    fun normalizedCustomPublicBase(): String =
+        normalizePublicHttpsUrl(customPublicUrl)
 
     fun persistentRelayWebSocketUrl(): String {
         val base = normalizedPersistentRelayBase()
@@ -711,26 +700,26 @@ data class ServerConfig(
 
     fun effectiveBaseUrl(localIp: String, liveTunnelUrl: String = ""): String {
         if (tunnelMode == TunnelMode.PERSISTENT_RELAY) {
-            val activeRelay = liveTunnelUrl.trim().trimEnd('/')
-            if (activeRelay.startsWith("http")) return activeRelay
+            val activeRelay = normalizePublicHttpsUrl(liveTunnelUrl)
+            if (activeRelay.startsWith("https://") || activeRelay.startsWith("http://")) return activeRelay
             val configuredRelay = normalizedPersistentRelayBase()
-            if (configuredRelay.startsWith("http")) return configuredRelay
+            if (configuredRelay.startsWith("https://") || configuredRelay.startsWith("http://")) return configuredRelay
         }
-        val activeBuiltIn = liveTunnelUrl.trim().trimEnd('/')
-        if (tunnelMode == TunnelMode.BUILT_IN_HTTPS && activeBuiltIn.startsWith("http")) {
+        val activeBuiltIn = normalizePublicHttpsUrl(liveTunnelUrl)
+        if (tunnelMode == TunnelMode.BUILT_IN_HTTPS && activeBuiltIn.startsWith("https://")) {
             return activeBuiltIn
         }
         if (tunnelMode == TunnelMode.BUILT_IN_HTTPS && lockServerUrl) {
             val pinned = pinnedTunnelBaseUrl()
             if (pinned.isNotBlank()) return pinned
         }
-        val trimmed = customPublicUrl.trim().trimEnd('/')
+        val normalizedCustom = normalizedCustomPublicBase()
         if (tunnelMode != TunnelMode.LOCAL_LAN &&
             tunnelMode != TunnelMode.BUILT_IN_HTTPS &&
             tunnelMode != TunnelMode.PERSISTENT_RELAY &&
-            trimmed.startsWith("http")
+            (normalizedCustom.startsWith("https://") || normalizedCustom.startsWith("http://"))
         ) {
-            return trimmed
+            return normalizedCustom
         }
         val host = if (bindAllInterfaces && localIp.isNotBlank()) localIp else "127.0.0.1"
         return "http://$host:$port"
@@ -739,12 +728,32 @@ data class ServerConfig(
     fun hasPublicHttpsUrl(liveTunnelUrl: String = ""): Boolean {
         return when (tunnelMode) {
             TunnelMode.PERSISTENT_RELAY ->
-                liveTunnelUrl.trim().startsWith("https://") ||
+                normalizePublicHttpsUrl(liveTunnelUrl).startsWith("https://") ||
                     normalizedPersistentRelayBase().startsWith("https://")
-            TunnelMode.BUILT_IN_HTTPS -> liveTunnelUrl.trim().startsWith("https://")
+            TunnelMode.BUILT_IN_HTTPS ->
+                normalizePublicHttpsUrl(liveTunnelUrl).startsWith("https://")
             TunnelMode.LOCAL_LAN -> false
-            else -> customPublicUrl.trim().startsWith("https://")
+            else -> normalizedCustomPublicBase().startsWith("https://")
         }
+    }
+
+    /**
+     * Returns a verified https://.../mcp URL suitable for Claude.ai / Claude Mobile / Claude Connectors
+     * (which strictly reject http:// URLs), or null if no public HTTPS endpoint is currently live.
+     */
+    fun claudeHttpsMcpEndpoint(liveTunnelUrl: String = ""): String? {
+        if (!hasPublicHttpsUrl(liveTunnelUrl)) return null
+        val base = effectiveBaseUrl("", liveTunnelUrl)
+        return if (base.startsWith("https://", ignoreCase = true)) "$base/mcp" else null
+    }
+
+    /**
+     * Returns a verified https://.../sse URL when a public HTTPS tunnel is live, or null otherwise.
+     */
+    fun claudeHttpsSseEndpoint(liveTunnelUrl: String = ""): String? {
+        if (!hasPublicHttpsUrl(liveTunnelUrl)) return null
+        val base = effectiveBaseUrl("", liveTunnelUrl)
+        return if (base.startsWith("https://", ignoreCase = true)) "$base/sse" else null
     }
 
     fun endpointDurability(liveTunnelUrl: String = ""): EndpointDurability {
@@ -761,7 +770,7 @@ data class ServerConfig(
             TunnelMode.CLOUDFLARE, TunnelMode.NGROK, TunnelMode.CUSTOM_E2E -> when {
                 candidate.contains(".loca.lt") -> EndpointDurability.TEMPORARY_LOCA_LT
                 candidate.contains(".trycloudflare.com") -> EndpointDurability.TEMPORARY_QUICK_TUNNEL
-                customPublicUrl.trim().startsWith("https://") -> EndpointDurability.PERMANENT_CUSTOM_HTTPS
+                normalizedCustomPublicBase().startsWith("https://") -> EndpointDurability.PERMANENT_CUSTOM_HTTPS
                 else -> EndpointDurability.LOCAL_LAN_ONLY
             }
         }
@@ -778,6 +787,47 @@ data class ServerConfig(
 
     fun sseEndpoint(localIp: String, liveTunnelUrl: String = ""): String =
         "${effectiveBaseUrl(localIp, liveTunnelUrl)}/sse"
+
+    companion object {
+        private val PRIVATE_HOST_REGEX = Regex(
+            pattern = "^(localhost|127\\..+|10\\..+|192\\.168\\..+|172\\.(1[6-9]|2\\d|3[0-1])\\..+|\\[::1\\]|.+\\.local)$",
+            option = RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * Normalizes any public tunnel/relay/custom URL to https:// so MCP clients like Claude
+         * (which strictly enforce HTTPS in the MCP Server URL field) never receive an http:// URL
+         * for a public domain. Local/LAN IP hosts keep http://.
+         */
+        fun normalizePublicHttpsUrl(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            if (trimmed.isBlank()) return ""
+            val rawWithoutScheme = when {
+                trimmed.startsWith("https://", ignoreCase = true) -> trimmed.substring(8)
+                trimmed.startsWith("http://", ignoreCase = true) -> trimmed.substring(7)
+                trimmed.startsWith("wss://", ignoreCase = true) -> trimmed.substring(6)
+                trimmed.startsWith("ws://", ignoreCase = true) -> trimmed.substring(5)
+                else -> trimmed
+            }
+            val authority = rawWithoutScheme.substringBefore('/').trim()
+            if (authority.isBlank()) return ""
+            val hostOnly = authority.substringBefore(':').lowercase()
+            val isExplicitHttp = trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("ws://", ignoreCase = true)
+            val scheme = if (isExplicitHttp && PRIVATE_HOST_REGEX.matches(hostOnly)) {
+                "http://"
+            } else {
+                "https://"
+            }
+            val cleaned = "$scheme$rawWithoutScheme"
+                .trimEnd('/')
+                .removeSuffix("/_relay/connect")
+                .removeSuffix("/mcp")
+                .removeSuffix("/sse")
+                .trimEnd('/')
+            return cleaned
+        }
+    }
 }
 
 data class McpToolDescriptor(

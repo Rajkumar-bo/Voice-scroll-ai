@@ -797,18 +797,19 @@ private fun ServerPowerHeroCard(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = when {
-                                isHttpsLive && config.lockServerUrl -> "LOCKED HTTPS TUNNEL URL (SAME URL AFTER RESTART)"
+                                isHttpsLive && config.lockServerUrl -> "LOCKED HTTPS TUNNEL URL (CLAUDE READY)"
                                 isHttpsLive -> "PUBLIC HTTPS TUNNEL URL (CLAUDE / GEMINI / CHATGPT)"
                                 stats.tunnelStatus == TunnelStatus.CONNECTING && config.lockServerUrl && config.tunnelSubdomain.isNotBlank() ->
-                                    "RECLAIMING LOCKED PERMANENT URL..."
-                                stats.tunnelStatus == TunnelStatus.CONNECTING -> "CREATING PUBLIC HTTPS TUNNEL URL..."
-                                config.tunnelMode == TunnelMode.BUILT_IN_HTTPS && config.lockServerUrl && config.tunnelSubdomain.isNotBlank() ->
-                                    "LOCKED PERMANENT URL (START SERVER TO GO LIVE)"
-                                config.tunnelMode == TunnelMode.BUILT_IN_HTTPS -> "LOCAL URL (START SERVER FOR HTTPS TUNNEL)"
-                                else -> "MCP ENDPOINT (${config.tunnelMode.label.uppercase()})"
+                                    "RECLAIMING LOCKED HTTPS URL..."
+                                stats.tunnelStatus == TunnelStatus.CONNECTING -> "STARTING PUBLIC HTTPS URL FOR CLAUDE..."
+                                else -> stringResource(R.string.claude_https_http_only_label)
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isHttpsLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = when {
+                                isHttpsLive -> MaterialTheme.colorScheme.secondary
+                                stats.tunnelStatus == TunnelStatus.CONNECTING -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.error
+                            }
                         )
                         Spacer(Modifier.height(2.dp))
                         if (stats.tunnelStatus == TunnelStatus.CONNECTING) {
@@ -851,6 +852,66 @@ private fun ServerPowerHeroCard(
                             contentDescription = "Copy MCP tunnel URL",
                             tint = if (isHttpsLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
                         )
+                    }
+                }
+            }
+
+            if (!isHttpsLive && stats.tunnelStatus != TunnelStatus.CONNECTING) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_https_required_banner")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.claude_https_required_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.claude_https_required_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Button(
+                            onClick = onEnableKeylessClaude,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .press3D()
+                                .testTag("dashboard_enable_https_claude_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.claude_https_enable_btn),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }

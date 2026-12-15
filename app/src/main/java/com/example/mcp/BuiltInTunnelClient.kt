@@ -1323,14 +1323,22 @@ class BuiltInTunnelClient {
         }
 
         val json = JSONObject(responseBody)
-        val assignedUrl = json.optString("url").trim().trimEnd('/')
+        val rawAssignedUrl = json.optString("url").trim().trimEnd('/')
         val remotePort = json.optInt("port", -1)
         // Strictly honor the relay's max_conn_count (e.g. localtunnel.me sets 2) so excess worker sockets
         // are never reset by the server and never trigger false reconnect loops.
         val maxConn = json.optInt("max_conn_count", DEFAULT_WORKERS).coerceIn(MIN_WORKERS, MAX_WORKERS)
 
-        if (!assignedUrl.startsWith("http") || remotePort !in 1..65535) {
+        if (!rawAssignedUrl.startsWith("http") || remotePort !in 1..65535) {
             throw IllegalStateException("Unexpected tunnel relay response: ${responseBody.take(120)}")
+        }
+        // Even when lease negotiation fell back to http://loca.lt or http://localtunnel.me to bypass
+        // carrier TLS resets, the public tunnel endpoint is always served over HTTPS. Always upgrade
+        // to https:// so Claude's MCP Server URL validator never rejects the tunnel URL.
+        val assignedUrl = if (rawAssignedUrl.startsWith("http://", ignoreCase = true)) {
+            "https://" + rawAssignedUrl.substring(7)
+        } else {
+            rawAssignedUrl
         }
 
         if (enforceExact) {

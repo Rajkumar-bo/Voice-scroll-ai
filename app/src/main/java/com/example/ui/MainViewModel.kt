@@ -3714,35 +3714,68 @@ class MainViewModel(
         }
     }
 
-    fun optimizeForClaude(useTunnel: Boolean = false) {
+    fun optimizeForClaude(useTunnel: Boolean = true) {
         viewModelScope.launch {
+            var shouldStartManagedTunnel = false
             settingsRepo.saveConfig { current ->
+                val hasConfiguredPermanentRelay =
+                    current.tunnelMode == TunnelMode.PERSISTENT_RELAY &&
+                        current.normalizedPersistentRelayBase().startsWith("https://")
+                val hasConfiguredCustomHttps =
+                    (current.tunnelMode == TunnelMode.CLOUDFLARE ||
+                        current.tunnelMode == TunnelMode.NGROK ||
+                        current.tunnelMode == TunnelMode.CUSTOM_E2E) &&
+                        current.normalizedCustomPublicBase().startsWith("https://")
+
+                val targetTunnelMode = when {
+                    !useTunnel -> current.tunnelMode
+                    hasConfiguredPermanentRelay -> {
+                        shouldStartManagedTunnel = true
+                        TunnelMode.PERSISTENT_RELAY
+                    }
+                    hasConfiguredCustomHttps -> {
+                        // Preserve user's permanent Cloudflare/ngrok/Tailscale HTTPS domain
+                        current.tunnelMode
+                    }
+                    else -> {
+                        // LOCAL_LAN or unconfigured relay/custom mode -> activate built-in HTTPS tunnel
+                        // so Claude's MCP Server URL field receives a real https://.../mcp URL.
+                        shouldStartManagedTunnel = true
+                        TunnelMode.BUILT_IN_HTTPS
+                    }
+                }
+                val storedSub = BuiltInTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
+                val effectiveSub = if (targetTunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                    when {
+                        storedSub.isNotBlank() -> storedSub
+                        current.lockServerUrl -> settingsRepo.generateStableSubdomain()
+                        else -> settingsRepo.generateStableSubdomain()
+                    }
+                } else {
+                    storedSub
+                }
                 current.copy(
                     authMode = AuthMode.OPEN_LAN,
-                    bindAllInterfaces = true
+                    bindAllInterfaces = true,
+                    tunnelMode = targetTunnelMode,
+                    tunnelSubdomain = effectiveSub
                 )
             }
             if (!AppStateRegistry.runtimeStats.value.isRunning) {
                 McpServerService.start(appContext)
             }
-            if (useTunnel && AppStateRegistry.runtimeStats.value.tunnelStatus != TunnelStatus.CONNECTED) {
-                McpServerService.startTunnel(appContext)
+            if (shouldStartManagedTunnel) {
+                val stats = AppStateRegistry.runtimeStats.value
+                val liveHttps = stats.liveTunnelUrl.trim().startsWith("https://")
+                if (stats.tunnelStatus != TunnelStatus.CONNECTED || !liveHttps) {
+                    McpServerService.startTunnel(appContext)
+                }
             }
         }
     }
 
     fun enableKeylessClaudeAccess() {
-        viewModelScope.launch {
-            settingsRepo.saveConfig { current ->
-                current.copy(
-                    authMode = AuthMode.OPEN_LAN,
-                    bindAllInterfaces = true
-                )
-            }
-            if (!AppStateRegistry.runtimeStats.value.isRunning) {
-                McpServerService.start(appContext)
-            }
-        }
+        optimizeForClaude(useTunnel = true)
     }
 
     fun regenerateBearerToken() {
@@ -3797,7 +3830,7 @@ class MainViewModel(
 
     fun updateTunnelConfig(mode: TunnelMode, publicUrl: String, subdomain: String = config.value.tunnelSubdomain) {
         viewModelScope.launch {
-            val cleanUrl = publicUrl.trim()
+            val cleanUrl = if (publicUrl.isBlank()) "" else ServerConfig.normalizePublicHttpsUrl(publicUrl)
             val requestedSub = BuiltInTunnelClient.sanitizeSubdomain(subdomain)
             settingsRepo.saveConfig { current ->
                 val stored = BuiltInTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
@@ -3835,7 +3868,7 @@ class MainViewModel(
         connectNow: Boolean = true
     ) {
         viewModelScope.launch {
-            val cleanUrl = relayUrl.trim()
+            val cleanUrl = if (relayUrl.isBlank()) "" else ServerConfig.normalizePublicHttpsUrl(relayUrl)
             val cleanSecret = relaySecret.trim().ifBlank { settingsRepo.generateRelaySecret() }
             settingsRepo.saveConfig { current ->
                 current.copy(

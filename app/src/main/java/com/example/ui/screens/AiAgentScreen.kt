@@ -403,14 +403,35 @@ fun AiAgentScreen(
                     }
 
                     if (config.activeAiProvider == AiProvider.CLAUDE_API && config.claudeApiKey.isBlank()) {
-                        val keylessEndpoint = config.mcpEndpoint(stats.localIp, stats.liveTunnelUrl)
+                        val httpsEndpoint = config.claudeHttpsMcpEndpoint(stats.liveTunnelUrl)
+                        var pendingHttpsCopy by remember { mutableStateOf(false) }
+                        val startingHttpsToast = stringResource(R.string.claude_https_starting_toast)
+                        val autoCopiedToast = stringResource(R.string.claude_https_autocopied_toast)
+
+                        LaunchedEffect(httpsEndpoint, pendingHttpsCopy) {
+                            if (pendingHttpsCopy && httpsEndpoint != null) {
+                                pendingHttpsCopy = false
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("No-Key Claude HTTPS MCP URL", httpsEndpoint))
+                                Toast.makeText(context, autoCopiedToast, Toast.LENGTH_LONG).show()
+                            }
+                        }
+
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("agent_claude_nokey_banner"),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            color = if (httpsEndpoint != null) {
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                            },
                             shape = MaterialTheme.shapes.medium,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f))
+                            border = BorderStroke(
+                                1.dp,
+                                if (httpsEndpoint != null) MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
+                                else MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                            )
                         ) {
                             Column(
                                 modifier = Modifier.padding(10.dp),
@@ -423,18 +444,28 @@ fun AiAgentScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.Link,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.secondary,
+                                        tint = if (httpsEndpoint != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Text(
-                                        text = stringResource(R.string.claude_nokey_banner_title),
+                                        text = stringResource(
+                                            if (httpsEndpoint != null) R.string.claude_nokey_banner_title
+                                            else R.string.claude_https_required_title
+                                        ),
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        color = if (httpsEndpoint != null) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        }
                                     )
                                 }
                                 Text(
-                                    text = stringResource(R.string.claude_nokey_banner_body),
+                                    text = stringResource(
+                                        if (httpsEndpoint != null) R.string.claude_nokey_banner_body
+                                        else R.string.claude_https_required_body
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -446,13 +477,18 @@ fun AiAgentScreen(
                                     Button(
                                         onClick = {
                                             onConnectClaudeNoKey()
-                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            cm.setPrimaryClip(ClipData.newPlainText("No-Key Claude MCP URL", keylessEndpoint))
-                                            Toast.makeText(
-                                                context,
-                                                "No-Key Claude MCP enabled & URL copied!",
-                                                Toast.LENGTH_LONG
-                                            ).show()
+                                            if (httpsEndpoint != null) {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cm.setPrimaryClip(ClipData.newPlainText("No-Key Claude HTTPS MCP URL", httpsEndpoint))
+                                                Toast.makeText(
+                                                    context,
+                                                    "No-Key HTTPS MCP URL copied for Claude!",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            } else {
+                                                pendingHttpsCopy = true
+                                                Toast.makeText(context, startingHttpsToast, Toast.LENGTH_LONG).show()
+                                            }
                                         },
                                         modifier = Modifier
                                             .weight(1f)
@@ -466,7 +502,10 @@ fun AiAgentScreen(
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text(
-                                            text = stringResource(R.string.claude_nokey_copy_btn),
+                                            text = stringResource(
+                                                if (httpsEndpoint != null) R.string.claude_https_copy_btn
+                                                else R.string.claude_https_start_btn
+                                            ),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )

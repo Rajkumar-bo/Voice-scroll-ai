@@ -729,4 +729,17 @@
     <string name="claude_nokey_ready_badge">No API Key (Ready)</string>
     <string name="claude_nokey_web_hint">Leave API Key and OAuth Client ID/Secret blank in Claude.ai -&gt; Settings -&gt; Connectors -&gt; Add custom connector.</string>
     <string name="claude_nokey_dashboard_btn">No-Key MCP</string>
+
+    <!-- Claude HTTPS Required Fix -->
+    <string name="claude_https_required_title">HTTPS Required for Claude MCP Server URL</string>
+    <string name="claude_https_required_body">Claude rejects http:// local IP addresses in the MCP Server URL box. Tap below to activate a live https://.../mcp URL with No API Key mode.</string>
+    <string name="claude_https_enable_btn">Enable HTTPS URL for Claude</string>
+    <string name="claude_https_connecting_btn">Starting HTTPS URL…</string>
+    <string name="claude_https_ready_label">CLAUDE HTTPS MCP ENDPOINT (VERIFIED)</string>
+    <string name="claude_https_http_only_label">LOCAL HTTP ONLY (CLAUDE REQUIRES HTTPS)</string>
+    <string name="claude_https_starting_toast">Starting HTTPS tunnel for Claude — your https://.../mcp URL will copy automatically once live!</string>
+    <string name="claude_https_autocopied_toast">HTTPS MCP URL is live &amp; copied for Claude!</string>
+    <string name="claude_https_web_placeholder">No live https:// URL yet. Tap Enable HTTPS URL for Claude above — Claude will reject http:// LAN addresses.</string>
+    <string name="claude_https_copy_btn">Copy HTTPS MCP URL</string>
+    <string name="claude_https_start_btn">Start HTTPS for Claude</string>
 </resources>

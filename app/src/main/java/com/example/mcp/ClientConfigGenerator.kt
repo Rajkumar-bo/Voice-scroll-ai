@@ -58,6 +58,19 @@ object ClientConfigGenerator {
         }
     }
 
+    /**
+     * Returns a verified https://.../mcp URL for Claude.ai / Claude Mobile Connectors,
+     * or null when only an http:// LAN address is currently active.
+     */
+    fun claudeHttpsMcpUrl(config: ServerConfig, liveTunnelUrl: String = ""): String? {
+        val httpsMcp = config.claudeHttpsMcpEndpoint(liveTunnelUrl) ?: return null
+        return if (config.authMode == AuthMode.OPEN_LAN) {
+            httpsMcp
+        } else {
+            "$httpsMcp?token=${config.bearerToken}"
+        }
+    }
+
     fun buildClientGuides(
         config: ServerConfig,
         localIp: String,
@@ -66,16 +79,17 @@ object ClientConfigGenerator {
         val endpoint = config.mcpEndpoint(localIp, liveTunnelUrl)
         val sseUrl = claudeSseUrl(config, localIp, liveTunnelUrl)
         val mcpUrl = claudeMcpUrl(config, localIp, liveTunnelUrl)
-        val hasPublicHttps = config.hasPublicHttpsUrl(liveTunnelUrl)
+        val httpsClaudeUrl = claudeHttpsMcpUrl(config, liveTunnelUrl)
+        val hasPublicHttps = httpsClaudeUrl != null
 
         val durability = config.endpointDurability(liveTunnelUrl)
         val httpsHint = when {
             hasPublicHttps && !durability.isTemporary ->
-                "Permanent HTTPS endpoint is LIVE (${durability.badge}) — paste the URL below directly into the connector."
+                "Permanent HTTPS endpoint is LIVE (${durability.badge}) — paste the https:// URL below directly into Claude."
             hasPublicHttps && durability.isTemporary ->
-                "Currently using temporary loca.lt tunnel — switch to Permanent Cloud Relay or Cloudflare Named Tunnel for 24/7 uptime."
+                "HTTPS tunnel is LIVE (${durability.badge}) — accepted by Claude now. Switch to Permanent Cloud Relay or Cloudflare Named Tunnel for 24/7 uptime."
             else ->
-                "For cloud AI (Claude.ai Web or ChatGPT), connect a Permanent Cloud Relay / Cloudflare Named Tunnel or start the tunnel."
+                "HTTPS REQUIRED: Claude's MCP Server URL field strictly rejects http:// LAN addresses. Tap 'Enable HTTPS URL for Claude' above (or configure a Permanent Cloud Relay) to get a live https://.../mcp URL."
         }
 
         return listOf(
@@ -138,20 +152,25 @@ object ClientConfigGenerator {
             ),
             ClientGuideSnippet(
                 id = "claude_ai",
-                clientName = "Claude.ai & Claude Mobile (No-Key Connector)",
-                subtitle = "Paste HTTPS URL into Settings -> Connectors -> Add custom connector (leave API Key / OAuth blank)",
+                clientName = "Claude.ai & Claude Mobile (HTTPS No-Key Connector)",
+                subtitle = "Requires https:// URL — Settings -> Connectors -> Add custom connector (leave API Key / OAuth blank)",
                 steps = listOf(
                     httpsHint,
                     "In Claude.ai (Web browser or Mobile app), open Settings -> Connectors -> Add custom connector.",
-                    "Paste the URL below into the Connector URL field and leave OAuth Client ID / Secret and API Key blank.",
+                    "Paste the https:// URL below into the MCP Server URL field and leave OAuth Client ID / Secret and API Key blank.",
                     if (config.authMode == AuthMode.OPEN_LAN) {
                         "No API Key (Direct) mode is active — Claude will connect immediately with zero API key!"
                     } else {
                         "Tip: Switch Auth Mode to 'No API Key (Direct)' or paste the URL below (token embedded) so Claude never asks for an API key."
                     }
                 ),
-                snippetLabel = if (config.authMode == AuthMode.OPEN_LAN) "Claude.ai No-Key Connector URL (/mcp)" else "Claude.ai Connector URL (/mcp)",
-                snippetContent = mcpUrl
+                snippetLabel = when {
+                    !hasPublicHttps -> "HTTPS Required — Start HTTPS Tunnel First"
+                    config.authMode == AuthMode.OPEN_LAN -> "Claude.ai HTTPS No-Key Connector URL (/mcp)"
+                    else -> "Claude.ai HTTPS Connector URL (/mcp)"
+                },
+                snippetContent = httpsClaudeUrl
+                    ?: "# HTTPS required by Claude. Tap 'Enable HTTPS URL for Claude' above to start your https://.../mcp endpoint."
             ),
             ClientGuideSnippet(
                 id = "adb_usb_reverse",
@@ -344,21 +363,11 @@ object ClientConfigGenerator {
             }
 
             // Step 4: If a public HTTPS tunnel is configured/live, test end-to-end Claude MCP initialize over it
-            val publicBase = when {
-                config.tunnelMode == TunnelMode.PERSISTENT_RELAY ->
-                    liveTunnelUrl.trim().trimEnd('/').takeIf { it.startsWith("https://") }
-                        ?: config.normalizedPersistentRelayBase().takeIf { it.startsWith("https://") }.orEmpty()
-                config.tunnelMode == TunnelMode.BUILT_IN_HTTPS && liveTunnelUrl.startsWith("https://") ->
-                    liveTunnelUrl.trimEnd('/')
-                config.tunnelMode != TunnelMode.LOCAL_LAN && !config.isManagedOnDeviceTunnel() &&
-                    config.customPublicUrl.trim().startsWith("https://") ->
-                    config.customPublicUrl.trim().trimEnd('/')
-                else -> ""
-            }
-            val tunnelNote = if (publicBase.isNotBlank()) {
+            val publicMcpUrl = config.claudeHttpsMcpEndpoint(liveTunnelUrl).orEmpty()
+            val tunnelNote = if (publicMcpUrl.isNotBlank()) {
                 val pubStart = System.currentTimeMillis()
                 val pubReq = Request.Builder()
-                    .url("$publicBase/mcp")
+                    .url(publicMcpUrl)
                     .addHeader("Content-Type", "application/json")
                     .addHeader("Accept", "application/json, text/event-stream")
                     .addHeader("User-Agent", "Claude-MCP-Diagnostic/1.0")
@@ -387,7 +396,7 @@ object ClientConfigGenerator {
                     " | WARN: Public tunnel unreachable (${err.localizedMessage ?: "timeout"})"
                 }
             } else {
-                ""
+                " | HTTP only (tap Enable HTTPS URL for Claude)"
             }
 
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
