@@ -590,18 +590,18 @@ object TurboRelayManager {
         ),
         RelaySeed(
             id = "cf_doh_edge",
-            regionLabel = "Cloudflare DoH Edge Route",
+            regionLabel = "Cloudflare DoH Edge Route (loca.lt)",
             routeBadge = "1.1.1.1 EDGE",
-            relayHost = BuiltInTunnelClient.DEFAULT_RELAY_HOST,
-            dohResolverUrl = "https://1.1.1.1/dns-query?name=localtunnel.me&type=A",
+            relayHost = BuiltInTunnelClient.ALT_HTTPS_RELAY_HOST,
+            dohResolverUrl = "https://1.1.1.1/dns-query?name=loca.lt&type=A",
             preferIpv4Only = true
         ),
         RelaySeed(
             id = "google_doh_edge",
-            regionLabel = "Google DoH Edge Route",
+            regionLabel = "Google DoH Edge Route (loca.lt)",
             routeBadge = "8.8.8.8 EDGE",
-            relayHost = BuiltInTunnelClient.DEFAULT_RELAY_HOST,
-            dohResolverUrl = "https://dns.google/resolve?name=localtunnel.me&type=A",
+            relayHost = BuiltInTunnelClient.ALT_HTTPS_RELAY_HOST,
+            dohResolverUrl = "https://8.8.8.8/resolve?name=loca.lt&type=A",
             preferIpv4Only = true
         )
     )
