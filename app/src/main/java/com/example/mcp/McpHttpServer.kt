@@ -31,6 +31,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPOutputStream
@@ -76,6 +77,20 @@ class McpHttpServer(
     private val sseStreams = ConcurrentHashMap<String, OutputStream>()
     private val activeClientSockets = ConcurrentHashMap.newKeySet<Socket>()
     private val sharedWorkspaceFiles by lazy { WorkspaceFileManager(appContext) }
+    @Volatile private var cachedAiBackend: AutonomousWorkflowEngine.WorkflowBackend? = null
+    @Volatile private var cachedAiBackendAtMs: Long = 0L
+
+    private fun fastAiBackend(): AutonomousWorkflowEngine.WorkflowBackend {
+        val now = System.currentTimeMillis()
+        val existing = cachedAiBackend
+        if (existing != null && now - cachedAiBackendAtMs < 15_000L) {
+            return existing
+        }
+        return AutonomousWorkflowEngine.resolveBackend(appContext).also {
+            cachedAiBackend = it
+            cachedAiBackendAtMs = now
+        }
+    }
 
     fun isRunningOn(port: Int, bindAllInterfaces: Boolean): Boolean = synchronized(lifecycleLock) {
         val expectedHost = if (bindAllInterfaces) "0.0.0.0" else "127.0.0.1"
@@ -258,6 +273,7 @@ class McpHttpServer(
                 var keepOpen = keepAlive
                 dispatchHttpRequest(
                     socket = socket,
+                    input = input,
                     output = output,
                     method = method,
                     path = path,
@@ -283,6 +299,7 @@ class McpHttpServer(
      */
     private suspend fun dispatchHttpRequest(
         socket: Socket,
+        input: BufferedInputStream,
         output: OutputStream,
         method: String,
         path: String,
@@ -402,13 +419,31 @@ class McpHttpServer(
                     writeResponse(output, 200, "OK", "text/html; charset=utf-8", html)
                 }
 
+                (path == "/ws/ping" || path == "/ws") && method == "GET" &&
+                    headers["upgrade"]?.equals("websocket", ignoreCase = true) == true &&
+                    !headers["sec-websocket-key"].isNullOrBlank() -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    onForceClose()
+                    val wsKey = headers["sec-websocket-key"].orEmpty().trim()
+                    serveWebSocketPingSession(
+                        socket = socket,
+                        input = input,
+                        output = output,
+                        wsKey = wsKey
+                    )
+                }
+
                 path == "/health" && method == "GET" -> {
                     val config = AppStateRegistry.config.value
                     val activeWf = AutonomousWorkflowEngine.listWorkflows().count {
                         it.status == WorkflowRunStatus.QUEUED || it.status == WorkflowRunStatus.RUNNING
                     }
                     val vfsState = AppStateRegistry.vfsState.value
-                    val aiBackend = AutonomousWorkflowEngine.resolveBackend(appContext)
+                    val aiBackend = fastAiBackend()
                     val payload = JSONObject().apply {
                         put("status", "ok")
                         put("server", McpJsonRpcHandler.SERVER_NAME)
@@ -1470,6 +1505,171 @@ class McpHttpServer(
                 }
             }
             .toMap()
+    }
+
+    private fun serveWebSocketPingSession(
+        socket: Socket,
+        input: BufferedInputStream,
+        output: OutputStream,
+        wsKey: String
+    ) {
+        val magic = "${wsKey}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        val acceptHash = MessageDigest.getInstance("SHA-1").digest(magic.toByteArray(Charsets.US_ASCII))
+        val acceptKey = Base64.encodeToString(acceptHash, Base64.NO_WRAP)
+
+        val handshake = buildString {
+            append("HTTP/1.1 101 Switching Protocols\r\n")
+            append("Upgrade: websocket\r\n")
+            append("Connection: Upgrade\r\n")
+            append("Sec-WebSocket-Accept: ").append(acceptKey).append("\r\n\r\n")
+        }
+        output.write(handshake.toByteArray(Charsets.US_ASCII))
+        output.flush()
+
+        runCatching {
+            socket.soTimeout = 0
+            socket.tcpNoDelay = true
+        }
+
+        val initialHello = JSONObject().apply {
+            put("type", "ready")
+            put("serverTs", System.currentTimeMillis())
+            put("protocol", "mcp-ws-ping-v1")
+        }.toString().toByteArray(Charsets.UTF_8)
+        writeWebSocketFrame(output, opcode = 0x1, payload = initialHello)
+
+        while (!socket.isClosed) {
+            val b0 = input.read()
+            if (b0 < 0) break
+            val b1 = input.read()
+            if (b1 < 0) break
+
+            val opcode = b0 and 0x0F
+            val masked = (b1 and 0x80) != 0
+            var payloadLen = (b1 and 0x7F).toLong()
+
+            if (payloadLen == 126L) {
+                val hi = input.read()
+                val lo = input.read()
+                if (hi < 0 || lo < 0) break
+                payloadLen = ((hi shl 8) or lo).toLong()
+            } else if (payloadLen == 127L) {
+                var len = 0L
+                var eof = false
+                for (i in 0 until 8) {
+                    val b = input.read()
+                    if (b < 0) {
+                        eof = true
+                        break
+                    }
+                    len = (len shl 8) or b.toLong()
+                }
+                if (eof) break
+                payloadLen = len
+            }
+
+            if (payloadLen < 0 || payloadLen > 1024L * 1024L) break
+
+            val maskKey = ByteArray(4)
+            if (masked) {
+                var readMask = 0
+                while (readMask < 4) {
+                    val r = input.read(maskKey, readMask, 4 - readMask)
+                    if (r <= 0) break
+                    readMask += r
+                }
+                if (readMask < 4) break
+            }
+
+            val sizeInt = payloadLen.toInt()
+            val payload = ByteArray(sizeInt)
+            var offset = 0
+            while (offset < sizeInt) {
+                val r = input.read(payload, offset, sizeInt - offset)
+                if (r <= 0) break
+                offset += r
+            }
+            if (offset < sizeInt) break
+
+            if (masked) {
+                for (i in payload.indices) {
+                    payload[i] = (payload[i].toInt() xor maskKey[i % 4].toInt()).toByte()
+                }
+            }
+
+            when (opcode) {
+                0x8 -> { // Close
+                    writeWebSocketFrame(output, opcode = 0x8, payload = ByteArray(0))
+                    break
+                }
+                0x9 -> { // Ping -> Pong
+                    writeWebSocketFrame(output, opcode = 0xA, payload = payload)
+                }
+                0x1 -> { // Text ping payload
+                    val text = String(payload, Charsets.UTF_8).trim()
+                    val serverNow = System.currentTimeMillis()
+                    val parsedJson = runCatching { JSONObject(text) }.getOrNull()
+                    val seq = when {
+                        parsedJson != null -> parsedJson.optLong("seq", -1L)
+                        text.startsWith("ping:", ignoreCase = true) ->
+                            text.split(":").getOrNull(1)?.toLongOrNull() ?: -1L
+                        else -> -1L
+                    }
+                    val clientTs = when {
+                        parsedJson != null -> parsedJson.optLong("clientTs", 0L)
+                        text.startsWith("ping:", ignoreCase = true) ->
+                            text.split(":").getOrNull(2)?.toLongOrNull() ?: 0L
+                        else -> 0L
+                    }
+                    val stats = AppStateRegistry.runtimeStats.value
+                    val pongJson = JSONObject().apply {
+                        put("type", "pong")
+                        if (seq >= 0) put("seq", seq)
+                        if (clientTs > 0) put("clientTs", clientTs)
+                        put("serverTs", serverNow)
+                        put("tunnelLive", stats.liveTunnelUrl.startsWith("http"))
+                        put("activeConnections", stats.tunnelActiveConnections)
+                    }.toString().toByteArray(Charsets.UTF_8)
+                    writeWebSocketFrame(output, opcode = 0x1, payload = pongJson)
+                }
+                0xA -> Unit // Pong acknowledged
+                else -> Unit
+            }
+        }
+    }
+
+    private fun writeWebSocketFrame(output: OutputStream, opcode: Int, payload: ByteArray) {
+        val len = payload.size
+        val header = when {
+            len <= 125 -> byteArrayOf(
+                (0x80 or (opcode and 0x0F)).toByte(),
+                len.toByte()
+            )
+            len <= 65535 -> byteArrayOf(
+                (0x80 or (opcode and 0x0F)).toByte(),
+                126.toByte(),
+                ((len ushr 8) and 0xFF).toByte(),
+                (len and 0xFF).toByte()
+            )
+            else -> byteArrayOf(
+                (0x80 or (opcode and 0x0F)).toByte(),
+                127.toByte(),
+                0, 0, 0, 0,
+                ((len ushr 24) and 0xFF).toByte(),
+                ((len ushr 16) and 0xFF).toByte(),
+                ((len ushr 8) and 0xFF).toByte(),
+                (len and 0xFF).toByte()
+            )
+        }
+        val frame = ByteArray(header.size + len)
+        System.arraycopy(header, 0, frame, 0, header.size)
+        if (len > 0) {
+            System.arraycopy(payload, 0, frame, header.size, len)
+        }
+        synchronized(output) {
+            output.write(frame)
+            output.flush()
+        }
     }
 
     private fun escapeHtml(raw: String): String = raw

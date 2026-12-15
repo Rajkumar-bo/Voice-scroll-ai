@@ -316,6 +316,32 @@ object MacroLatencyThresholdDefaults {
     }
 }
 
+object TunnelAutoTurboDefaults {
+    const val MIN_WS_PING_THRESHOLD_MS = 100L
+    const val MAX_WS_PING_THRESHOLD_MS = 3000L
+    const val DEFAULT_WS_PING_THRESHOLD_MS = 450L
+
+    fun normalize(ms: Long): Long = ms.coerceIn(MIN_WS_PING_THRESHOLD_MS, MAX_WS_PING_THRESHOLD_MS)
+}
+
+object MacroRetryDefaults {
+    const val MIN_RETRIES = 1
+    const val MAX_RETRIES = 3
+    const val DEFAULT_MAX_RETRIES = 3
+
+    fun normalizeRetries(retries: Int): Int = retries.coerceIn(MIN_RETRIES, MAX_RETRIES)
+}
+
+data class NetworkLatencyTelemetry(
+    val wsStatusLabel: String = "STANDBY",
+    val lastRttMs: Long? = null,
+    val avgRttMs: Long? = null,
+    val jitterMs: Long? = null,
+    val packetLossPercent: Int = 0,
+    val isPublicWss: Boolean = false,
+    val updatedAtMs: Long = 0L
+)
+
 data class ServerConfig(
     val port: Int = 8080,
     val bindAllInterfaces: Boolean = true,
@@ -349,10 +375,23 @@ data class ServerConfig(
     val macroLatencyWarningEnabled: Boolean = true,
     val macroLatencyWarningMs: Long = MacroLatencyThresholdDefaults.DEFAULT_WARNING_MS,
     val macroLatencyCriticalMs: Long = MacroLatencyThresholdDefaults.DEFAULT_CRITICAL_MS,
+    val macroLatencyAudioAlertEnabled: Boolean = true,
+    val macroLatencyVibrationAlertEnabled: Boolean = true,
     val mountedPhoneFolders: List<MountedPhoneFolder> = emptyList(),
     val mountedPhoneFiles: List<MountedPhoneFile> = emptyList(),
     val termuxBridge: TermuxBridgeConfig = TermuxBridgeConfig(),
-    val downloadsRenderer3D: DownloadsRenderer3DConfig = DownloadsRenderer3DConfig()
+    val downloadsRenderer3D: DownloadsRenderer3DConfig = DownloadsRenderer3DConfig(),
+    val turboTunnelEnabled: Boolean = false,
+    val turboRelayRegionId: String = "",
+    val turboRelayLabel: String = "",
+    val turboRelayHost: String = "",
+    val turboRelayIp: String = "",
+    val customRelayHost: String = "",
+    val autoTurboOnHighWsPing: Boolean = false,
+    val wsPingWarningThresholdMs: Long = TunnelAutoTurboDefaults.DEFAULT_WS_PING_THRESHOLD_MS,
+    val autoReconnectOnWsDrop: Boolean = true,
+    val autoRetryFailedMacrosOnLatencySpike: Boolean = true,
+    val macroMaxLatencyRetries: Int = MacroRetryDefaults.DEFAULT_MAX_RETRIES
 ) {
     fun pinnedTunnelBaseUrl(): String {
         val cleanSub = tunnelSubdomain.trim().lowercase()
@@ -490,7 +529,8 @@ data class ServerRuntimeStats(
     val liveTunnelUrl: String = "",
     val tunnelStatus: TunnelStatus = TunnelStatus.IDLE,
     val tunnelError: String? = null,
-    val tunnelActiveConnections: Int = 0
+    val tunnelActiveConnections: Int = 0,
+    val activeRelayLabel: String = ""
 )
 
 data class DeviceReadiness(
@@ -563,4 +603,30 @@ data class CapturedNotification(
     val title: String,
     val text: String,
     val postTime: Long
+)
+
+enum class TelemetryLogCategory(
+    val label: String,
+    val shortBadge: String
+) {
+    WS_RECONNECT("WS Reconnects", "WS DROP"),
+    WARNING_ALERT("Warning Alerts", "ALERT"),
+    MACRO_RETRY("Macro Retries", "RETRY")
+}
+
+enum class TelemetryLogSeverity(val label: String) {
+    INFO("Info"),
+    WARNING("Warning"),
+    ERROR("Critical")
+}
+
+data class TelemetryEventLog(
+    val id: String = UUID.randomUUID().toString(),
+    val timestampMs: Long = System.currentTimeMillis(),
+    val category: TelemetryLogCategory,
+    val severity: TelemetryLogSeverity,
+    val title: String,
+    val message: String,
+    val source: String,
+    val detail: String = ""
 )

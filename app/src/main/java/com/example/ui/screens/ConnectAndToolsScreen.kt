@@ -23,6 +23,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -37,6 +39,8 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
@@ -56,6 +60,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -80,11 +85,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.AuthMode
+import com.example.data.MacroRetryDefaults
 import com.example.data.McpToolDescriptor
 import com.example.data.OAuthAuthorizedClient
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
 import com.example.data.ToolCategory
+import com.example.data.TunnelAutoTurboDefaults
 import com.example.data.TunnelMode
 import com.example.data.TunnelStatus
 import com.example.mcp.ClientConfigGenerator
@@ -133,6 +140,9 @@ fun ConnectAndToolsScreen(
     onOpenInPlayground: (String) -> Unit,
     onOpenSecurityVault: () -> Unit,
     onOptimizeForClaude: (Boolean) -> Unit = {},
+    onUpdateAutoTurboSettings: (Boolean, Long) -> Unit = { _, _ -> },
+    onToggleAutoReconnectOnWsDrop: (Boolean) -> Unit = {},
+    onUpdateMacroRetrySettings: (Boolean, Int) -> Unit = { _, _ -> },
     onDismissToolOutput: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -253,6 +263,9 @@ fun ConnectAndToolsScreen(
                         onTriggerOAuthDemo = onTriggerOAuthDemo,
                         onOpenSecurityVault = onOpenSecurityVault,
                         onOptimizeForClaude = onOptimizeForClaude,
+                        onUpdateAutoTurboSettings = onUpdateAutoTurboSettings,
+                        onToggleAutoReconnectOnWsDrop = onToggleAutoReconnectOnWsDrop,
+                        onUpdateMacroRetrySettings = onUpdateMacroRetrySettings,
                         onUpdateApiKeys = onUpdateApiKeys
                     )
                     1 -> McpToolsTab(
@@ -298,6 +311,9 @@ private fun ClientsAndTunnelTab(
     onTriggerOAuthDemo: () -> Unit,
     onOpenSecurityVault: () -> Unit,
     onOptimizeForClaude: (Boolean) -> Unit,
+    onUpdateAutoTurboSettings: (Boolean, Long) -> Unit,
+    onToggleAutoReconnectOnWsDrop: (Boolean) -> Unit,
+    onUpdateMacroRetrySettings: (Boolean, Int) -> Unit,
     onUpdateApiKeys: (String, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
@@ -621,6 +637,322 @@ private fun ClientsAndTunnelTab(
                                 Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Save Tunnel URL")
+                            }
+                        }
+                    }
+
+                    // Auto-Turbo Failover Option on High WebSocket Ping
+                    val wsWarnThreshold = TunnelAutoTurboDefaults.normalize(config.wsPingWarningThresholdMs)
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = if (config.autoTurboOnHighWsPing) {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.24f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLowest
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (config.autoTurboOnHighWsPing) {
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Bolt,
+                                        contentDescription = null,
+                                        tint = if (config.autoTurboOnHighWsPing) {
+                                            MaterialTheme.colorScheme.secondary
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = stringResource(R.string.tunnel_auto_turbo_title),
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.tunnel_auto_turbo_hint, wsWarnThreshold),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = config.autoTurboOnHighWsPing,
+                                    onCheckedChange = { enabled ->
+                                        onUpdateAutoTurboSettings(enabled, wsWarnThreshold)
+                                    },
+                                    modifier = Modifier.testTag("connect_auto_turbo_ws_switch")
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.tunnel_auto_turbo_threshold_label),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "${wsWarnThreshold}ms",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = MonoFontFamily,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(250L, 450L, 800L, 1500L).forEach { presetMs ->
+                                    FilterChip(
+                                        selected = wsWarnThreshold == presetMs,
+                                        onClick = { onUpdateAutoTurboSettings(config.autoTurboOnHighWsPing, presetMs) },
+                                        label = {
+                                            Text(
+                                                text = "${presetMs}ms",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = MonoFontFamily
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("connect_auto_turbo_preset_$presetMs")
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        onUpdateAutoTurboSettings(
+                                            config.autoTurboOnHighWsPing,
+                                            (wsWarnThreshold - 50L).coerceAtLeast(TunnelAutoTurboDefaults.MIN_WS_PING_THRESHOLD_MS)
+                                        )
+                                    },
+                                    enabled = wsWarnThreshold > TunnelAutoTurboDefaults.MIN_WS_PING_THRESHOLD_MS,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("connect_auto_turbo_minus")
+                                ) {
+                                    Icon(Icons.Rounded.Remove, contentDescription = "-50 ms")
+                                }
+                                Slider(
+                                    value = wsWarnThreshold.toFloat(),
+                                    onValueChange = { raw ->
+                                        val snapped = ((raw / 50f).toLong() * 50L)
+                                            .coerceIn(
+                                                TunnelAutoTurboDefaults.MIN_WS_PING_THRESHOLD_MS,
+                                                TunnelAutoTurboDefaults.MAX_WS_PING_THRESHOLD_MS
+                                            )
+                                        onUpdateAutoTurboSettings(config.autoTurboOnHighWsPing, snapped)
+                                    },
+                                    valueRange = TunnelAutoTurboDefaults.MIN_WS_PING_THRESHOLD_MS.toFloat()..TunnelAutoTurboDefaults.MAX_WS_PING_THRESHOLD_MS.toFloat(),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("connect_auto_turbo_threshold_slider")
+                                )
+                                IconButton(
+                                    onClick = {
+                                        onUpdateAutoTurboSettings(
+                                            config.autoTurboOnHighWsPing,
+                                            (wsWarnThreshold + 50L).coerceAtMost(TunnelAutoTurboDefaults.MAX_WS_PING_THRESHOLD_MS)
+                                        )
+                                    },
+                                    enabled = wsWarnThreshold < TunnelAutoTurboDefaults.MAX_WS_PING_THRESHOLD_MS,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("connect_auto_turbo_plus")
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "+50 ms")
+                                }
+                            }
+                        }
+                    }
+
+                    // Auto-Reconnect on WebSocket Drop
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = if (config.autoReconnectOnWsDrop) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLowest
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (config.autoReconnectOnWsDrop) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.50f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = if (config.autoReconnectOnWsDrop) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.tunnel_auto_reconnect_ws_title),
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.tunnel_auto_reconnect_ws_hint),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = config.autoReconnectOnWsDrop,
+                                onCheckedChange = onToggleAutoReconnectOnWsDrop,
+                                modifier = Modifier.testTag("connect_auto_reconnect_ws_drop_switch")
+                            )
+                        }
+                    }
+
+                    // Auto-Retry Failed Macros on Network / Tunnel Latency Spike
+                    val normalizedMaxRetries = MacroRetryDefaults.normalizeRetries(config.macroMaxLatencyRetries)
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = if (config.autoRetryFailedMacrosOnLatencySpike) {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.20f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLowest
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (config.autoRetryFailedMacrosOnLatencySpike) {
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.50f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.RestartAlt,
+                                        contentDescription = null,
+                                        tint = if (config.autoRetryFailedMacrosOnLatencySpike) {
+                                            MaterialTheme.colorScheme.secondary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = stringResource(R.string.macro_auto_retry_title),
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.macro_auto_retry_hint, normalizedMaxRetries),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Switch(
+                                    checked = config.autoRetryFailedMacrosOnLatencySpike,
+                                    onCheckedChange = { enabled ->
+                                        onUpdateMacroRetrySettings(enabled, normalizedMaxRetries)
+                                    },
+                                    modifier = Modifier.testTag("connect_auto_retry_macros_switch")
+                                )
+                            }
+
+                            AnimatedVisibility(visible = config.autoRetryFailedMacrosOnLatencySpike) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.macro_auto_retry_max_label),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = MonoFontFamily,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        (MacroRetryDefaults.MIN_RETRIES..MacroRetryDefaults.MAX_RETRIES).forEach { count ->
+                                            FilterChip(
+                                                selected = normalizedMaxRetries == count,
+                                                onClick = { onUpdateMacroRetrySettings(true, count) },
+                                                label = {
+                                                    Text(
+                                                        text = "${count}×",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = MonoFontFamily
+                                                    )
+                                                },
+                                                modifier = Modifier.testTag("connect_auto_retry_chip_$count")
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

@@ -93,6 +93,20 @@ class SettingsRepository(private val context: Context) {
         val MACRO_LATENCY_WARNING_ENABLED = booleanPreferencesKey("macro_latency_warning_enabled")
         val MACRO_LATENCY_WARNING_MS = longPreferencesKey("macro_latency_warning_ms")
         val MACRO_LATENCY_CRITICAL_MS = longPreferencesKey("macro_latency_critical_ms")
+        val MACRO_LATENCY_AUDIO_ALERT_ENABLED = booleanPreferencesKey("macro_latency_audio_alert_enabled")
+        val MACRO_LATENCY_VIBRATION_ALERT_ENABLED = booleanPreferencesKey("macro_latency_vibration_alert_enabled")
+        val TURBO_TUNNEL_ENABLED = booleanPreferencesKey("turbo_tunnel_enabled")
+        val TURBO_RELAY_REGION_ID = stringPreferencesKey("turbo_relay_region_id")
+        val TURBO_RELAY_LABEL = stringPreferencesKey("turbo_relay_label")
+        val TURBO_RELAY_HOST = stringPreferencesKey("turbo_relay_host")
+        val TURBO_RELAY_IP = stringPreferencesKey("turbo_relay_ip")
+        val CUSTOM_RELAY_HOST = stringPreferencesKey("custom_relay_host")
+        val AUTO_TURBO_ON_HIGH_WS_PING = booleanPreferencesKey("auto_turbo_on_high_ws_ping")
+        val WS_PING_WARNING_THRESHOLD_MS = longPreferencesKey("ws_ping_warning_threshold_ms")
+        val AUTO_RECONNECT_ON_WS_DROP = booleanPreferencesKey("auto_reconnect_on_ws_drop")
+        val AUTO_RETRY_FAILED_MACROS_ON_SPIKE = booleanPreferencesKey("auto_retry_failed_macros_on_spike")
+        val MACRO_MAX_LATENCY_RETRIES = intPreferencesKey("macro_max_latency_retries")
+        val TELEMETRY_EVENT_LOGS_JSON = stringPreferencesKey("telemetry_event_logs_json")
     }
 
     private fun generateTermuxToken(): String {
@@ -189,6 +203,8 @@ class SettingsRepository(private val context: Context) {
                 prefs[Keys.MACRO_LATENCY_WARNING_MS] ?: MacroLatencyThresholdDefaults.DEFAULT_WARNING_MS,
                 prefs[Keys.MACRO_LATENCY_CRITICAL_MS] ?: MacroLatencyThresholdDefaults.DEFAULT_CRITICAL_MS
             ).second,
+            macroLatencyAudioAlertEnabled = prefs[Keys.MACRO_LATENCY_AUDIO_ALERT_ENABLED] ?: true,
+            macroLatencyVibrationAlertEnabled = prefs[Keys.MACRO_LATENCY_VIBRATION_ALERT_ENABLED] ?: true,
             mountedPhoneFolders = parseMountedFolders(prefs[Keys.MOUNTED_PHONE_FOLDERS_JSON].orEmpty()),
             mountedPhoneFiles = parseMountedFiles(prefs[Keys.MOUNTED_PHONE_FILES_JSON].orEmpty()),
             termuxBridge = TermuxBridgeConfig(
@@ -205,6 +221,21 @@ class SettingsRepository(private val context: Context) {
                 ambientGlow = (prefs[Keys.RENDERER_3D_AMBIENT] ?: 0.55f).coerceIn(0.05f, 1.0f),
                 orbitSensitivity = (prefs[Keys.RENDERER_3D_ORBIT_SENS] ?: 1.0f).coerceIn(0.25f, 2.5f),
                 autoOrbit = prefs[Keys.RENDERER_3D_AUTO_ORBIT] ?: true
+            ),
+            turboTunnelEnabled = prefs[Keys.TURBO_TUNNEL_ENABLED] ?: false,
+            turboRelayRegionId = prefs[Keys.TURBO_RELAY_REGION_ID] ?: "",
+            turboRelayLabel = prefs[Keys.TURBO_RELAY_LABEL] ?: "",
+            turboRelayHost = prefs[Keys.TURBO_RELAY_HOST] ?: "",
+            turboRelayIp = prefs[Keys.TURBO_RELAY_IP] ?: "",
+            customRelayHost = prefs[Keys.CUSTOM_RELAY_HOST] ?: "",
+            autoTurboOnHighWsPing = prefs[Keys.AUTO_TURBO_ON_HIGH_WS_PING] ?: false,
+            wsPingWarningThresholdMs = TunnelAutoTurboDefaults.normalize(
+                prefs[Keys.WS_PING_WARNING_THRESHOLD_MS] ?: TunnelAutoTurboDefaults.DEFAULT_WS_PING_THRESHOLD_MS
+            ),
+            autoReconnectOnWsDrop = prefs[Keys.AUTO_RECONNECT_ON_WS_DROP] ?: true,
+            autoRetryFailedMacrosOnLatencySpike = prefs[Keys.AUTO_RETRY_FAILED_MACROS_ON_SPIKE] ?: true,
+            macroMaxLatencyRetries = MacroRetryDefaults.normalizeRetries(
+                prefs[Keys.MACRO_MAX_LATENCY_RETRIES] ?: MacroRetryDefaults.DEFAULT_MAX_RETRIES
             )
         )
     }
@@ -291,6 +322,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.MACRO_LATENCY_WARNING_ENABLED] = updated.macroLatencyWarningEnabled
             prefs[Keys.MACRO_LATENCY_WARNING_MS] = safeWarnMs
             prefs[Keys.MACRO_LATENCY_CRITICAL_MS] = safeCritMs
+            prefs[Keys.MACRO_LATENCY_AUDIO_ALERT_ENABLED] = updated.macroLatencyAudioAlertEnabled
+            prefs[Keys.MACRO_LATENCY_VIBRATION_ALERT_ENABLED] = updated.macroLatencyVibrationAlertEnabled
             prefs[Keys.MOUNTED_PHONE_FOLDERS_JSON] = encodeMountedFolders(updated.mountedPhoneFolders)
             prefs[Keys.MOUNTED_PHONE_FILES_JSON] = encodeMountedFiles(updated.mountedPhoneFiles)
             prefs[Keys.TERMUX_BRIDGE_ENABLED] = updated.termuxBridge.enabled
@@ -302,6 +335,17 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.RENDERER_3D_AMBIENT] = updated.downloadsRenderer3D.ambientGlow.coerceIn(0.05f, 1.0f)
             prefs[Keys.RENDERER_3D_ORBIT_SENS] = updated.downloadsRenderer3D.orbitSensitivity.coerceIn(0.25f, 2.5f)
             prefs[Keys.RENDERER_3D_AUTO_ORBIT] = updated.downloadsRenderer3D.autoOrbit
+            prefs[Keys.TURBO_TUNNEL_ENABLED] = updated.turboTunnelEnabled
+            prefs[Keys.TURBO_RELAY_REGION_ID] = updated.turboRelayRegionId
+            prefs[Keys.TURBO_RELAY_LABEL] = updated.turboRelayLabel
+            prefs[Keys.TURBO_RELAY_HOST] = updated.turboRelayHost
+            prefs[Keys.TURBO_RELAY_IP] = updated.turboRelayIp
+            prefs[Keys.CUSTOM_RELAY_HOST] = updated.customRelayHost
+            prefs[Keys.AUTO_TURBO_ON_HIGH_WS_PING] = updated.autoTurboOnHighWsPing
+            prefs[Keys.WS_PING_WARNING_THRESHOLD_MS] = TunnelAutoTurboDefaults.normalize(updated.wsPingWarningThresholdMs)
+            prefs[Keys.AUTO_RECONNECT_ON_WS_DROP] = updated.autoReconnectOnWsDrop
+            prefs[Keys.AUTO_RETRY_FAILED_MACROS_ON_SPIKE] = updated.autoRetryFailedMacrosOnLatencySpike
+            prefs[Keys.MACRO_MAX_LATENCY_RETRIES] = MacroRetryDefaults.normalizeRetries(updated.macroMaxLatencyRetries)
         }
         ServerPersistenceHelper.syncPreferences(
             context = context,
@@ -617,6 +661,63 @@ class SettingsRepository(private val context: Context) {
         val encoded = GestureMacroCodec.encodeRunHistoryJson(records)
         context.remoteMcpDataStore.edit { prefs ->
             prefs[Keys.GESTURE_MACRO_RUN_HISTORY_JSON] = encoded
+        }
+    }
+
+    suspend fun loadTelemetryEventLogs(): List<TelemetryEventLog> {
+        val raw = context.remoteMcpDataStore.data.first()[Keys.TELEMETRY_EVENT_LOGS_JSON].orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val title = obj.optString("title").trim()
+                    val message = obj.optString("message").trim()
+                    if (title.isEmpty() && message.isEmpty()) continue
+                    val category = runCatching {
+                        TelemetryLogCategory.valueOf(obj.optString("category", TelemetryLogCategory.WS_RECONNECT.name))
+                    }.getOrDefault(TelemetryLogCategory.WS_RECONNECT)
+                    val severity = runCatching {
+                        TelemetryLogSeverity.valueOf(obj.optString("severity", TelemetryLogSeverity.INFO.name))
+                    }.getOrDefault(TelemetryLogSeverity.INFO)
+                    add(
+                        TelemetryEventLog(
+                            id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                            timestampMs = obj.optLong("timestampMs", System.currentTimeMillis()),
+                            category = category,
+                            severity = severity,
+                            title = title.ifBlank { category.label },
+                            message = message,
+                            source = obj.optString("source", "system"),
+                            detail = obj.optString("detail", "")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveTelemetryEventLogs(logs: List<TelemetryEventLog>) {
+        val arr = JSONArray()
+        logs.take(150).forEach { log ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", log.id)
+                    put("timestampMs", log.timestampMs)
+                    put("category", log.category.name)
+                    put("severity", log.severity.name)
+                    put("title", log.title)
+                    put("message", log.message)
+                    put("source", log.source)
+                    if (log.detail.isNotBlank()) {
+                        put("detail", log.detail.take(600))
+                    }
+                }
+            )
+        }
+        context.remoteMcpDataStore.edit { prefs ->
+            prefs[Keys.TELEMETRY_EVENT_LOGS_JSON] = arr.toString()
         }
     }
 }

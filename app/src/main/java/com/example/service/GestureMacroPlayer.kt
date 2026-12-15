@@ -2,6 +2,9 @@ package com.example.service
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
 import com.example.data.AppStateRegistry
 import com.example.data.GestureMacro
 import com.example.data.GestureMacroPlaybackResult
@@ -11,7 +14,16 @@ import com.example.data.GestureMacroStep
 import com.example.data.GestureMacroStepType
 import com.example.data.GestureStepExecutionStatus
 import com.example.data.GestureStepTelemetry
+import com.example.data.MacroLatencyThresholdDefaults
+import com.example.data.MacroRetryDefaults
+import com.example.data.ServerConfig
 import com.example.data.SettingsRepository
+import com.example.data.TelemetryEventLog
+import com.example.data.TelemetryLogCategory
+import com.example.data.TelemetryLogSeverity
+import com.example.data.TunnelAutoTurboDefaults
+import com.example.data.TunnelMode
+import com.example.data.TunnelStatus
 import com.example.shizuku.ShizukuAdbBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -62,11 +74,119 @@ object GestureMacroPlayer {
 
     private suspend fun persistRunRecord(context: Context, record: GestureMacroRunRecord) {
         val updated = AppStateRegistry.recordGestureMacroRun(record)
+        val cfg = AppStateRegistry.config.value
+        if (cfg.macroLatencyWarningEnabled && updated.isNotEmpty()) {
+            val (safeWarnMs, safeCritMs) = MacroLatencyThresholdDefaults.normalize(
+                cfg.macroLatencyWarningMs,
+                cfg.macroLatencyCriticalMs
+            )
+            val avgLatencyMs = (updated.sumOf { it.durationMs }.toDouble() / updated.size).toLong()
+            if (avgLatencyMs >= safeWarnMs || record.durationMs >= safeWarnMs) {
+                val isCritical = avgLatencyMs >= safeCritMs || record.durationMs >= safeCritMs
+                if (cfg.macroLatencyAudioAlertEnabled || cfg.macroLatencyVibrationAlertEnabled) {
+                    GestureFeedbackEngine.playLatencyThresholdAlert(
+                        context = context,
+                        isCritical = isCritical,
+                        audioEnabled = cfg.macroLatencyAudioAlertEnabled,
+                        vibrationEnabled = cfg.macroLatencyVibrationAlertEnabled
+                    )
+                }
+                val activeLimit = if (isCritical) safeCritMs else safeWarnMs
+                AppStateRegistry.recordTelemetryEvent(
+                    TelemetryEventLog(
+                        category = TelemetryLogCategory.WARNING_ALERT,
+                        severity = if (isCritical) TelemetryLogSeverity.ERROR else TelemetryLogSeverity.WARNING,
+                        title = if (isCritical) "Critical macro latency alert" else "Macro latency warning alert",
+                        message = "'${record.macroName}' finished in ${record.durationMs}ms (avg ${avgLatencyMs}ms vs ${activeLimit}ms limit).",
+                        source = "GestureMacroPlayer",
+                        detail = "Macro ID: ${record.macroId} • Audio: ${if (cfg.macroLatencyAudioAlertEnabled) "ON" else "OFF"} • Vibe: ${if (cfg.macroLatencyVibrationAlertEnabled) "ON" else "OFF"}"
+                    )
+                )
+            }
+        }
         runCatching {
             withContext(Dispatchers.IO) {
                 SettingsRepository(context.applicationContext).saveGestureMacroRunHistory(updated)
             }
         }
+    }
+
+    private data class LatencySpikeDetection(
+        val isSpiking: Boolean,
+        val reason: String
+    )
+
+    private data class AttemptExecutionOutcome(
+        val result: GestureMacroPlaybackResult,
+        val wasCancelled: Boolean,
+        val failedStepIndex: Int?,
+        val stepStatuses: List<GestureStepTelemetry>
+    )
+
+    private fun detectNetworkOrTunnelLatencySpike(
+        context: Context,
+        cfg: ServerConfig,
+        attemptDurationMs: Long
+    ): LatencySpikeDetection {
+        val net = AppStateRegistry.networkLatency.value
+        val stats = AppStateRegistry.runtimeStats.value
+        val wsThresholdMs = TunnelAutoTurboDefaults.normalize(cfg.wsPingWarningThresholdMs)
+        val jitterThresholdMs = (wsThresholdMs / 2L).coerceAtLeast(100L)
+        val (safeMacroWarnMs, _) = MacroLatencyThresholdDefaults.normalize(
+            cfg.macroLatencyWarningMs,
+            cfg.macroLatencyCriticalMs
+        )
+
+        net.lastRttMs?.let { rtt ->
+            if (rtt >= wsThresholdMs) {
+                return LatencySpikeDetection(true, "WS RTT ${rtt}ms >= ${wsThresholdMs}ms")
+            }
+        }
+        net.avgRttMs?.let { avg ->
+            if (avg >= wsThresholdMs) {
+                return LatencySpikeDetection(true, "Avg tunnel RTT ${avg}ms >= ${wsThresholdMs}ms")
+            }
+        }
+        if ((net.jitterMs != null && net.jitterMs >= jitterThresholdMs) || net.packetLossPercent >= 20) {
+            return LatencySpikeDetection(
+                true,
+                "Network jitter ${net.jitterMs ?: 0}ms / ${net.packetLossPercent}% loss"
+            )
+        }
+        if (stats.isRunning && (net.wsStatusLabel == "RECONNECTING" || net.wsStatusLabel == "WS ERROR")) {
+            return LatencySpikeDetection(true, "WebSocket ${net.wsStatusLabel.lowercase()}")
+        }
+        if (cfg.tunnelMode == TunnelMode.BUILT_IN_HTTPS && stats.isRunning &&
+            (stats.tunnelStatus == TunnelStatus.CONNECTING ||
+                stats.tunnelStatus == TunnelStatus.ERROR ||
+                !stats.tunnelError.isNullOrBlank())
+        ) {
+            return LatencySpikeDetection(true, "HTTPS tunnel ${stats.tunnelStatus.name.lowercase()}")
+        }
+
+        if (stats.isRunning && cfg.tunnelMode != TunnelMode.LOCAL_LAN) {
+            val cm = runCatching {
+                context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            }.getOrNull()
+            if (cm != null) {
+                val activeNet = cm.activeNetwork
+                val caps = activeNet?.let { cm.getNetworkCapabilities(it) }
+                if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    return LatencySpikeDetection(true, "Network connectivity unvalidated")
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED)
+                ) {
+                    return LatencySpikeDetection(true, "Network transport congested")
+                }
+            }
+        }
+
+        if (cfg.macroLatencyWarningEnabled && attemptDurationMs >= safeMacroWarnMs) {
+            return LatencySpikeDetection(true, "Execution latency ${attemptDurationMs}ms >= ${safeMacroWarnMs}ms")
+        }
+
+        return LatencySpikeDetection(false, "")
     }
 
     suspend fun play(
@@ -76,7 +196,7 @@ object GestureMacroPlayer {
         speedOverride: Float? = null,
         launchTargetApp: Boolean = false
     ): GestureMacroPlaybackResult {
-        val startMs = System.currentTimeMillis()
+        val overallStartMs = System.currentTimeMillis()
         val repeats = (repeatOverride ?: macro.repeatCount).coerceIn(1, 10)
         val speed = (speedOverride ?: macro.speedMultiplier).coerceIn(0.25f, 3.0f)
 
@@ -94,6 +214,187 @@ object GestureMacroPlayer {
             )
         }
 
+        cancelRequested.set(false)
+        val cfg = AppStateRegistry.config.value
+        val configuredMaxRetries = if (cfg.autoRetryFailedMacrosOnLatencySpike) {
+            MacroRetryDefaults.normalizeRetries(cfg.macroMaxLatencyRetries)
+        } else {
+            0
+        }
+
+        var retriesPerformed = 0
+        var lastRetryReason = ""
+        var activeOutcome = executeSingleAttempt(
+            context = context,
+            macro = macro,
+            repeats = repeats,
+            speed = speed,
+            launchTargetApp = launchTargetApp,
+            retryAttempt = 0,
+            maxRetries = configuredMaxRetries,
+            retryReason = null
+        )
+
+        while (!activeOutcome.result.success && !activeOutcome.wasCancelled && !cancelRequested.get()) {
+            val latestCfg = AppStateRegistry.config.value
+            val maxRetriesNow = if (latestCfg.autoRetryFailedMacrosOnLatencySpike) {
+                MacroRetryDefaults.normalizeRetries(latestCfg.macroMaxLatencyRetries)
+            } else {
+                0
+            }
+            if (retriesPerformed >= maxRetriesNow) break
+
+            val spike = detectNetworkOrTunnelLatencySpike(
+                context = context,
+                cfg = latestCfg,
+                attemptDurationMs = activeOutcome.result.durationMs
+            )
+            if (!spike.isSpiking) break
+
+            retriesPerformed++
+            lastRetryReason = spike.reason
+            val backoffMs = when (retriesPerformed) {
+                1 -> 900L
+                2 -> 1600L
+                else -> 2400L
+            }
+
+            AppStateRegistry.recordTelemetryEvent(
+                TelemetryEventLog(
+                    category = TelemetryLogCategory.MACRO_RETRY,
+                    severity = TelemetryLogSeverity.WARNING,
+                    title = "Macro retry $retriesPerformed/$maxRetriesNow scheduled",
+                    message = "Retrying '${macro.name}' due to ${spike.reason} (backoff ${backoffMs}ms).",
+                    source = "GestureMacroPlayer",
+                    detail = "Failed step: ${activeOutcome.failedStepIndex ?: "?"}/${macro.steps.size} • Attempt msg: ${activeOutcome.result.message}"
+                )
+            )
+
+            AppStateRegistry.updateGestureMacroPlayback { current ->
+                current.copy(
+                    isPlaying = true,
+                    retryAttempt = retriesPerformed,
+                    maxRetries = maxRetriesNow,
+                    retryReason = spike.reason,
+                    elapsedMs = (System.currentTimeMillis() - overallStartMs).coerceAtLeast(1L),
+                    statusMessage = "Latency spike (${spike.reason}) — retrying '${macro.name}' ($retriesPerformed/$maxRetriesNow) in ${backoffMs}ms...",
+                    lastSuccess = null
+                )
+            }
+
+            var remainingWait = backoffMs
+            while (remainingWait > 0L && !cancelRequested.get()) {
+                currentCoroutineContext().ensureActive()
+                val slice = remainingWait.coerceAtMost(150L)
+                delay(slice)
+                remainingWait -= slice
+            }
+            if (cancelRequested.get()) {
+                activeOutcome = activeOutcome.copy(wasCancelled = true)
+                break
+            }
+
+            activeOutcome = executeSingleAttempt(
+                context = context,
+                macro = macro,
+                repeats = repeats,
+                speed = speed,
+                launchTargetApp = launchTargetApp && retriesPerformed == 1,
+                retryAttempt = retriesPerformed,
+                maxRetries = maxRetriesNow,
+                retryReason = spike.reason
+            )
+        }
+
+        val totalElapsedMs = (System.currentTimeMillis() - overallStartMs).coerceAtLeast(1L)
+        val finalBase = activeOutcome.result
+        val finalMessage = when {
+            activeOutcome.wasCancelled ->
+                "Stopped '${macro.name}' after ${finalBase.executedSteps}/${finalBase.totalSteps} step(s)."
+            finalBase.success && retriesPerformed > 0 ->
+                "Recovered '${macro.name}' on retry $retriesPerformed/$configuredMaxRetries ($lastRetryReason) in ${totalElapsedMs}ms."
+            !finalBase.success && retriesPerformed > 0 ->
+                "Failed '${macro.name}' after $retriesPerformed/$configuredMaxRetries retries ($lastRetryReason): ${finalBase.message}"
+            else -> finalBase.message
+        }
+
+        if (retriesPerformed > 0 && !activeOutcome.wasCancelled) {
+            AppStateRegistry.recordTelemetryEvent(
+                TelemetryEventLog(
+                    category = TelemetryLogCategory.MACRO_RETRY,
+                    severity = if (finalBase.success) TelemetryLogSeverity.INFO else TelemetryLogSeverity.ERROR,
+                    title = if (finalBase.success) {
+                        "Macro recovered on retry $retriesPerformed/$configuredMaxRetries"
+                    } else {
+                        "Macro retries exhausted ($retriesPerformed/$configuredMaxRetries)"
+                    },
+                    message = finalMessage,
+                    source = "GestureMacroPlayer",
+                    detail = "Backend: ${finalBase.backendUsed} • Total elapsed: ${totalElapsedMs}ms • Trigger: $lastRetryReason"
+                )
+            )
+        }
+
+        AppStateRegistry.updateGestureMacroPlayback {
+            GestureMacroPlaybackState(
+                isPlaying = false,
+                activeMacroId = macro.id,
+                activeMacroName = macro.name,
+                currentRepeat = if (finalBase.success) finalBase.repeatsCompleted else it.currentRepeat,
+                totalRepeats = repeats,
+                currentStepIndex = if (finalBase.success) macro.steps.size else it.currentStepIndex,
+                totalSteps = macro.steps.size,
+                backendUsed = finalBase.backendUsed,
+                speedMultiplier = speed,
+                startedAtMs = overallStartMs,
+                elapsedMs = totalElapsedMs,
+                stepStatuses = activeOutcome.stepStatuses,
+                statusMessage = finalMessage,
+                lastSuccess = finalBase.success && !activeOutcome.wasCancelled,
+                retryAttempt = retriesPerformed,
+                maxRetries = if (retriesPerformed > 0) configuredMaxRetries else 0,
+                retryReason = lastRetryReason.takeIf { s -> s.isNotBlank() }
+            )
+        }
+
+        persistRunRecord(
+            context,
+            GestureMacroRunRecord(
+                macroId = macro.id,
+                macroName = macro.name,
+                succeeded = finalBase.success && !activeOutcome.wasCancelled,
+                executedSteps = finalBase.executedSteps,
+                totalSteps = finalBase.totalSteps,
+                repeatsCompleted = finalBase.repeatsCompleted,
+                totalRepeats = repeats,
+                backendUsed = finalBase.backendUsed,
+                durationMs = totalElapsedMs,
+                failedStepIndex = if (finalBase.success) null else activeOutcome.failedStepIndex,
+                retryCount = retriesPerformed,
+                retryReason = lastRetryReason,
+                message = finalMessage
+            )
+        )
+
+        return finalBase.copy(
+            durationMs = totalElapsedMs,
+            retryCount = retriesPerformed,
+            retryReason = lastRetryReason,
+            message = finalMessage
+        )
+    }
+
+    private suspend fun executeSingleAttempt(
+        context: Context,
+        macro: GestureMacro,
+        repeats: Int,
+        speed: Float,
+        launchTargetApp: Boolean,
+        retryAttempt: Int,
+        maxRetries: Int,
+        retryReason: String?
+    ): AttemptExecutionOutcome {
+        val startMs = System.currentTimeMillis()
         val initialSteps = buildInitialStepTelemetry(macro.steps, speed)
         val a11y = RemoteControlAccessibilityService.instance
         val shizukuReady = ShizukuAdbBridge.state.value.isReadyForAdb
@@ -104,50 +405,21 @@ object GestureMacroPlayer {
                 else st.copy(status = GestureStepExecutionStatus.CANCELLED)
             }
             val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-            AppStateRegistry.updateGestureMacroPlayback {
-                GestureMacroPlaybackState(
-                    isPlaying = false,
-                    activeMacroId = macro.id,
-                    activeMacroName = macro.name,
-                    currentRepeat = 1,
-                    totalRepeats = repeats,
-                    currentStepIndex = 0,
-                    totalSteps = macro.steps.size,
-                    backendUsed = "none",
-                    speedMultiplier = speed,
-                    startedAtMs = startMs,
-                    elapsedMs = elapsed,
-                    stepStatuses = failedSteps,
-                    statusMessage = msg,
-                    lastSuccess = false
-                )
-            }
-            persistRunRecord(
-                context,
-                GestureMacroRunRecord(
+            return AttemptExecutionOutcome(
+                result = GestureMacroPlaybackResult(
+                    success = false,
                     macroId = macro.id,
                     macroName = macro.name,
-                    succeeded = false,
                     executedSteps = 0,
                     totalSteps = macro.steps.size * repeats,
                     repeatsCompleted = 0,
-                    totalRepeats = repeats,
                     backendUsed = "none",
                     durationMs = elapsed,
-                    failedStepIndex = 1,
                     message = msg
-                )
-            )
-            return GestureMacroPlaybackResult(
-                success = false,
-                macroId = macro.id,
-                macroName = macro.name,
-                executedSteps = 0,
-                totalSteps = macro.steps.size * repeats,
-                repeatsCompleted = 0,
-                backendUsed = "none",
-                durationMs = elapsed,
-                message = msg
+                ),
+                wasCancelled = false,
+                failedStepIndex = 1,
+                stepStatuses = failedSteps
             )
         }
 
@@ -157,8 +429,8 @@ object GestureMacroPlayer {
             dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
         }
 
-        cancelRequested.set(false)
         var liveStepStatuses = initialSteps.toMutableList()
+        val retryPrefix = if (retryAttempt > 0) "Retry $retryAttempt/$maxRetries • " else ""
 
         AppStateRegistry.updateGestureMacroPlayback {
             GestureMacroPlaybackState(
@@ -174,8 +446,11 @@ object GestureMacroPlayer {
                 startedAtMs = startMs,
                 elapsedMs = 0L,
                 stepStatuses = liveStepStatuses.toList(),
-                statusMessage = "Running '${macro.name}' (${macro.steps.size} steps × $repeats @ ${formatSpeed(speed)})...",
-                lastSuccess = null
+                statusMessage = "${retryPrefix}Running '${macro.name}' (${macro.steps.size} steps × $repeats @ ${formatSpeed(speed)})...",
+                lastSuccess = null,
+                retryAttempt = retryAttempt,
+                maxRetries = maxRetries,
+                retryReason = retryReason
             )
         }
 
@@ -219,7 +494,7 @@ object GestureMacroPlayer {
                                 currentStepIndex = idx + 1,
                                 elapsedMs = System.currentTimeMillis() - startMs,
                                 stepStatuses = liveStepStatuses.toList(),
-                                statusMessage = "Pass $repeat/$repeats • Waiting ${scaledDelay}ms before Step ${idx + 1}/${macro.steps.size}"
+                                statusMessage = "${retryPrefix}Pass $repeat/$repeats • Waiting ${scaledDelay}ms before Step ${idx + 1}/${macro.steps.size}"
                             )
                         }
                         delay(scaledDelay)
@@ -239,7 +514,7 @@ object GestureMacroPlayer {
                             totalSteps = macro.steps.size,
                             elapsedMs = System.currentTimeMillis() - startMs,
                             stepStatuses = liveStepStatuses.toList(),
-                            statusMessage = "Pass $repeat/$repeats • Step ${idx + 1}/${macro.steps.size}: ${step.displayLabel()}"
+                            statusMessage = "${retryPrefix}Pass $repeat/$repeats • Step ${idx + 1}/${macro.steps.size}: ${step.displayLabel()}"
                         )
                     }
 
@@ -266,50 +541,21 @@ object GestureMacroPlayer {
                         }
                         val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                         val failMsg = "Macro '${macro.name}' failed at step ${idx + 1}/${macro.steps.size} (${step.displayLabel()})."
-                        AppStateRegistry.updateGestureMacroPlayback {
-                            GestureMacroPlaybackState(
-                                isPlaying = false,
-                                activeMacroId = macro.id,
-                                activeMacroName = macro.name,
-                                currentRepeat = repeat,
-                                totalRepeats = repeats,
-                                currentStepIndex = idx + 1,
-                                totalSteps = macro.steps.size,
-                                backendUsed = backend,
-                                speedMultiplier = speed,
-                                startedAtMs = startMs,
-                                elapsedMs = elapsed,
-                                stepStatuses = liveStepStatuses.toList(),
-                                statusMessage = failMsg,
-                                lastSuccess = false
-                            )
-                        }
-                        persistRunRecord(
-                            context,
-                            GestureMacroRunRecord(
+                        return AttemptExecutionOutcome(
+                            result = GestureMacroPlaybackResult(
+                                success = false,
                                 macroId = macro.id,
                                 macroName = macro.name,
-                                succeeded = false,
                                 executedSteps = executedSteps,
                                 totalSteps = totalPlannedSteps,
                                 repeatsCompleted = repeatsCompleted,
-                                totalRepeats = repeats,
                                 backendUsed = backend,
                                 durationMs = elapsed,
-                                failedStepIndex = idx + 1,
                                 message = failMsg
-                            )
-                        )
-                        return GestureMacroPlaybackResult(
-                            success = false,
-                            macroId = macro.id,
-                            macroName = macro.name,
-                            executedSteps = executedSteps,
-                            totalSteps = totalPlannedSteps,
-                            repeatsCompleted = repeatsCompleted,
-                            backendUsed = backend,
-                            durationMs = elapsed,
-                            message = failMsg
+                            ),
+                            wasCancelled = false,
+                            failedStepIndex = idx + 1,
+                            stepStatuses = liveStepStatuses.toList()
                         )
                     }
 
@@ -350,50 +596,21 @@ object GestureMacroPlayer {
             } else {
                 "Completed '${macro.name}' ($executedSteps step${if (executedSteps == 1) "" else "s"} across $repeatsCompleted pass${if (repeatsCompleted == 1) "" else "es"} via $backend in ${elapsed}ms)."
             }
-            AppStateRegistry.updateGestureMacroPlayback {
-                GestureMacroPlaybackState(
-                    isPlaying = false,
-                    activeMacroId = macro.id,
-                    activeMacroName = macro.name,
-                    currentRepeat = repeatsCompleted,
-                    totalRepeats = repeats,
-                    currentStepIndex = macro.steps.size,
-                    totalSteps = macro.steps.size,
-                    backendUsed = backend,
-                    speedMultiplier = speed,
-                    startedAtMs = startMs,
-                    elapsedMs = elapsed,
-                    stepStatuses = liveStepStatuses.toList(),
-                    statusMessage = doneMsg,
-                    lastSuccess = !wasCancelled
-                )
-            }
-            persistRunRecord(
-                context,
-                GestureMacroRunRecord(
+            return AttemptExecutionOutcome(
+                result = GestureMacroPlaybackResult(
+                    success = !wasCancelled,
                     macroId = macro.id,
                     macroName = macro.name,
-                    succeeded = !wasCancelled,
                     executedSteps = executedSteps,
                     totalSteps = totalPlannedSteps,
                     repeatsCompleted = repeatsCompleted,
-                    totalRepeats = repeats,
                     backendUsed = backend,
                     durationMs = elapsed,
-                    failedStepIndex = null,
                     message = doneMsg
-                )
-            )
-            return GestureMacroPlaybackResult(
-                success = !wasCancelled,
-                macroId = macro.id,
-                macroName = macro.name,
-                executedSteps = executedSteps,
-                totalSteps = totalPlannedSteps,
-                repeatsCompleted = repeatsCompleted,
-                backendUsed = backend,
-                durationMs = elapsed,
-                message = doneMsg
+                ),
+                wasCancelled = wasCancelled,
+                failedStepIndex = null,
+                stepStatuses = liveStepStatuses.toList()
             )
         } catch (e: CancellationException) {
             val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
@@ -415,7 +632,10 @@ object GestureMacroPlayer {
                     elapsedMs = elapsed,
                     stepStatuses = liveStepStatuses.toList(),
                     statusMessage = "Cancelled '${macro.name}'.",
-                    lastSuccess = false
+                    lastSuccess = false,
+                    retryAttempt = retryAttempt,
+                    maxRetries = maxRetries,
+                    retryReason = retryReason
                 )
             }
             throw e

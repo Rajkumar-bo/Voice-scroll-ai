@@ -2,10 +2,14 @@ package com.example.mcp
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.net.InetAddress
 import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 enum class ConnectionHealthState(val label: String) {
@@ -43,17 +47,106 @@ data class TunnelProbeState(
 
 /**
  * Probes the configured MCP tunnel/server /health endpoint over HTTP(S)
- * and measures true end-to-end round-trip latency.
+ * using a persistent, pre-warmed HTTP/2 + keep-alive connection pool and
+ * 120s in-memory DNS caching so steady-state round-trip probes stay fast.
  */
 object TunnelLatencyTester {
 
+    const val LOCAL_FAST_MS = 150L
+    const val LOCAL_WARN_MS = 400L
+    const val PUBLIC_TUNNEL_FAST_MS = 500L
+    const val PUBLIC_TUNNEL_WARN_MS = 1500L
+
+    private const val DNS_CACHE_TTL_MS = 120_000L
+    private const val WARMUP_TTL_MS = 90_000L
+
+    private data class CachedDnsEntry(
+        val addresses: List<InetAddress>,
+        val expiresAtMs: Long
+    )
+
+    private val dnsCache = ConcurrentHashMap<String, CachedDnsEntry>()
+    private val warmedEndpoints = ConcurrentHashMap<String, Long>()
+
+    private val fastDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val now = System.currentTimeMillis()
+            val cached = dnsCache[hostname]
+            if (cached != null && cached.expiresAtMs > now && cached.addresses.isNotEmpty()) {
+                return cached.addresses
+            }
+            val resolved = Dns.SYSTEM.lookup(hostname)
+            if (resolved.isNotEmpty()) {
+                dnsCache[hostname] = CachedDnsEntry(resolved, now + DNS_CACHE_TTL_MS)
+            }
+            return resolved
+        }
+    }
+
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
-            .writeTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .writeTimeout(4, TimeUnit.SECONDS)
+            .pingInterval(12, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(8, 10, TimeUnit.MINUTES))
+            .dns(fastDns)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .build()
+    }
+
+    fun fastThresholdMs(isPublicTunnel: Boolean): Long =
+        if (isPublicTunnel) PUBLIC_TUNNEL_FAST_MS else LOCAL_FAST_MS
+
+    fun warnThresholdMs(isPublicTunnel: Boolean): Long =
+        if (isPublicTunnel) PUBLIC_TUNNEL_WARN_MS else LOCAL_WARN_MS
+
+    fun classifyHealth(sample: LatencySample, isPublicTunnel: Boolean): ConnectionHealthState {
+        if (!sample.reachable) return ConnectionHealthState.ERROR
+        val ms = sample.latencyMs ?: return ConnectionHealthState.ONLINE
+        return if (ms >= warnThresholdMs(isPublicTunnel)) {
+            ConnectionHealthState.DEGRADED
+        } else {
+            ConnectionHealthState.ONLINE
+        }
+    }
+
+    fun invalidateEndpoint(baseUrl: String) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (cleanBase.isNotEmpty()) {
+            warmedEndpoints.remove(cleanBase)
+        }
+    }
+
+    /**
+     * Pre-warms DNS resolution, TLS session resumption, and relay worker sockets
+     * with a zero-body HEAD /health request so subsequent calls & probes are fast.
+     */
+    suspend fun warmUp(baseUrl: String): Boolean = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (!isValidHttpUrl(cleanBase)) return@withContext false
+        warmUpSync(cleanBase)
+    }
+
+    private fun warmUpSync(cleanBase: String): Boolean {
+        val req = Request.Builder()
+            .url("$cleanBase/health")
+            .head()
+            .header("Cache-Control", "no-cache")
+            .header("Bypass-Tunnel-Reminder", "true")
+            .header("User-Agent", "RemoteMCP-KeepWarm/1.0")
+            .build()
+        return runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    warmedEndpoints[cleanBase] = System.currentTimeMillis()
+                    true
+                } else {
+                    false
+                }
+            }
+        }.getOrDefault(false)
     }
 
     suspend fun probeEndpoint(baseUrl: String): LatencySample = withContext(Dispatchers.IO) {
@@ -65,6 +158,11 @@ object TunnelLatencyTester {
                 reachable = false,
                 detail = "Invalid tunnel URL (must start with http:// or https://)"
             )
+        }
+
+        val lastWarm = warmedEndpoints[cleanBase] ?: 0L
+        if (System.currentTimeMillis() - lastWarm > WARMUP_TTL_MS) {
+            warmUpSync(cleanBase)
         }
 
         val probeUrl = "$cleanBase/health"
@@ -83,6 +181,7 @@ object TunnelLatencyTester {
                 val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
                 val body = resp.body?.string().orEmpty()
                 if (resp.isSuccessful) {
+                    warmedEndpoints[cleanBase] = System.currentTimeMillis()
                     val parsedStatus = runCatching { JSONObject(body).optString("status", "") }.getOrDefault("")
                     val detail = if (parsedStatus.equals("ok", ignoreCase = true)) {
                         "HTTP ${resp.code} OK • MCP /health verified (${elapsedMs}ms)"
@@ -96,6 +195,7 @@ object TunnelLatencyTester {
                         detail = detail
                     )
                 } else {
+                    warmedEndpoints.remove(cleanBase)
                     LatencySample(
                         latencyMs = elapsedMs,
                         httpCode = resp.code,
@@ -105,6 +205,7 @@ object TunnelLatencyTester {
                 }
             }
         } catch (e: Exception) {
+            warmedEndpoints.remove(cleanBase)
             val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
             LatencySample(
                 latencyMs = null,

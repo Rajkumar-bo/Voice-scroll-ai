@@ -39,8 +39,10 @@ import com.example.data.GestureMacroRunRecord
 import com.example.data.GestureMacroStep
 import com.example.data.GestureMacroTimelineOps
 import com.example.data.MacroLatencyThresholdDefaults
+import com.example.data.MacroRetryDefaults
 import com.example.data.MountedPhoneFile
 import com.example.data.MountedPhoneFolder
+import com.example.data.NetworkLatencyTelemetry
 import com.example.data.OAuthClientType
 import com.example.data.OAuthScope
 import com.example.data.OAuthSecurityPolicy
@@ -49,12 +51,16 @@ import com.example.data.OAuthTokenAlertSeverity
 import com.example.data.PiiCategory
 import com.example.data.ServerConfig
 import com.example.data.SettingsRepository
+import com.example.data.TelemetryEventLog
+import com.example.data.TelemetryLogCategory
+import com.example.data.TelemetryLogSeverity
 import com.example.data.TermuxBridgeStatus
 import com.example.data.TermuxCommandHistoryItem
 import com.example.data.TermuxLinkState
 import com.example.data.TermuxPacketLog
 import com.example.data.TokenOptimizationLevel
 import com.example.data.ToolCallTrace
+import com.example.data.TunnelAutoTurboDefaults
 import com.example.data.TunnelMode
 import com.example.data.TunnelStatus
 import com.example.mcp.BuiltInTunnelClient
@@ -67,6 +73,12 @@ import com.example.mcp.McpToolRegistry
 import com.example.mcp.TermuxBridgeClient
 import com.example.mcp.TunnelLatencyTester
 import com.example.mcp.TunnelProbeState
+import com.example.mcp.TurboRelayCandidate
+import com.example.mcp.TurboRelayManager
+import com.example.mcp.TurboTunnelState
+import com.example.mcp.WebSocketMonitorStatus
+import com.example.mcp.WebSocketPingMonitor
+import com.example.mcp.WebSocketPingState
 import com.example.mcp.WorkspaceFileManager
 import com.example.security.OAuthManager
 import com.example.security.PiiPrivacyEngine
@@ -104,8 +116,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -123,7 +137,8 @@ enum class AppDestination(val route: String) {
     PLAYGROUND("playground"),
     CONNECT("connect"),
     PRIVACY("privacy"),
-    SECURITY("security")
+    SECURITY("security"),
+    TELEMETRY_LOGS("telemetry_logs")
 }
 
 enum class PlaygroundLogLevel {
@@ -324,6 +339,12 @@ class MainViewModel(
     private val _tunnelProbeState = MutableStateFlow(TunnelProbeState())
     val tunnelProbeState: StateFlow<TunnelProbeState> = _tunnelProbeState.asStateFlow()
 
+    private val wsPingMonitor = WebSocketPingMonitor()
+    val wsPingState: StateFlow<WebSocketPingState> = wsPingMonitor.state
+
+    private val _turboTunnelState = MutableStateFlow(TurboTunnelState())
+    val turboTunnelState: StateFlow<TurboTunnelState> = _turboTunnelState.asStateFlow()
+
     private val _readiness = MutableStateFlow(DeviceReadiness())
     val readiness: StateFlow<DeviceReadiness> = _readiness.asStateFlow()
 
@@ -396,6 +417,10 @@ class MainViewModel(
     val gestureMacros: StateFlow<List<GestureMacro>> = AppStateRegistry.gestureMacros
     val gestureMacroPlayback: StateFlow<GestureMacroPlaybackState> = AppStateRegistry.gestureMacroPlayback
     val gestureMacroRunHistory: StateFlow<List<GestureMacroRunRecord>> = AppStateRegistry.gestureMacroRunHistory
+    val telemetryEventLogs: StateFlow<List<TelemetryEventLog>> = AppStateRegistry.telemetryEventLogs
+
+    private val _selectedTelemetryLogCategory = MutableStateFlow<TelemetryLogCategory?>(null)
+    val selectedTelemetryLogCategory: StateFlow<TelemetryLogCategory?> = _selectedTelemetryLogCategory.asStateFlow()
 
     private val _showGestureMacroRecorder = MutableStateFlow(false)
     val showGestureMacroRecorder: StateFlow<Boolean> = _showGestureMacroRecorder.asStateFlow()
@@ -437,6 +462,20 @@ class MainViewModel(
             if (persistedRunHistory.isNotEmpty()) {
                 AppStateRegistry.setGestureMacroRunHistory(persistedRunHistory)
             }
+            val persistedTelemetryLogs = withContext(Dispatchers.IO) {
+                settingsRepo.loadTelemetryEventLogs()
+            }
+            if (persistedTelemetryLogs.isNotEmpty()) {
+                AppStateRegistry.setTelemetryEventLogs(persistedTelemetryLogs)
+            }
+            launch {
+                AppStateRegistry.telemetryEventLogs.drop(1).collectLatest { updatedLogs ->
+                    delay(250L)
+                    withContext(Dispatchers.IO) {
+                        settingsRepo.saveTelemetryEventLogs(updatedLogs)
+                    }
+                }
+            }
             OAuthManager.loadPersistedClients(settingsRepo.loadOAuthClients())
             AppStateRegistry.updateRuntimeStats { it.copy(localIp = McpServerService.discoverLocalIpv4()) }
             if ((loaded.continuousServerEnabled || loaded.continuousAccessibilityEnabled) &&
@@ -475,6 +514,133 @@ class MainViewModel(
                 AppStateRegistry.updateConfig(latest)
                 _workflowBackend.value = AutonomousWorkflowEngine.resolveBackend(appContext)
                 runPrivacySandbox(_privacySandbox.value.sampleInput, latest)
+                _turboTunnelState.update { state ->
+                    state.copy(
+                        enabled = latest.turboTunnelEnabled,
+                        selectedRegionId = latest.turboRelayRegionId,
+                        selectedRegionLabel = latest.turboRelayLabel.ifBlank {
+                            if (latest.turboTunnelEnabled) "Fastest Auto Relay" else "Standard Global Relay"
+                        },
+                        selectedRelayHost = latest.turboRelayHost.ifBlank { BuiltInTunnelClient.DEFAULT_RELAY_HOST },
+                        selectedRelayIp = latest.turboRelayIp.takeIf { it.isNotBlank() }
+                    )
+                }
+            }
+        }
+
+        // Keep live WebSocket ping monitor synchronized with active local/tunnel MCP endpoint
+        viewModelScope.launch {
+            combine(AppStateRegistry.config, AppStateRegistry.runtimeStats) { cfg, st ->
+                Triple(cfg, st, cfg.effectiveBaseUrl(st.localIp, st.liveTunnelUrl))
+            }.distinctUntilChanged().collect { (cfg, st, baseUrl) ->
+                val isPublicLive = cfg.hasPublicHttpsUrl(st.liveTunnelUrl)
+                val token = if (cfg.authMode == AuthMode.OPEN_LAN) null else cfg.bearerToken
+                wsPingMonitor.updateTarget(
+                    httpBaseUrl = baseUrl,
+                    bearerToken = token,
+                    isServerRunning = st.isRunning,
+                    isPublicTunnelLive = isPublicLive,
+                    tunnelModeLabel = if (cfg.turboTunnelEnabled) "TURBO" else cfg.tunnelMode.label.uppercase().take(12),
+                    autoReconnectOnDrop = cfg.autoReconnectOnWsDrop
+                )
+            }
+        }
+
+        // Auto-trigger Turbo Tunnel when WebSocket ping exceeds the user's warning threshold
+        viewModelScope.launch {
+            var lastAutoTurboTriggerAtMs = 0L
+            wsPingMonitor.state.collect { wsState ->
+                AppStateRegistry.updateNetworkLatency(
+                    NetworkLatencyTelemetry(
+                        wsStatusLabel = wsState.status.label,
+                        lastRttMs = wsState.lastRttMs,
+                        avgRttMs = wsState.avgRttMs,
+                        jitterMs = wsState.jitterMs,
+                        packetLossPercent = wsState.packetLossPercent,
+                        isPublicWss = wsState.isPublicWss,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+                val cfg = config.value
+                val st = runtimeStats.value
+                if (!cfg.autoTurboOnHighWsPing) return@collect
+                if (!st.isRunning || cfg.tunnelMode != TunnelMode.BUILT_IN_HTTPS) return@collect
+                if (wsState.status != WebSocketMonitorStatus.CONNECTED) return@collect
+                if (_turboTunnelState.value.isScanning) return@collect
+
+                val thresholdMs = TunnelAutoTurboDefaults.normalize(cfg.wsPingWarningThresholdMs)
+                val lastRtt = wsState.lastRttMs ?: return@collect
+                val recent = wsState.history.takeLast(2)
+                val sustainedBreach = recent.size >= 2 && recent.all { it.success && it.rttMs >= thresholdMs }
+                val severeSpike = lastRtt >= thresholdMs * 2L
+                if (!sustainedBreach && !severeSpike) return@collect
+
+                val now = System.currentTimeMillis()
+                if (now - lastAutoTurboTriggerAtMs < 45_000L) return@collect
+                lastAutoTurboTriggerAtMs = now
+
+                _turboTunnelState.update {
+                    it.copy(
+                        statusMessage = "Auto-Turbo triggered: WS ping ${lastRtt}ms > ${thresholdMs}ms threshold"
+                    )
+                }
+                AppStateRegistry.recordTelemetryEvent(
+                    TelemetryEventLog(
+                        category = TelemetryLogCategory.WARNING_ALERT,
+                        severity = if (severeSpike) TelemetryLogSeverity.ERROR else TelemetryLogSeverity.WARNING,
+                        title = "High WS ping triggered Auto-Turbo",
+                        message = "Live WS ping ${lastRtt}ms exceeded ${thresholdMs}ms threshold.",
+                        source = "TunnelAutoTurbo",
+                        detail = "Endpoint: ${wsState.wsEndpointUrl} • Turbo active: ${cfg.turboTunnelEnabled}"
+                    )
+                )
+                if (!cfg.turboTunnelEnabled) {
+                    activateTurboTunnelAndSwitch()
+                } else {
+                    rescanTurboRelays()
+                }
+            }
+        }
+
+        // Auto-reconnect Built-in HTTPS tunnel when WebSocket ping monitor detects a dropped connection
+        viewModelScope.launch {
+            var lastHandledDropCount = 0
+            var lastDropTunnelReconnectAtMs = 0L
+            wsPingMonitor.state.collect { wsState ->
+                val cfg = config.value
+                val st = runtimeStats.value
+                val dropCount = wsState.reconnectCount
+                if (dropCount <= lastHandledDropCount) {
+                    if (dropCount < lastHandledDropCount) {
+                        lastHandledDropCount = dropCount
+                    }
+                    return@collect
+                }
+                lastHandledDropCount = dropCount
+
+                if (!cfg.autoReconnectOnWsDrop) return@collect
+                if (!st.isRunning || cfg.tunnelMode != TunnelMode.BUILT_IN_HTTPS) return@collect
+                if (st.tunnelStatus == TunnelStatus.CONNECTING) return@collect
+
+                val now = System.currentTimeMillis()
+                if (now - lastDropTunnelReconnectAtMs < 30_000L) return@collect
+                lastDropTunnelReconnectAtMs = now
+
+                AppStateRegistry.recordTelemetryEvent(
+                    TelemetryEventLog(
+                        category = TelemetryLogCategory.WS_RECONNECT,
+                        severity = TelemetryLogSeverity.INFO,
+                        title = "Tunnel auto-recovery started",
+                        message = "Reconnecting HTTPS tunnel relay after WebSocket drop #$dropCount.",
+                        source = "TunnelAutoReconnect",
+                        detail = "Auto-Turbo on high ping: ${cfg.autoTurboOnHighWsPing} • Turbo active: ${cfg.turboTunnelEnabled}"
+                    )
+                )
+                if (cfg.autoTurboOnHighWsPing && !cfg.turboTunnelEnabled) {
+                    activateTurboTunnelAndSwitch()
+                } else {
+                    McpServerService.switchTunnelRelay(appContext)
+                }
             }
         }
 
@@ -598,12 +764,26 @@ class MainViewModel(
                         }
                     }
                     else -> {
-                        _tunnelProbeState.update {
-                            it.copy(targetBaseUrl = baseUrl, isPublicTunnel = isPublic)
+                        val endpointChanged = baseUrl != lastProbedEndpoint
+                        _tunnelProbeState.update { current ->
+                            if (endpointChanged) {
+                                current.copy(
+                                    targetBaseUrl = baseUrl,
+                                    isPublicTunnel = isPublic,
+                                    history = emptyList(),
+                                    lastLatencyMs = null,
+                                    avgLatencyMs = null,
+                                    minLatencyMs = null,
+                                    maxLatencyMs = null
+                                )
+                            } else {
+                                current.copy(targetBaseUrl = baseUrl, isPublicTunnel = isPublic)
+                            }
                         }
-                        if (baseUrl != lastProbedEndpoint && baseUrl.startsWith("http")) {
+                        if (endpointChanged && baseUrl.startsWith("http")) {
                             lastProbedEndpoint = baseUrl
-                            delay(450)
+                            delay(650L)
+                            TunnelLatencyTester.warmUp(baseUrl)
                             executeSingleTunnelProbe()
                         }
                     }
@@ -611,17 +791,28 @@ class MainViewModel(
             }
         }
 
-        // Periodic 15s live latency heartbeat while auto-monitor is enabled and server/tunnel is active
+        // Periodic 12s keep-warm & live latency heartbeat while server/tunnel is active
         viewModelScope.launch {
+            var quietWarmTicks = 0
             while (isActive) {
-                delay(15_000L)
+                delay(12_000L)
                 val probe = _tunnelProbeState.value
                 val st = runtimeStats.value
                 val cfg = config.value
-                if (probe.autoMonitorEnabled && !probe.isProbing &&
-                    (st.isRunning || cfg.hasPublicHttpsUrl(st.liveTunnelUrl))
-                ) {
+                val activeUrl = cfg.effectiveBaseUrl(st.localIp, st.liveTunnelUrl)
+                val hasTarget = (st.isRunning || cfg.hasPublicHttpsUrl(st.liveTunnelUrl)) &&
+                    activeUrl.startsWith("http")
+                if (!hasTarget) continue
+
+                if (probe.autoMonitorEnabled && !probe.isProbing) {
                     executeSingleTunnelProbe()
+                    quietWarmTicks = 0
+                } else {
+                    quietWarmTicks++
+                    if (quietWarmTicks >= 2) {
+                        quietWarmTicks = 0
+                        TunnelLatencyTester.warmUp(activeUrl)
+                    }
                 }
             }
         }
@@ -701,7 +892,7 @@ class MainViewModel(
     }
 
     fun selectDestination(dest: AppDestination) {
-        if (dest != AppDestination.SECURITY) {
+        if (dest != AppDestination.SECURITY && dest != AppDestination.TELEMETRY_LOGS) {
             previousTabDestination = dest
         }
         _selectedDestination.value = dest
@@ -712,7 +903,7 @@ class MainViewModel(
 
     fun openSecurityScreen() {
         val current = _selectedDestination.value
-        if (current != AppDestination.SECURITY) {
+        if (current != AppDestination.SECURITY && current != AppDestination.TELEMETRY_LOGS) {
             previousTabDestination = current
         }
         _selectedDestination.value = AppDestination.SECURITY
@@ -729,6 +920,30 @@ class MainViewModel(
 
     fun closeSecurityScreen() {
         _selectedDestination.value = previousTabDestination
+    }
+
+    fun openTelemetryLogsScreen(initialCategory: TelemetryLogCategory? = null) {
+        val current = _selectedDestination.value
+        if (current != AppDestination.SECURITY && current != AppDestination.TELEMETRY_LOGS) {
+            previousTabDestination = current
+        }
+        _selectedTelemetryLogCategory.value = initialCategory
+        _selectedDestination.value = AppDestination.TELEMETRY_LOGS
+    }
+
+    fun selectTelemetryLogCategory(category: TelemetryLogCategory?) {
+        _selectedTelemetryLogCategory.value = category
+    }
+
+    fun closeTelemetryLogsScreen() {
+        _selectedDestination.value = previousTabDestination
+    }
+
+    fun clearTelemetryEventLogs(category: TelemetryLogCategory? = null) {
+        val remaining = AppStateRegistry.clearTelemetryEventLogs(category)
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsRepo.saveTelemetryEventLogs(remaining)
+        }
     }
 
     fun selectConnectSubTab(index: Int) {
@@ -788,11 +1003,7 @@ class MainViewModel(
         _tunnelProbeState.update { current ->
             val updatedHistory = (current.history + sample).takeLast(12)
             val validLatencies = updatedHistory.mapNotNull { if (it.reachable) it.latencyMs else null }
-            val nextHealth = when {
-                !sample.reachable -> ConnectionHealthState.ERROR
-                (sample.latencyMs ?: 0L) >= 350L -> ConnectionHealthState.DEGRADED
-                else -> ConnectionHealthState.ONLINE
-            }
+            val nextHealth = TunnelLatencyTester.classifyHealth(sample, isPublic)
             current.copy(
                 targetBaseUrl = targetBase,
                 isPublicTunnel = isPublic,
@@ -807,6 +1018,170 @@ class MainViewModel(
                 lastMessage = sample.detail,
                 history = updatedHistory
             )
+        }
+    }
+
+    fun toggleWebSocketMonitor(enabled: Boolean) {
+        wsPingMonitor.setMonitoringEnabled(enabled)
+    }
+
+    fun pingWebSocketNow() {
+        wsPingMonitor.pingNow()
+    }
+
+    fun toggleTurboTunnel() {
+        val currentlyEnabled = config.value.turboTunnelEnabled
+        if (currentlyEnabled) {
+            viewModelScope.launch {
+                settingsRepo.saveConfig {
+                    it.copy(
+                        turboTunnelEnabled = false,
+                        turboRelayRegionId = "",
+                        turboRelayLabel = "",
+                        turboRelayHost = "",
+                        turboRelayIp = ""
+                    )
+                }
+                _turboTunnelState.update { state ->
+                    state.copy(
+                        enabled = false,
+                        selectedRegionId = "",
+                        selectedRegionLabel = "Standard Global Relay",
+                        selectedRelayHost = BuiltInTunnelClient.DEFAULT_RELAY_HOST,
+                        selectedRelayIp = null,
+                        statusMessage = "Turbo Tunnel off — using default global anycast relay"
+                    )
+                }
+                if (runtimeStats.value.isRunning && config.value.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                    McpServerService.switchTunnelRelay(appContext)
+                }
+            }
+        } else {
+            activateTurboTunnelAndSwitch()
+        }
+    }
+
+    fun rescanTurboRelays(customRelayUrl: String? = null) {
+        if (_turboTunnelState.value.isScanning) return
+        viewModelScope.launch {
+            if (customRelayUrl != null) {
+                val cleaned = customRelayUrl.trim().trimEnd('/')
+                settingsRepo.saveConfig { it.copy(customRelayHost = cleaned) }
+            }
+            val cfg = config.value
+            val customHost = (customRelayUrl ?: cfg.customRelayHost).trim()
+            _turboTunnelState.update {
+                it.copy(
+                    isScanning = true,
+                    statusMessage = "Benchmarking regional & edge relay servers..."
+                )
+            }
+            val results = TurboRelayManager.benchmarkRelays(
+                currentSelectedId = cfg.turboRelayRegionId,
+                customRelayHost = customHost
+            )
+            val fastest = results.firstOrNull { it.reachable && it.isFastest }
+                ?: results.firstOrNull { it.reachable }
+            if (fastest != null && cfg.turboTunnelEnabled) {
+                applyWinningRelay(fastest, results, enableTurbo = true, restartTunnel = true)
+            } else {
+                _turboTunnelState.update { state ->
+                    state.copy(
+                        isScanning = false,
+                        fastestLatencyMs = fastest?.latencyMs,
+                        lastScannedAtMs = System.currentTimeMillis(),
+                        candidates = results,
+                        statusMessage = if (fastest != null) {
+                            "Fastest relay: ${fastest.regionLabel} (${fastest.latencyMs}ms)"
+                        } else {
+                            "No reachable relay found — check internet connection"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectTurboRelayCandidate(candidate: TurboRelayCandidate) {
+        if (!candidate.reachable) return
+        viewModelScope.launch {
+            val existing = _turboTunnelState.value.candidates.map {
+                it.copy(isSelected = it.id == candidate.id)
+            }
+            applyWinningRelay(candidate, existing, enableTurbo = true, restartTunnel = true)
+        }
+    }
+
+    private fun activateTurboTunnelAndSwitch() {
+        if (_turboTunnelState.value.isScanning) return
+        viewModelScope.launch {
+            val cfg = config.value
+            _turboTunnelState.update {
+                it.copy(
+                    isScanning = true,
+                    statusMessage = "Scanning regional relays to lock onto fastest server..."
+                )
+            }
+            val results = TurboRelayManager.benchmarkRelays(
+                currentSelectedId = "",
+                customRelayHost = cfg.customRelayHost
+            )
+            val winner = results.firstOrNull { it.reachable && it.isFastest }
+                ?: results.firstOrNull { it.reachable }
+            if (winner != null) {
+                applyWinningRelay(winner, results, enableTurbo = true, restartTunnel = true)
+            } else {
+                _turboTunnelState.update {
+                    it.copy(
+                        isScanning = false,
+                        lastScannedAtMs = System.currentTimeMillis(),
+                        candidates = results,
+                        statusMessage = "Relay scan failed — no reachable regional edge responded"
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun applyWinningRelay(
+        winner: TurboRelayCandidate,
+        candidates: List<TurboRelayCandidate>,
+        enableTurbo: Boolean,
+        restartTunnel: Boolean
+    ) {
+        val markedCandidates = candidates.map { it.copy(isSelected = it.id == winner.id) }
+        settingsRepo.saveConfig { current ->
+            val effectiveSub = when {
+                current.tunnelSubdomain.isNotBlank() -> current.tunnelSubdomain
+                current.lockServerUrl -> settingsRepo.generateStableSubdomain()
+                else -> ""
+            }
+            current.copy(
+                tunnelMode = TunnelMode.BUILT_IN_HTTPS,
+                tunnelSubdomain = effectiveSub,
+                turboTunnelEnabled = enableTurbo,
+                turboRelayRegionId = winner.id,
+                turboRelayLabel = winner.regionLabel,
+                turboRelayHost = winner.relayHost,
+                turboRelayIp = winner.resolvedIp.orEmpty()
+            )
+        }
+        _turboTunnelState.update {
+            it.copy(
+                enabled = enableTurbo,
+                isScanning = false,
+                selectedRegionId = winner.id,
+                selectedRegionLabel = winner.regionLabel,
+                selectedRelayHost = winner.relayHost,
+                selectedRelayIp = winner.resolvedIp,
+                fastestLatencyMs = winner.latencyMs,
+                lastScannedAtMs = System.currentTimeMillis(),
+                candidates = markedCandidates,
+                statusMessage = "Turbo locked: ${winner.regionLabel} (${winner.latencyMs ?: "--"}ms)"
+            )
+        }
+        if (restartTunnel) {
+            McpServerService.switchTunnelRelay(appContext)
         }
     }
 
@@ -1582,7 +1957,9 @@ class MainViewModel(
     fun updateMacroLatencyThresholds(
         enabled: Boolean,
         warningMs: Long,
-        criticalMs: Long
+        criticalMs: Long,
+        audioEnabled: Boolean = config.value.macroLatencyAudioAlertEnabled,
+        vibrationEnabled: Boolean = config.value.macroLatencyVibrationAlertEnabled
     ) {
         val (safeWarn, safeCrit) = MacroLatencyThresholdDefaults.normalize(warningMs, criticalMs)
         viewModelScope.launch {
@@ -1590,7 +1967,9 @@ class MainViewModel(
                 cfg.copy(
                     macroLatencyWarningEnabled = enabled,
                     macroLatencyWarningMs = safeWarn,
-                    macroLatencyCriticalMs = safeCrit
+                    macroLatencyCriticalMs = safeCrit,
+                    macroLatencyAudioAlertEnabled = audioEnabled,
+                    macroLatencyVibrationAlertEnabled = vibrationEnabled
                 )
             }
         }
@@ -1600,8 +1979,42 @@ class MainViewModel(
         updateMacroLatencyThresholds(
             enabled = true,
             warningMs = MacroLatencyThresholdDefaults.DEFAULT_WARNING_MS,
-            criticalMs = MacroLatencyThresholdDefaults.DEFAULT_CRITICAL_MS
+            criticalMs = MacroLatencyThresholdDefaults.DEFAULT_CRITICAL_MS,
+            audioEnabled = true,
+            vibrationEnabled = true
         )
+    }
+
+    fun updateAutoTurboSettings(enabled: Boolean, thresholdMs: Long) {
+        val safeThreshold = TunnelAutoTurboDefaults.normalize(thresholdMs)
+        viewModelScope.launch {
+            settingsRepo.saveConfig { cfg ->
+                cfg.copy(
+                    autoTurboOnHighWsPing = enabled,
+                    wsPingWarningThresholdMs = safeThreshold
+                )
+            }
+        }
+    }
+
+    fun updateAutoReconnectOnWsDrop(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { cfg ->
+                cfg.copy(autoReconnectOnWsDrop = enabled)
+            }
+        }
+    }
+
+    fun updateMacroLatencyRetrySettings(enabled: Boolean, maxRetries: Int) {
+        val safeRetries = MacroRetryDefaults.normalizeRetries(maxRetries)
+        viewModelScope.launch {
+            settingsRepo.saveConfig { cfg ->
+                cfg.copy(
+                    autoRetryFailedMacrosOnLatencySpike = enabled,
+                    macroMaxLatencyRetries = safeRetries
+                )
+            }
+        }
     }
 
     // ==================== WHOLE-PHONE TERMUX & MOUNTED SHELL BRIDGE ====================
@@ -3342,6 +3755,7 @@ class MainViewModel(
 
     override fun onCleared() {
         voiceMacroRecognizer.release()
+        wsPingMonitor.shutdown()
         super.onCleared()
     }
 }

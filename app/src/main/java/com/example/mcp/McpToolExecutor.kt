@@ -1636,6 +1636,8 @@ class McpToolExecutor(private val context: Context) {
             put("repeats_completed", result.repeatsCompleted)
             put("backend", result.backendUsed)
             put("duration_ms", result.durationMs)
+            put("retry_count", result.retryCount)
+            if (result.retryReason.isNotBlank()) put("retry_reason", result.retryReason)
             put("message", result.message)
         }
         return ToolExecutionResult(result.success, payload.toString(2))

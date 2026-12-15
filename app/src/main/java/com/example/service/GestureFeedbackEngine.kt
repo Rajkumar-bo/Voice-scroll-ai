@@ -11,6 +11,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.SoundEffectConstants
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
@@ -31,6 +32,33 @@ object GestureFeedbackEngine {
     private val longPressPcm: ShortArray by lazy { synthesizeTapTick(freqHz = 660.0, overtoneHz = 990.0, durationMs = 36, gain = 0.26) }
     private val swipePcm: ShortArray by lazy { synthesizeSwipeGlide(startHz = 740.0, endHz = 1340.0, durationMs = 48, gain = 0.20) }
     private val pinchPcm: ShortArray by lazy { synthesizeHarmonicChime(freq1 = 980.0, freq2 = 1470.0, durationMs = 38, gain = 0.21) }
+    private val warningAlertPcm: ShortArray by lazy { synthesizeWarningLatencyAlert() }
+    private val criticalAlertPcm: ShortArray by lazy { synthesizeCriticalLatencyAlert() }
+    private val lastLatencyAlertMs = AtomicLong(0L)
+
+    fun playLatencyThresholdAlert(
+        context: Context,
+        isCritical: Boolean,
+        audioEnabled: Boolean,
+        vibrationEnabled: Boolean,
+        bypassCooldown: Boolean = false
+    ) {
+        if (!audioEnabled && !vibrationEnabled) return
+        val now = System.currentTimeMillis()
+        if (!bypassCooldown) {
+            val prev = lastLatencyAlertMs.get()
+            if (now - prev < 1_400L) return
+        }
+        lastLatencyAlertMs.set(now)
+
+        val appCtx = context.applicationContext
+        if (vibrationEnabled) {
+            triggerLatencyAlertVibration(appCtx, isCritical = isCritical)
+        }
+        if (audioEnabled) {
+            playPcmAsync(appCtx, if (isCritical) criticalAlertPcm else warningAlertPcm)
+        }
+    }
 
     fun playGestureFeedback(
         context: Context,
@@ -234,6 +262,55 @@ object GestureFeedbackEngine {
             val wave = 0.55 * sin(2.0 * PI * freq1 * t) + 0.45 * sin(2.0 * PI * freq2 * t)
             out[i] = (wave * attack * decay * gain * Short.MAX_VALUE).toInt()
                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        return out
+    }
+
+    private fun triggerLatencyAlertVibration(context: Context, isCritical: Boolean) {
+        runCatching {
+            val vibrator = resolveVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            val timings = if (isCritical) {
+                longArrayOf(0L, 120L, 65L, 120L, 65L, 185L)
+            } else {
+                longArrayOf(0L, 90L, 70L, 95L)
+            }
+            val amplitudes = if (isCritical) {
+                intArrayOf(0, 220, 0, 235, 0, 255)
+            } else {
+                intArrayOf(0, 175, 0, 200)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createWaveform(timings, amplitudes, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(timings, -1)
+            }
+        }
+    }
+
+    private fun synthesizeWarningLatencyAlert(): ShortArray {
+        val tone1 = synthesizeHarmonicChime(freq1 = 880.0, freq2 = 1320.0, durationMs = 85, gain = 0.34)
+        val gap = ShortArray((SAMPLE_RATE * 45) / 1000)
+        val tone2 = synthesizeHarmonicChime(freq1 = 660.0, freq2 = 990.0, durationMs = 115, gain = 0.36)
+        return concatPcm(tone1, gap, tone2)
+    }
+
+    private fun synthesizeCriticalLatencyAlert(): ShortArray {
+        val tone1 = synthesizeHarmonicChime(freq1 = 1175.0, freq2 = 1760.0, durationMs = 75, gain = 0.38)
+        val gap = ShortArray((SAMPLE_RATE * 35) / 1000)
+        val tone2 = synthesizeHarmonicChime(freq1 = 988.0, freq2 = 1480.0, durationMs = 75, gain = 0.38)
+        val tone3 = synthesizeHarmonicChime(freq1 = 1397.0, freq2 = 2093.0, durationMs = 120, gain = 0.42)
+        return concatPcm(tone1, gap, tone2, gap, tone3)
+    }
+
+    private fun concatPcm(vararg chunks: ShortArray): ShortArray {
+        val total = chunks.sumOf { it.size }
+        val out = ShortArray(total)
+        var offset = 0
+        chunks.forEach { chunk ->
+            chunk.copyInto(out, offset)
+            offset += chunk.size
         }
         return out
     }

@@ -387,6 +387,24 @@ fun GestureMacroPlaybackMonitor(
                                     )
                                 }
                             }
+                            if (playbackState.retryAttempt > 0 && playbackState.maxRetries > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = tertiaryColor.copy(alpha = 0.18f),
+                                    border = BorderStroke(1.dp, tertiaryColor.copy(alpha = 0.5f))
+                                ) {
+                                    Text(
+                                        text = "RETRY ${playbackState.retryAttempt}/${playbackState.maxRetries}",
+                                        fontSize = 10.sp,
+                                        fontFamily = MonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tertiaryColor,
+                                        modifier = Modifier
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            .testTag("gesture_monitor_retry_badge")
+                                    )
+                                }
+                            }
                             if (playbackState.elapsedMs > 0L) {
                                 Text(
                                     text = "${playbackState.elapsedMs}ms",

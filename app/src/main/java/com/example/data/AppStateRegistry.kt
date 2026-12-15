@@ -14,6 +14,7 @@ object AppStateRegistry {
     private const val MAX_AUDIT_LOGS = 200
     private const val MAX_TERMUX_PACKETS = 100
     private const val MAX_TERMUX_HISTORY = 50
+    private const val MAX_TELEMETRY_EVENT_LOGS = 200
 
     private val _config = MutableStateFlow(ServerConfig())
     val config: StateFlow<ServerConfig> = _config.asStateFlow()
@@ -77,6 +78,12 @@ object AppStateRegistry {
 
     private val _gestureMacroRunHistory = MutableStateFlow<List<GestureMacroRunRecord>>(emptyList())
     val gestureMacroRunHistory: StateFlow<List<GestureMacroRunRecord>> = _gestureMacroRunHistory.asStateFlow()
+
+    private val _networkLatency = MutableStateFlow(NetworkLatencyTelemetry())
+    val networkLatency: StateFlow<NetworkLatencyTelemetry> = _networkLatency.asStateFlow()
+
+    private val _telemetryEventLogs = MutableStateFlow<List<TelemetryEventLog>>(emptyList())
+    val telemetryEventLogs: StateFlow<List<TelemetryEventLog>> = _telemetryEventLogs.asStateFlow()
 
     fun updateConfig(newConfig: ServerConfig) {
         _config.value = newConfig
@@ -331,5 +338,37 @@ object AppStateRegistry {
 
     fun clearGestureMacroRunHistory() {
         _gestureMacroRunHistory.value = emptyList()
+    }
+
+    fun updateNetworkLatency(telemetry: NetworkLatencyTelemetry) {
+        _networkLatency.value = telemetry
+    }
+
+    fun setTelemetryEventLogs(logs: List<TelemetryEventLog>) {
+        _telemetryEventLogs.update { current ->
+            val combined = (current + logs)
+                .distinctBy { it.id }
+                .sortedByDescending { it.timestampMs }
+                .take(MAX_TELEMETRY_EVENT_LOGS)
+            combined
+        }
+    }
+
+    fun recordTelemetryEvent(entry: TelemetryEventLog): List<TelemetryEventLog> {
+        _telemetryEventLogs.update { current ->
+            (listOf(entry) + current.filterNot { it.id == entry.id })
+                .sortedByDescending { it.timestampMs }
+                .take(MAX_TELEMETRY_EVENT_LOGS)
+        }
+        return _telemetryEventLogs.value
+    }
+
+    fun clearTelemetryEventLogs(category: TelemetryLogCategory? = null): List<TelemetryEventLog> {
+        if (category == null) {
+            _telemetryEventLogs.value = emptyList()
+        } else {
+            _telemetryEventLogs.update { current -> current.filterNot { it.category == category } }
+        }
+        return _telemetryEventLogs.value
     }
 }

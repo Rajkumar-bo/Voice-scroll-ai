@@ -66,6 +66,8 @@ import com.example.data.AuditLogEntry
 import com.example.data.PiiCategory
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
+import com.example.data.TelemetryEventLog
+import com.example.data.TelemetryLogCategory
 import com.example.security.PiiPrivacyEngine
 import com.example.ui.PrivacySandboxState
 import com.example.ui.components.AnimatedContent3D
@@ -85,8 +87,10 @@ fun PrivacyAndLogsScreen(
     stats: ServerRuntimeStats,
     sandbox: PrivacySandboxState,
     auditLogs: List<AuditLogEntry>,
+    telemetryLogs: List<TelemetryEventLog> = emptyList(),
     activeSessionCount: Int,
     onOpenSecurityVault: () -> Unit,
+    onOpenTelemetryLogs: (TelemetryLogCategory?) -> Unit = {},
     onTogglePrivacy: (Boolean) -> Unit,
     onToggleRestoreOnType: (Boolean) -> Unit,
     onToggleCategory: (PiiCategory) -> Unit,
@@ -151,6 +155,71 @@ fun PrivacyAndLogsScreen(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                         contentDescription = "Open Security and Token Management",
                         tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // Direct Launch Banner for Dedicated Telemetry, Alert & Retry Logs Screen
+            val wsDropLogsCount = remember(telemetryLogs) {
+                telemetryLogs.count { it.category == TelemetryLogCategory.WS_RECONNECT }
+            }
+            val warningLogsCount = remember(telemetryLogs) {
+                telemetryLogs.count { it.category == TelemetryLogCategory.WARNING_ALERT }
+            }
+            val retryLogsCount = remember(telemetryLogs) {
+                telemetryLogs.count { it.category == TelemetryLogCategory.MACRO_RETRY }
+            }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp)
+                    .entrance3D(index = 1)
+                    .card3DDepth(
+                        tiltMultiplier = 0.85f,
+                        cornerRadius = 14.dp,
+                        accentColor = MaterialTheme.colorScheme.secondary
+                    )
+                    .press3D()
+                    .clickable { onOpenTelemetryLogs(null) }
+                    .testTag("privacy_open_telemetry_logs"),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.telemetry_logs_open_banner_title),
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.telemetry_logs_open_banner_subtitle,
+                                wsDropLogsCount,
+                                warningLogsCount,
+                                retryLogsCount
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = stringResource(R.string.telemetry_logs_open_banner_desc),
+                        tint = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.size(18.dp)
                     )
                 }

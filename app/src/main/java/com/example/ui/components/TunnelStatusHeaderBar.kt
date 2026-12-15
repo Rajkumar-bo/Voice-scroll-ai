@@ -78,6 +78,7 @@ import com.example.data.ServerRuntimeStats
 import com.example.data.TunnelStatus
 import com.example.mcp.ConnectionHealthState
 import com.example.mcp.LatencySample
+import com.example.mcp.TunnelLatencyTester
 import com.example.mcp.TunnelProbeState
 import com.example.ui.theme.MonoFontFamily
 import java.text.SimpleDateFormat
@@ -189,16 +190,20 @@ fun TunnelStatusHeaderBar(
                             maxLines = 1
                         )
                         if (probeState.lastLatencyMs != null) {
+                            val chipColor = latencyChipColor(
+                                latencyMs = probeState.lastLatencyMs,
+                                isPublicTunnel = probeState.isPublicTunnel || hasHttpsTunnel
+                            )
                             Surface(
                                 shape = RoundedCornerShape(50),
-                                color = latencyChipColor(probeState.lastLatencyMs).copy(alpha = 0.16f)
+                                color = chipColor.copy(alpha = 0.16f)
                             ) {
                                 Text(
                                     text = "${probeState.lastLatencyMs}ms",
                                     fontFamily = MonoFontFamily,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = latencyChipColor(probeState.lastLatencyMs),
+                                    color = chipColor,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                 )
                             }
@@ -368,6 +373,7 @@ fun TunnelStatusHeaderBar(
                         }
 
                         // Latency KPI Strip
+                        val isPublicScope = probeState.isPublicTunnel || hasHttpsTunnel
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -375,8 +381,9 @@ fun TunnelStatusHeaderBar(
                             LatencyStatPill(
                                 label = "RTT",
                                 value = probeState.lastLatencyMs?.let { "${it}ms" } ?: "--",
-                                accent = probeState.lastLatencyMs?.let { latencyChipColor(it) }
-                                    ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                                accent = probeState.lastLatencyMs?.let {
+                                    latencyChipColor(it, isPublicScope)
+                                } ?: MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f)
                             )
                             LatencyStatPill(
@@ -407,7 +414,10 @@ fun TunnelStatusHeaderBar(
 
                         // Real-time Probe History Sparkline
                         if (probeState.history.isNotEmpty()) {
-                            TunnelLatencySparkline(samples = probeState.history)
+                            TunnelLatencySparkline(
+                                samples = probeState.history,
+                                isPublicTunnel = isPublicScope
+                            )
                         }
 
                         // Latest probe diagnostic message
@@ -468,7 +478,7 @@ fun TunnelStatusHeaderBar(
                             FilterChip(
                                 selected = probeState.autoMonitorEnabled,
                                 onClick = onToggleAutoMonitor,
-                                label = { Text("Auto 15s", fontSize = 11.sp) },
+                                label = { Text("Auto 12s", fontSize = 11.sp) },
                                 modifier = Modifier.testTag("header_auto_monitor_toggle")
                             )
 
@@ -535,12 +545,18 @@ private fun LatencyStatPill(
 }
 
 @Composable
-private fun TunnelLatencySparkline(samples: List<LatencySample>) {
+private fun TunnelLatencySparkline(
+    samples: List<LatencySample>,
+    isPublicTunnel: Boolean
+) {
     val okFast = MaterialTheme.colorScheme.secondary
     val okMid = MaterialTheme.colorScheme.primary
     val slow = MaterialTheme.colorScheme.tertiary
     val fail = MaterialTheme.colorScheme.error
     val baseline = MaterialTheme.colorScheme.outlineVariant
+
+    val fastMs = TunnelLatencyTester.fastThresholdMs(isPublicTunnel)
+    val warnMs = TunnelLatencyTester.warnThresholdMs(isPublicTunnel)
 
     val maxMs = remember(samples) {
         (samples.mapNotNull { it.latencyMs }.maxOrNull() ?: 100L).coerceAtLeast(50L)
@@ -576,8 +592,8 @@ private fun TunnelLatencySparkline(samples: List<LatencySample>) {
             val y = size.height - barH - 1.dp.toPx()
             val barColor = when {
                 !sample.reachable || sample.latencyMs == null -> fail
-                sample.latencyMs < 150L -> okFast
-                sample.latencyMs < 350L -> okMid
+                sample.latencyMs < fastMs -> okFast
+                sample.latencyMs < warnMs -> okMid
                 else -> slow
             }
             drawRoundRect(
@@ -591,10 +607,15 @@ private fun TunnelLatencySparkline(samples: List<LatencySample>) {
 }
 
 @Composable
-private fun latencyChipColor(latencyMs: Long): Color {
+private fun latencyChipColor(
+    latencyMs: Long,
+    isPublicTunnel: Boolean
+): Color {
+    val fastMs = TunnelLatencyTester.fastThresholdMs(isPublicTunnel)
+    val warnMs = TunnelLatencyTester.warnThresholdMs(isPublicTunnel)
     return when {
-        latencyMs < 150L -> MaterialTheme.colorScheme.secondary
-        latencyMs < 350L -> MaterialTheme.colorScheme.primary
+        latencyMs < fastMs -> MaterialTheme.colorScheme.secondary
+        latencyMs < warnMs -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.tertiary
     }
 }

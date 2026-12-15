@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DateRange
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Speed
@@ -79,6 +80,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -90,6 +92,9 @@ import com.example.data.GestureMacroCodec
 import com.example.data.GestureMacroRunRecord
 import com.example.data.MacroBreakdownStat
 import com.example.data.MacroLatencyThresholdDefaults
+import com.example.data.MacroRetryDefaults
+import com.example.data.TelemetryLogCategory
+import com.example.service.GestureFeedbackEngine
 import com.example.ui.theme.MonoFontFamily
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -121,10 +126,23 @@ fun MacroStatisticsDashboardCard(
     latencyWarningEnabled: Boolean = true,
     latencyWarningMs: Long = MacroLatencyThresholdDefaults.DEFAULT_WARNING_MS,
     latencyCriticalMs: Long = MacroLatencyThresholdDefaults.DEFAULT_CRITICAL_MS,
-    onUpdateLatencyThresholds: (enabled: Boolean, warningMs: Long, criticalMs: Long) -> Unit = { _, _, _ -> },
+    latencyAudioAlertEnabled: Boolean = true,
+    latencyVibrationAlertEnabled: Boolean = true,
+    autoRetryOnSpike: Boolean = true,
+    maxRetries: Int = MacroRetryDefaults.DEFAULT_MAX_RETRIES,
+    onUpdateLatencyThresholds: (
+        enabled: Boolean,
+        warningMs: Long,
+        criticalMs: Long,
+        audioEnabled: Boolean,
+        vibrationEnabled: Boolean
+    ) -> Unit = { _, _, _, _, _ -> },
+    onUpdateRetrySettings: (enabled: Boolean, maxRetries: Int) -> Unit = { _, _ -> },
     onResetLatencyThresholds: () -> Unit = {},
+    onOpenLogs: (TelemetryLogCategory?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var selectedWindow by rememberSaveable { mutableStateOf(StatsWindowFilter.ALL) }
     var selectedPreset by rememberSaveable { mutableStateOf(StatsTimePreset.ALL_TIME) }
     var customStartMs by rememberSaveable {
@@ -185,6 +203,24 @@ fun MacroStatisticsDashboardCard(
     val runsAboveActiveThreshold = remember(analytics.chronologicalRuns, alertSeverity, activeAlertThresholdMs) {
         if (alertSeverity == LatencyAlertSeverity.NONE) 0
         else analytics.chronologicalRuns.count { it.durationMs >= activeAlertThresholdMs }
+    }
+
+    var previousAlertSeverity by remember { mutableStateOf(alertSeverity) }
+    LaunchedEffect(alertSeverity, latencyAudioAlertEnabled, latencyVibrationAlertEnabled) {
+        val escalated = when {
+            alertSeverity == LatencyAlertSeverity.CRITICAL && previousAlertSeverity != LatencyAlertSeverity.CRITICAL -> true
+            alertSeverity == LatencyAlertSeverity.WARNING && previousAlertSeverity == LatencyAlertSeverity.NONE -> true
+            else -> false
+        }
+        previousAlertSeverity = alertSeverity
+        if (escalated && (latencyAudioAlertEnabled || latencyVibrationAlertEnabled)) {
+            GestureFeedbackEngine.playLatencyThresholdAlert(
+                context = context,
+                isCritical = alertSeverity == LatencyAlertSeverity.CRITICAL,
+                audioEnabled = latencyAudioAlertEnabled,
+                vibrationEnabled = latencyVibrationAlertEnabled
+            )
+        }
     }
 
     LaunchedEffect(analytics.chronologicalRuns.size, selectedWindow, selectedPreset, startBoundMs, endBoundMs) {
@@ -284,6 +320,24 @@ fun MacroStatisticsDashboardCard(
                 }
 
                 IconButton(
+                    onClick = {
+                        onOpenLogs(
+                            if (alertSeverity != LatencyAlertSeverity.NONE) TelemetryLogCategory.WARNING_ALERT
+                            else TelemetryLogCategory.MACRO_RETRY
+                        )
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("macro_stats_view_logs_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = stringResource(R.string.telemetry_logs_open_banner_desc),
+                        tint = primaryColor
+                    )
+                }
+
+                IconButton(
                     onClick = { showThresholdDialog = true },
                     modifier = Modifier
                         .size(48.dp)
@@ -344,16 +398,71 @@ fun MacroStatisticsDashboardCard(
                             tint = pillColor,
                             modifier = Modifier.size(14.dp)
                         )
-                        Text(
-                            text = if (latencyWarningEnabled) {
-                                stringResource(R.string.macro_stats_threshold_pill_active, safeWarnMs, safeCritMs)
+                        val feedbackParts = buildList {
+                            if (latencyAudioAlertEnabled) add(stringResource(R.string.macro_stats_alert_feedback_audio))
+                            if (latencyVibrationAlertEnabled) add(stringResource(R.string.macro_stats_alert_feedback_vibe))
+                            if (autoRetryOnSpike) {
+                                add(
+                                    stringResource(
+                                        R.string.macro_auto_retry_pill,
+                                        MacroRetryDefaults.normalizeRetries(maxRetries)
+                                    )
+                                )
+                            }
+                        }
+                        val thresholdLabel = if (latencyWarningEnabled) {
+                            val base = stringResource(R.string.macro_stats_threshold_pill_active, safeWarnMs, safeCritMs)
+                            if (feedbackParts.isNotEmpty()) "$base • ${feedbackParts.joinToString("+")}" else base
+                        } else {
+                            val offBase = stringResource(R.string.macro_stats_threshold_pill_off)
+                            if (autoRetryOnSpike) {
+                                "$offBase • ${
+                                    stringResource(
+                                        R.string.macro_auto_retry_pill,
+                                        MacroRetryDefaults.normalizeRetries(maxRetries)
+                                    )
+                                }"
                             } else {
-                                stringResource(R.string.macro_stats_threshold_pill_off)
-                            },
+                                offBase
+                            }
+                        }
+                        Text(
+                            text = thresholdLabel,
                             fontSize = 10.sp,
                             fontFamily = MonoFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             color = pillColor
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable { onOpenLogs(TelemetryLogCategory.WARNING_ALERT) }
+                        .testTag("macro_stats_logs_pill"),
+                    shape = RoundedCornerShape(50),
+                    color = primaryColor.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.38f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null,
+                            tint = primaryColor,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.telemetry_logs_quick_btn),
+                            fontSize = 10.sp,
+                            fontFamily = MonoFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = primaryColor
                         )
                     }
                 }
@@ -731,8 +840,13 @@ fun MacroStatisticsDashboardCard(
             initialEnabled = latencyWarningEnabled,
             initialWarningMs = safeWarnMs,
             initialCriticalMs = safeCritMs,
+            initialAudioAlertEnabled = latencyAudioAlertEnabled,
+            initialVibrationAlertEnabled = latencyVibrationAlertEnabled,
+            initialAutoRetryOnSpike = autoRetryOnSpike,
+            initialMaxRetries = maxRetries,
             currentAvgLatencyMs = analytics.avgLatencyMs,
             onSave = onUpdateLatencyThresholds,
+            onUpdateRetrySettings = onUpdateRetrySettings,
             onReset = onResetLatencyThresholds,
             onDismiss = { showThresholdDialog = false }
         )

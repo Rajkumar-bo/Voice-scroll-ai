@@ -21,6 +21,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -36,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,13 +47,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.example.R
+import com.example.data.AppStateRegistry
 import com.example.data.MacroLatencyThresholdDefaults
+import com.example.data.MacroRetryDefaults
+import com.example.data.TelemetryEventLog
+import com.example.data.TelemetryLogCategory
+import com.example.data.TelemetryLogSeverity
+import com.example.service.GestureFeedbackEngine
 import com.example.ui.theme.MonoFontFamily
 import kotlin.math.roundToLong
 
@@ -72,17 +83,27 @@ fun MacroLatencyThresholdDialog(
     initialEnabled: Boolean,
     initialWarningMs: Long,
     initialCriticalMs: Long,
+    initialAudioAlertEnabled: Boolean = true,
+    initialVibrationAlertEnabled: Boolean = true,
+    initialAutoRetryOnSpike: Boolean = true,
+    initialMaxRetries: Int = MacroRetryDefaults.DEFAULT_MAX_RETRIES,
     currentAvgLatencyMs: Long,
-    onSave: (enabled: Boolean, warningMs: Long, criticalMs: Long) -> Unit,
+    onSave: (enabled: Boolean, warningMs: Long, criticalMs: Long, audioEnabled: Boolean, vibrationEnabled: Boolean) -> Unit,
+    onUpdateRetrySettings: (enabled: Boolean, maxRetries: Int) -> Unit = { _, _ -> },
     onReset: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val initialNormalized = remember(initialWarningMs, initialCriticalMs) {
         MacroLatencyThresholdDefaults.normalize(initialWarningMs, initialCriticalMs)
     }
     var enabled by remember { mutableStateOf(initialEnabled) }
     var warningMs by remember { mutableLongStateOf(initialNormalized.first) }
     var criticalMs by remember { mutableLongStateOf(initialNormalized.second) }
+    var audioAlertEnabled by remember { mutableStateOf(initialAudioAlertEnabled) }
+    var vibrationAlertEnabled by remember { mutableStateOf(initialVibrationAlertEnabled) }
+    var autoRetryOnSpike by remember { mutableStateOf(initialAutoRetryOnSpike) }
+    var maxRetries by remember { mutableIntStateOf(MacroRetryDefaults.normalizeRetries(initialMaxRetries)) }
 
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
@@ -248,6 +269,205 @@ fun MacroLatencyThresholdDialog(
                     sliderTag = "latency_crit_slider"
                 )
 
+                // Audio & Vibration Alert Toggles
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (audioAlertEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                                contentDescription = null,
+                                tint = if (enabled && audioAlertEnabled) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.macro_latency_settings_audio_toggle),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = stringResource(R.string.macro_latency_settings_audio_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = audioAlertEnabled,
+                                enabled = enabled,
+                                onCheckedChange = { audioAlertEnabled = it },
+                                modifier = Modifier.testTag("latency_audio_alert_switch")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Vibration,
+                                contentDescription = null,
+                                tint = if (enabled && vibrationAlertEnabled) tertiaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.macro_latency_settings_vibration_toggle),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = stringResource(R.string.macro_latency_settings_vibration_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = vibrationAlertEnabled,
+                                enabled = enabled,
+                                onCheckedChange = { vibrationAlertEnabled = it },
+                                modifier = Modifier.testTag("latency_vibration_alert_switch")
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val isCritTest = currentAvgLatencyMs >= criticalMs
+                                GestureFeedbackEngine.playLatencyThresholdAlert(
+                                    context = context,
+                                    isCritical = isCritTest,
+                                    audioEnabled = audioAlertEnabled,
+                                    vibrationEnabled = vibrationAlertEnabled,
+                                    bypassCooldown = true
+                                )
+                                AppStateRegistry.recordTelemetryEvent(
+                                    TelemetryEventLog(
+                                        category = TelemetryLogCategory.WARNING_ALERT,
+                                        severity = if (isCritTest) TelemetryLogSeverity.WARNING else TelemetryLogSeverity.INFO,
+                                        title = "Latency alert test triggered",
+                                        message = "Tested ${if (isCritTest) "critical" else "warning"} alert cue (Audio ${if (audioAlertEnabled) "ON" else "OFF"}, Vibe ${if (vibrationAlertEnabled) "ON" else "OFF"}).",
+                                        source = "LatencyThresholdDialog",
+                                        detail = "Configured thresholds: warn=${warningMs}ms, crit=${criticalMs}ms, avg=${currentAvgLatencyMs}ms"
+                                    )
+                                )
+                            },
+                            enabled = enabled && (audioAlertEnabled || vibrationAlertEnabled),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("latency_test_alert_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.macro_latency_settings_test_alert))
+                        }
+                    }
+                }
+
+                // Auto-Retry Failed Macros on Latency Spike
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = if (autoRetryOnSpike) {
+                        primaryColor.copy(alpha = 0.08f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLowest
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (autoRetryOnSpike) primaryColor.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.RestartAlt,
+                                contentDescription = null,
+                                tint = if (autoRetryOnSpike) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.macro_auto_retry_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = stringResource(R.string.macro_auto_retry_hint, maxRetries),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = autoRetryOnSpike,
+                                onCheckedChange = { autoRetryOnSpike = it },
+                                modifier = Modifier.testTag("latency_dialog_auto_retry_switch")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.macro_auto_retry_max_label),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = MonoFontFamily,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                (MacroRetryDefaults.MIN_RETRIES..MacroRetryDefaults.MAX_RETRIES).forEach { count ->
+                                    FilterChip(
+                                        selected = maxRetries == count,
+                                        enabled = autoRetryOnSpike,
+                                        onClick = { maxRetries = count },
+                                        label = {
+                                            Text(
+                                                text = "${count}×",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = MonoFontFamily
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("latency_dialog_retry_chip_$count")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Live Preview vs Current Avg Latency
                 if (enabled && currentAvgLatencyMs > 0L) {
                     val (previewText, previewColor, previewIcon) = when {
@@ -307,7 +527,12 @@ fun MacroLatencyThresholdDialog(
                             enabled = true
                             warningMs = MacroLatencyThresholdDefaults.DEFAULT_WARNING_MS
                             criticalMs = MacroLatencyThresholdDefaults.DEFAULT_CRITICAL_MS
+                            audioAlertEnabled = true
+                            vibrationAlertEnabled = true
+                            autoRetryOnSpike = true
+                            maxRetries = MacroRetryDefaults.DEFAULT_MAX_RETRIES
                             onReset()
+                            onUpdateRetrySettings(true, MacroRetryDefaults.DEFAULT_MAX_RETRIES)
                         },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -333,7 +558,8 @@ fun MacroLatencyThresholdDialog(
                     }
                     Button(
                         onClick = {
-                            onSave(enabled, warningMs, criticalMs)
+                            onSave(enabled, warningMs, criticalMs, audioAlertEnabled, vibrationAlertEnabled)
+                            onUpdateRetrySettings(autoRetryOnSpike, maxRetries)
                             onDismiss()
                         },
                         modifier = Modifier

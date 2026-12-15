@@ -97,9 +97,13 @@ import com.example.data.ServerRuntimeStats
 import com.example.data.TermuxBridgeStatus
 import com.example.data.TermuxCommandHistoryItem
 import com.example.data.TermuxPacketLog
+import com.example.data.TelemetryLogCategory
 import com.example.data.TokenOptimizationLevel
 import com.example.data.TunnelMode
 import com.example.data.TunnelStatus
+import com.example.mcp.TurboRelayCandidate
+import com.example.mcp.TurboTunnelState
+import com.example.mcp.WebSocketPingState
 import com.example.service.GestureVisualEvent
 import com.example.service.IndexedUiNode
 import com.example.service.ScreenSnapshot
@@ -115,6 +119,7 @@ import com.example.ui.components.PhoneSearchAccessCard
 import com.example.ui.components.ShizukuAdbBridgeCard
 import com.example.ui.components.TermuxShellBridgeCard
 import com.example.ui.components.VfsExplorerCard
+import com.example.ui.components.WebSocketTurboDashboardWidget
 import com.example.ui.components.depthLayer3D
 import com.example.ui.components.entrance3D
 import com.example.ui.components.floating3D
@@ -259,8 +264,17 @@ fun ControlDashboardScreen(
     onDismissMacroTransferFeedback: () -> Unit = {},
     onRunGestureMacroWithAgent: (GestureMacro) -> Unit = {},
     onDeleteGestureMacro: (GestureMacro) -> Unit = {},
-    onUpdateMacroLatencyThresholds: (Boolean, Long, Long) -> Unit = { _, _, _ -> },
+    onUpdateMacroLatencyThresholds: (Boolean, Long, Long, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onUpdateMacroRetrySettings: (Boolean, Int) -> Unit = { _, _ -> },
     onResetMacroLatencyThresholds: () -> Unit = {},
+    wsPingState: WebSocketPingState = WebSocketPingState(),
+    turboTunnelState: TurboTunnelState = TurboTunnelState(),
+    onToggleWsMonitor: (Boolean) -> Unit = {},
+    onPingWsNow: () -> Unit = {},
+    onToggleTurboTunnel: () -> Unit = {},
+    onRescanTurboRelays: (String?) -> Unit = {},
+    onSelectTurboRelay: (TurboRelayCandidate) -> Unit = {},
+    onOpenTelemetryLogs: (TelemetryLogCategory?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -337,6 +351,21 @@ fun ControlDashboardScreen(
                 MetricsStrip(stats = stats, config = config)
             }
 
+            item(key = "ws_turbo_monitor") {
+                WebSocketTurboDashboardWidget(
+                    config = config,
+                    stats = stats,
+                    wsPingState = wsPingState,
+                    turboState = turboTunnelState,
+                    onToggleWsMonitor = onToggleWsMonitor,
+                    onPingWsNow = onPingWsNow,
+                    onToggleTurboTunnel = onToggleTurboTunnel,
+                    onRescanTurboRelays = onRescanTurboRelays,
+                    onSelectTurboRelay = onSelectTurboRelay,
+                    onOpenWsLogs = { onOpenTelemetryLogs(TelemetryLogCategory.WS_RECONNECT) }
+                )
+            }
+
             item(key = "shizuku_adb_bridge") {
                 ShizukuAdbBridgeCard(
                     shizukuState = shizukuState,
@@ -382,6 +411,10 @@ fun ControlDashboardScreen(
                     voiceState = voiceMacroState,
                     transferFeedback = gestureMacroTransferFeedback,
                     readOnlyMode = config.readOnlyMode,
+                    autoRetryOnSpike = config.autoRetryFailedMacrosOnLatencySpike,
+                    maxRetries = config.macroMaxLatencyRetries,
+                    wsPingThresholdMs = config.wsPingWarningThresholdMs,
+                    macroLatencyWarnMs = config.macroLatencyWarningMs,
                     onOpenRecorder = onOpenGestureRecorder,
                     onPlayMacro = onPlayGestureMacro,
                     onStopPlayback = onStopGesturePlayback,
@@ -390,6 +423,7 @@ fun ControlDashboardScreen(
                     onToggleVoiceContinuous = onToggleVoiceContinuous,
                     onToggleVoiceConfirmation = onToggleVoiceConfirmation,
                     onClearVoiceCommands = onClearVoiceCommands,
+                    onUpdateRetrySettings = onUpdateMacroRetrySettings,
                     onEditTimeline = onEditGestureTimeline,
                     onExportMacros = onExportGestureMacros,
                     onImportMacrosJson = onImportGestureMacrosJson,
@@ -406,8 +440,14 @@ fun ControlDashboardScreen(
                     latencyWarningEnabled = config.macroLatencyWarningEnabled,
                     latencyWarningMs = config.macroLatencyWarningMs,
                     latencyCriticalMs = config.macroLatencyCriticalMs,
+                    latencyAudioAlertEnabled = config.macroLatencyAudioAlertEnabled,
+                    latencyVibrationAlertEnabled = config.macroLatencyVibrationAlertEnabled,
+                    autoRetryOnSpike = config.autoRetryFailedMacrosOnLatencySpike,
+                    maxRetries = config.macroMaxLatencyRetries,
                     onUpdateLatencyThresholds = onUpdateMacroLatencyThresholds,
-                    onResetLatencyThresholds = onResetMacroLatencyThresholds
+                    onUpdateRetrySettings = onUpdateMacroRetrySettings,
+                    onResetLatencyThresholds = onResetMacroLatencyThresholds,
+                    onOpenLogs = onOpenTelemetryLogs
                 )
             }
 

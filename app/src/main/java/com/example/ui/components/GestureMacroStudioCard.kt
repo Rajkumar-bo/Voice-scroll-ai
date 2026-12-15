@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.rounded.FilterListOff
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TouchApp
@@ -52,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -79,6 +82,9 @@ import com.example.data.GestureMacroPlaybackState
 import com.example.data.GestureMacroRunRecord
 import com.example.data.GestureMacroStats
 import com.example.data.GestureMacroStepType
+import com.example.data.MacroLatencyThresholdDefaults
+import com.example.data.MacroRetryDefaults
+import com.example.data.TunnelAutoTurboDefaults
 import com.example.service.VoiceMacroUiState
 import com.example.ui.theme.MonoFontFamily
 
@@ -90,6 +96,10 @@ fun GestureMacroStudioCard(
     voiceState: VoiceMacroUiState = VoiceMacroUiState(),
     transferFeedback: String? = null,
     readOnlyMode: Boolean,
+    autoRetryOnSpike: Boolean = true,
+    maxRetries: Int = MacroRetryDefaults.DEFAULT_MAX_RETRIES,
+    wsPingThresholdMs: Long = TunnelAutoTurboDefaults.DEFAULT_WS_PING_THRESHOLD_MS,
+    macroLatencyWarnMs: Long = MacroLatencyThresholdDefaults.DEFAULT_WARNING_MS,
     onOpenRecorder: () -> Unit,
     onPlayMacro: (GestureMacro) -> Unit,
     onStopPlayback: () -> Unit,
@@ -98,6 +108,7 @@ fun GestureMacroStudioCard(
     onToggleVoiceContinuous: (Boolean) -> Unit = {},
     onToggleVoiceConfirmation: (Boolean) -> Unit = {},
     onClearVoiceCommands: () -> Unit = {},
+    onUpdateRetrySettings: (Boolean, Int) -> Unit = { _, _ -> },
     onEditTimeline: (GestureMacro) -> Unit = {},
     onExportMacros: (List<GestureMacro>) -> Unit = {},
     onImportMacrosJson: () -> Unit = {},
@@ -222,6 +233,104 @@ fun GestureMacroStudioCard(
                 onStopPlayback = onStopPlayback,
                 onClearHistory = onClearRunHistory
             )
+
+            // Auto-Retry Failed Macros on Network / Tunnel Latency Spike
+            val normalizedRetries = MacroRetryDefaults.normalizeRetries(maxRetries)
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = if (autoRetryOnSpike) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLowest
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (autoRetryOnSpike) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.48f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RestartAlt,
+                            contentDescription = null,
+                            tint = if (autoRetryOnSpike) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.macro_auto_retry_title),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.macro_auto_retry_triggers,
+                                    TunnelAutoTurboDefaults.normalize(wsPingThresholdMs),
+                                    macroLatencyWarnMs
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = autoRetryOnSpike,
+                            onCheckedChange = { enabled ->
+                                onUpdateRetrySettings(enabled, normalizedRetries)
+                            },
+                            modifier = Modifier.testTag("macro_studio_auto_retry_switch")
+                        )
+                    }
+
+                    AnimatedVisibility(visible = autoRetryOnSpike) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.macro_auto_retry_max_label),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = MonoFontFamily,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                (MacroRetryDefaults.MIN_RETRIES..MacroRetryDefaults.MAX_RETRIES).forEach { count ->
+                                    FilterChip(
+                                        selected = normalizedRetries == count,
+                                        onClick = { onUpdateRetrySettings(true, count) },
+                                        label = {
+                                            Text(
+                                                text = "${count}×",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = MonoFontFamily
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("macro_studio_retry_chip_$count")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // Hands-Free Voice Command Recognition Console
             VoiceMacroTriggerPanel(

@@ -127,6 +127,8 @@ data class GestureMacroRunRecord(
     val durationMs: Long,
     val timestampMs: Long = System.currentTimeMillis(),
     val failedStepIndex: Int? = null,
+    val retryCount: Int = 0,
+    val retryReason: String = "",
     val message: String = ""
 )
 
@@ -189,7 +191,10 @@ data class GestureMacroPlaybackState(
     val elapsedMs: Long = 0L,
     val stepStatuses: List<GestureStepTelemetry> = emptyList(),
     val statusMessage: String? = null,
-    val lastSuccess: Boolean? = null
+    val lastSuccess: Boolean? = null,
+    val retryAttempt: Int = 0,
+    val maxRetries: Int = 0,
+    val retryReason: String? = null
 )
 
 data class GestureMacroPlaybackResult(
@@ -201,6 +206,8 @@ data class GestureMacroPlaybackResult(
     val repeatsCompleted: Int,
     val backendUsed: String,
     val durationMs: Long,
+    val retryCount: Int = 0,
+    val retryReason: String = "",
     val message: String
 )
 
@@ -341,6 +348,8 @@ object GestureMacroCodec {
                     put("durationMs", r.durationMs.coerceAtLeast(0L))
                     put("timestampMs", r.timestampMs)
                     if (r.failedStepIndex != null) put("failedStepIndex", r.failedStepIndex)
+                    if (r.retryCount > 0) put("retryCount", r.retryCount)
+                    if (r.retryReason.isNotBlank()) put("retryReason", r.retryReason.take(120))
                     if (r.message.isNotBlank()) put("message", r.message.take(240))
                 }
             )
@@ -372,6 +381,8 @@ object GestureMacroCodec {
                             durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
                             timestampMs = obj.optLong("timestampMs", System.currentTimeMillis()),
                             failedStepIndex = if (obj.has("failedStepIndex")) obj.optInt("failedStepIndex") else null,
+                            retryCount = obj.optInt("retryCount", 0).coerceIn(0, 3),
+                            retryReason = obj.optString("retryReason", ""),
                             message = obj.optString("message", "")
                         )
                     )

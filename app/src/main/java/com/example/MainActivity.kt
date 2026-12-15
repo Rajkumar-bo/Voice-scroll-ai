@@ -105,6 +105,7 @@ import com.example.ui.screens.ControlDashboardScreen
 import com.example.ui.screens.McpPlaygroundScreen
 import com.example.ui.screens.PrivacyAndLogsScreen
 import com.example.ui.screens.SecurityAndTokensScreen
+import com.example.ui.screens.TelemetryLogsScreen
 import com.example.ui.theme.RemoteMcpTheme
 import com.example.mcp.DownloadsBridgeHelper
 import com.example.mcp.OpenDownloadsFilesContract
@@ -323,6 +324,8 @@ private fun RemoteMcpAppShell(
     val playgroundLogs by vm.playgroundLogs.collectAsStateWithLifecycle()
     val isPlaygroundRunning by vm.isPlaygroundRunning.collectAsStateWithLifecycle()
     val tunnelProbeState by vm.tunnelProbeState.collectAsStateWithLifecycle()
+    val wsPingState by vm.wsPingState.collectAsStateWithLifecycle()
+    val turboTunnelState by vm.turboTunnelState.collectAsStateWithLifecycle()
     val registeredOAuthClients by vm.registeredOAuthClients.collectAsStateWithLifecycle()
     val oauthTokenAlerts by vm.oauthTokenAlerts.collectAsStateWithLifecycle()
     val selectedSecuritySubTab by vm.selectedSecuritySubTab.collectAsStateWithLifecycle()
@@ -363,6 +366,8 @@ private fun RemoteMcpAppShell(
     val editingTimelineMacro by vm.editingTimelineMacro.collectAsStateWithLifecycle()
     val exportingGestureMacros by vm.exportingGestureMacros.collectAsStateWithLifecycle()
     val macroTransferFeedback by vm.macroTransferFeedback.collectAsStateWithLifecycle()
+    val telemetryEventLogs by vm.telemetryEventLogs.collectAsStateWithLifecycle()
+    val selectedTelemetryLogCategory by vm.selectedTelemetryLogCategory.collectAsStateWithLifecycle()
     val existingLibraryTags = remember(gestureMacros) {
         GestureMacroCodec.collectLibraryTags(gestureMacros).map { it.first }
     }
@@ -490,10 +495,10 @@ private fun RemoteMcpAppShell(
 
     if (selectedDest != AppDestination.CONTROL) {
         BackHandler {
-            if (selectedDest == AppDestination.SECURITY) {
-                vm.closeSecurityScreen()
-            } else {
-                vm.selectDestination(AppDestination.CONTROL)
+            when (selectedDest) {
+                AppDestination.SECURITY -> vm.closeSecurityScreen()
+                AppDestination.TELEMETRY_LOGS -> vm.closeTelemetryLogsScreen()
+                else -> vm.selectDestination(AppDestination.CONTROL)
             }
         }
     }
@@ -845,7 +850,16 @@ private fun RemoteMcpAppShell(
                             onRunGestureMacroWithAgent = vm::runGestureMacroWithAgent,
                             onDeleteGestureMacro = vm::deleteGestureMacro,
                             onUpdateMacroLatencyThresholds = vm::updateMacroLatencyThresholds,
-                            onResetMacroLatencyThresholds = vm::resetMacroLatencyThresholds
+                            onUpdateMacroRetrySettings = vm::updateMacroLatencyRetrySettings,
+                            onResetMacroLatencyThresholds = vm::resetMacroLatencyThresholds,
+                            wsPingState = wsPingState,
+                            turboTunnelState = turboTunnelState,
+                            onToggleWsMonitor = vm::toggleWebSocketMonitor,
+                            onPingWsNow = vm::pingWebSocketNow,
+                            onToggleTurboTunnel = vm::toggleTurboTunnel,
+                            onRescanTurboRelays = vm::rescanTurboRelays,
+                            onSelectTurboRelay = vm::selectTurboRelayCandidate,
+                            onOpenTelemetryLogs = vm::openTelemetryLogsScreen
                         )
 
                         AppDestination.AGENT -> AiAgentScreen(
@@ -916,6 +930,9 @@ private fun RemoteMcpAppShell(
                             onOpenInPlayground = vm::openToolInPlayground,
                             onOpenSecurityVault = vm::openSecurityScreen,
                             onOptimizeForClaude = vm::optimizeForClaude,
+                            onUpdateAutoTurboSettings = vm::updateAutoTurboSettings,
+                            onToggleAutoReconnectOnWsDrop = vm::updateAutoReconnectOnWsDrop,
+                            onUpdateMacroRetrySettings = vm::updateMacroLatencyRetrySettings,
                             onDismissToolOutput = vm::dismissToolTestOutput
                         )
 
@@ -924,8 +941,10 @@ private fun RemoteMcpAppShell(
                             stats = stats,
                             sandbox = privacySandbox,
                             auditLogs = mergedAuditLogs,
+                            telemetryLogs = telemetryEventLogs,
                             activeSessionCount = authorizedClients.size,
                             onOpenSecurityVault = vm::openSecurityScreen,
+                            onOpenTelemetryLogs = vm::openTelemetryLogsScreen,
                             onTogglePrivacy = vm::togglePrivacyEnabled,
                             onToggleRestoreOnType = vm::togglePrivacyRestoreOnType,
                             onToggleCategory = vm::togglePiiCategory,
@@ -966,6 +985,14 @@ private fun RemoteMcpAppShell(
                             onUpdatePolicy = vm::updateOAuthSecurityPolicy,
                             onDismissOneTimeSecret = vm::dismissOneTimeClientSecret,
                             onDismissFeedback = vm::dismissSecurityFeedback
+                        )
+
+                        AppDestination.TELEMETRY_LOGS -> TelemetryLogsScreen(
+                            logs = telemetryEventLogs,
+                            selectedCategory = selectedTelemetryLogCategory,
+                            onSelectCategory = vm::selectTelemetryLogCategory,
+                            onClearLogs = vm::clearTelemetryEventLogs,
+                            onBack = vm::closeTelemetryLogsScreen
                         )
                         }
                         }

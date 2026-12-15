@@ -53,6 +53,7 @@ class McpServerService : Service() {
         const val ACTION_STOP = "com.example.action.STOP_MCP_SERVER"
         const val ACTION_START_TUNNEL = "com.example.action.START_MCP_TUNNEL"
         const val ACTION_STOP_TUNNEL = "com.example.action.STOP_MCP_TUNNEL"
+        const val ACTION_SWITCH_TUNNEL_RELAY = "com.example.action.SWITCH_TUNNEL_RELAY"
         const val ACTION_RUN_WORKFLOW = "com.example.action.RUN_AUTONOMOUS_WORKFLOW"
         const val ACTION_CANCEL_WORKFLOW = "com.example.action.CANCEL_AUTONOMOUS_WORKFLOW"
         const val ACTION_SYNC_CONTINUOUS = "com.example.action.SYNC_CONTINUOUS_MODE"
@@ -101,6 +102,16 @@ class McpServerService : Service() {
         fun stopTunnel(context: Context) {
             val intent = Intent(context, McpServerService::class.java).setAction(ACTION_STOP_TUNNEL)
             context.startService(intent)
+        }
+
+        fun switchTunnelRelay(context: Context) {
+            ServerPersistenceHelper.markExplicitUserStop(context, false)
+            val intent = Intent(context, McpServerService::class.java).setAction(ACTION_SWITCH_TUNNEL_RELAY)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
         }
 
         fun runAutonomousWorkflow(
@@ -203,7 +214,7 @@ class McpServerService : Service() {
                 }
                 return START_STICKY
             }
-            ACTION_START_TUNNEL -> {
+            ACTION_START_TUNNEL, ACTION_SWITCH_TUNNEL_RELAY -> {
                 ensureForegroundStarted()
                 serviceScope.launch {
                     serverMutex.withLock {
@@ -498,12 +509,30 @@ class McpServerService : Service() {
             config.tunnelSubdomain.trim().lowercase()
         }
 
+        val effectiveRelayHost = if (config.turboTunnelEnabled) {
+            config.turboRelayHost.trim().ifBlank { BuiltInTunnelClient.DEFAULT_RELAY_HOST }
+        } else {
+            BuiltInTunnelClient.DEFAULT_RELAY_HOST
+        }
+        val effectiveRelayIp = if (config.turboTunnelEnabled) {
+            config.turboRelayIp.trim().takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val effectiveRelayLabel = if (config.turboTunnelEnabled) {
+            config.turboRelayLabel.ifBlank { "Turbo Edge" }
+        } else {
+            "Standard Relay"
+        }
+
         var lastNotifiedStatus: TunnelStatus? = null
         var lastNotifiedUrl: String? = null
         tunnelClient.start(
             localPort = config.port,
             preferredSubdomain = pinnedSub,
             strictSubdomain = config.lockServerUrl,
+            relayHost = effectiveRelayHost,
+            preferredRelayIp = effectiveRelayIp,
             onStateChanged = { status, publicUrl, activeCount, err ->
                 if (status == TunnelStatus.CONNECTED && publicUrl.startsWith("https://")) {
                     val assignedSub = BuiltInTunnelClient.extractSubdomain(publicUrl)
@@ -519,7 +548,8 @@ class McpServerService : Service() {
                         liveTunnelUrl = publicUrl,
                         tunnelStatus = status,
                         tunnelError = err,
-                        tunnelActiveConnections = activeCount
+                        tunnelActiveConnections = activeCount,
+                        activeRelayLabel = effectiveRelayLabel
                     )
                 }
                 // Only hit NotificationManager Binder IPC when status or public URL actually changes,
@@ -541,7 +571,8 @@ class McpServerService : Service() {
                 liveTunnelUrl = "",
                 tunnelStatus = TunnelStatus.IDLE,
                 tunnelError = null,
-                tunnelActiveConnections = 0
+                tunnelActiveConnections = 0,
+                activeRelayLabel = ""
             )
         }
         val latestCfg = AppStateRegistry.config.value
