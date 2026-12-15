@@ -48,6 +48,7 @@ import com.example.data.TokenOptimizationLevel
 import com.example.data.ToolCallTrace
 import com.example.data.TunnelMode
 import com.example.data.TunnelStatus
+import com.example.mcp.BuiltInTunnelClient
 import com.example.mcp.ClientConfigGenerator
 import com.example.mcp.ConnectionHealthState
 import com.example.mcp.DownloadsBridgeHelper
@@ -72,6 +73,7 @@ import com.example.service.McpServerService
 import com.example.service.RemoteControlAccessibilityService
 import com.example.service.RemoteNotificationListenerService
 import com.example.service.ScreenSnapshot
+import com.example.service.ServerPersistenceHelper
 import com.example.update.AppUpdateChecker
 import com.example.update.UpdateCheckState
 import com.example.vfs.SandboxedVfsService
@@ -371,6 +373,12 @@ class MainViewModel(
             }
             OAuthManager.loadPersistedClients(settingsRepo.loadOAuthClients())
             AppStateRegistry.updateRuntimeStats { it.copy(localIp = McpServerService.discoverLocalIpv4()) }
+            if ((loaded.continuousServerEnabled || loaded.continuousAccessibilityEnabled) &&
+                ServerPersistenceHelper.shouldKeepAlive(appContext) &&
+                !AppStateRegistry.runtimeStats.value.isRunning
+            ) {
+                McpServerService.start(appContext)
+            }
             runPrivacySandbox(_privacySandbox.value.sampleInput, loaded)
             launch(Dispatchers.IO) {
                 DownloadsBridgeHelper.ensureSafeDownloadsSubfolder(appContext)
@@ -1647,6 +1655,78 @@ class MainViewModel(
         }
     }
 
+    fun updateContinuousServer(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(continuousServerEnabled = enabled) }
+            if (enabled) {
+                ServerPersistenceHelper.markExplicitUserStop(appContext, false)
+                if (!runtimeStats.value.isRunning) {
+                    McpServerService.start(appContext)
+                } else {
+                    McpServerService.syncContinuousMode(appContext)
+                }
+            } else {
+                if (!config.value.continuousAccessibilityEnabled) {
+                    ServerPersistenceHelper.cancelWatchdog(appContext)
+                }
+                if (runtimeStats.value.isRunning) {
+                    McpServerService.syncContinuousMode(appContext)
+                }
+            }
+        }
+    }
+
+    fun updateStartOnBoot(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(startOnBootEnabled = enabled) }
+        }
+    }
+
+    fun updateContinuousAccessibility(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(continuousAccessibilityEnabled = enabled) }
+            if (enabled) {
+                ServerPersistenceHelper.markExplicitUserStop(appContext, false)
+                if (!runtimeStats.value.isRunning) {
+                    McpServerService.start(appContext)
+                } else {
+                    McpServerService.syncContinuousMode(appContext)
+                }
+                refreshReadiness()
+                val a11yOk = RemoteControlAccessibilityService.instance != null ||
+                    ServerPersistenceHelper.isAccessibilityEnabledInSystem(appContext)
+                if (a11yOk) {
+                    ServerPersistenceHelper.clearAccessibilityRecoveryNotification(appContext)
+                }
+            } else {
+                ServerPersistenceHelper.clearAccessibilityRecoveryNotification(appContext)
+                if (!config.value.continuousServerEnabled) {
+                    ServerPersistenceHelper.cancelWatchdog(appContext)
+                }
+                if (runtimeStats.value.isRunning) {
+                    McpServerService.syncContinuousMode(appContext)
+                }
+            }
+        }
+    }
+
+    fun updateLockServerUrl(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { current ->
+                val ensuredSub = if (enabled && current.tunnelSubdomain.isBlank()) {
+                    val liveSub = BuiltInTunnelClient.extractSubdomain(runtimeStats.value.liveTunnelUrl)
+                    liveSub.ifBlank { settingsRepo.generateStableSubdomain() }
+                } else {
+                    current.tunnelSubdomain
+                }
+                current.copy(
+                    lockServerUrl = enabled,
+                    tunnelSubdomain = ensuredSub
+                )
+            }
+        }
+    }
+
     fun launchAutonomousWorkflow(goal: String, dryRun: Boolean = false, maxSteps: Int = 8) {
         val trimmed = goal.trim()
         if (trimmed.isEmpty()) return
@@ -2274,9 +2354,16 @@ class MainViewModel(
     fun startBuiltInTunnel(subdomain: String? = null) {
         viewModelScope.launch {
             settingsRepo.saveConfig { current ->
+                val requested = subdomain?.trim()?.lowercase().orEmpty()
+                val effectiveSub = when {
+                    requested.isNotBlank() -> requested
+                    current.tunnelSubdomain.isNotBlank() -> current.tunnelSubdomain
+                    current.lockServerUrl -> settingsRepo.generateStableSubdomain()
+                    else -> ""
+                }
                 current.copy(
                     tunnelMode = TunnelMode.BUILT_IN_HTTPS,
-                    tunnelSubdomain = subdomain?.trim()?.lowercase() ?: current.tunnelSubdomain
+                    tunnelSubdomain = effectiveSub
                 )
             }
             McpServerService.startTunnel(appContext)
@@ -2290,12 +2377,18 @@ class MainViewModel(
     fun updateTunnelConfig(mode: TunnelMode, publicUrl: String, subdomain: String = config.value.tunnelSubdomain) {
         viewModelScope.launch {
             val cleanUrl = publicUrl.trim()
-            val cleanSub = subdomain.trim().lowercase()
-            settingsRepo.saveConfig {
-                it.copy(
+            val requestedSub = subdomain.trim().lowercase()
+            settingsRepo.saveConfig { current ->
+                val effectiveSub = when {
+                    requestedSub.isNotBlank() -> requestedSub
+                    current.lockServerUrl && current.tunnelSubdomain.isNotBlank() -> current.tunnelSubdomain
+                    current.lockServerUrl -> settingsRepo.generateStableSubdomain()
+                    else -> ""
+                }
+                current.copy(
                     tunnelMode = mode,
                     customPublicUrl = cleanUrl,
-                    tunnelSubdomain = cleanSub
+                    tunnelSubdomain = effectiveSub
                 )
             }
             if (runtimeStats.value.isRunning) {

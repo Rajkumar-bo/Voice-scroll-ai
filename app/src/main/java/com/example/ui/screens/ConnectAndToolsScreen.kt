@@ -116,6 +116,10 @@ fun ConnectAndToolsScreen(
     onRunSelfTest: () -> Unit,
     onUpdatePort: (Int) -> Unit,
     onUpdateBindAll: (Boolean) -> Unit,
+    onToggleContinuousServer: (Boolean) -> Unit = {},
+    onToggleStartOnBoot: (Boolean) -> Unit = {},
+    onToggleContinuousAccessibility: (Boolean) -> Unit = {},
+    onToggleLockServerUrl: (Boolean) -> Unit = {},
     onUpdateAuthMode: (AuthMode) -> Unit,
     onRegenerateToken: () -> Unit,
     onStartTunnel: (String?) -> Unit,
@@ -236,6 +240,10 @@ fun ConnectAndToolsScreen(
                         onRunSelfTest = onRunSelfTest,
                         onUpdatePort = onUpdatePort,
                         onUpdateBindAll = onUpdateBindAll,
+                        onToggleContinuousServer = onToggleContinuousServer,
+                        onToggleStartOnBoot = onToggleStartOnBoot,
+                        onToggleContinuousAccessibility = onToggleContinuousAccessibility,
+                        onToggleLockServerUrl = onToggleLockServerUrl,
                         onUpdateAuthMode = onUpdateAuthMode,
                         onRegenerateToken = onRegenerateToken,
                         onStartTunnel = onStartTunnel,
@@ -277,6 +285,10 @@ private fun ClientsAndTunnelTab(
     onRunSelfTest: () -> Unit,
     onUpdatePort: (Int) -> Unit,
     onUpdateBindAll: (Boolean) -> Unit,
+    onToggleContinuousServer: (Boolean) -> Unit,
+    onToggleStartOnBoot: (Boolean) -> Unit,
+    onToggleContinuousAccessibility: (Boolean) -> Unit,
+    onToggleLockServerUrl: (Boolean) -> Unit,
     onUpdateAuthMode: (AuthMode) -> Unit,
     onRegenerateToken: () -> Unit,
     onStartTunnel: (String?) -> Unit,
@@ -453,13 +465,70 @@ private fun ClientsAndTunnelTab(
                     }
 
                     if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = if (config.lockServerUrl) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (config.lockServerUrl) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            )
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.url_lock_title),
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.url_lock_connect_hint),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = config.lockServerUrl,
+                                        onCheckedChange = onToggleLockServerUrl,
+                                        modifier = Modifier.testTag("connect_lock_url_switch")
+                                    )
+                                }
+                            }
+                        }
+
                         OutlinedTextField(
                             value = subdomainInput,
                             onValueChange = { raw ->
                                 subdomainInput = raw.lowercase().filter { it.isLetterOrDigit() || it == '-' }.take(32)
                             },
-                            label = { Text("Preferred Subdomain (optional)") },
-                            placeholder = { Text("e.g. my-android-mcp (leave blank for random)") },
+                            label = {
+                                Text(
+                                    if (config.lockServerUrl) "Pinned Permanent Subdomain"
+                                    else "Preferred Subdomain (optional)"
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    if (config.lockServerUrl) "e.g. rmcp-a1b2c3d4e5 (locked across restarts)"
+                                    else "e.g. my-android-mcp (leave blank for random)"
+                                )
+                            },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -706,6 +775,77 @@ private fun ClientsAndTunnelTab(
                         Switch(
                             checked = config.bindAllInterfaces,
                             onCheckedChange = onUpdateBindAll
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.continuous_server_title),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = stringResource(R.string.continuous_server_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = config.continuousServerEnabled,
+                            onCheckedChange = onToggleContinuousServer,
+                            modifier = Modifier.testTag("connect_continuous_server_switch")
+                        )
+                    }
+
+                    AnimatedVisibility(visible = config.continuousServerEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.continuous_boot_title),
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = stringResource(R.string.continuous_boot_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = config.startOnBootEnabled,
+                                onCheckedChange = onToggleStartOnBoot,
+                                modifier = Modifier.testTag("connect_auto_start_boot_switch")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.continuous_a11y_title),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = stringResource(R.string.continuous_a11y_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = config.continuousAccessibilityEnabled,
+                            onCheckedChange = onToggleContinuousAccessibility,
+                            modifier = Modifier.testTag("connect_continuous_a11y_switch")
                         )
                     }
 

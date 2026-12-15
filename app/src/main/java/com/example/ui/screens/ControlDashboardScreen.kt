@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
@@ -56,6 +58,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -130,6 +133,10 @@ fun ControlDashboardScreen(
     onSignInWithGoogle: () -> Unit,
     onSignOut: () -> Unit,
     onToggleServer: () -> Unit,
+    onToggleContinuousServer: (Boolean) -> Unit = {},
+    onToggleStartOnBoot: (Boolean) -> Unit = {},
+    onToggleContinuousAccessibility: (Boolean) -> Unit = {},
+    onToggleLockServerUrl: (Boolean) -> Unit = {},
     onStartTunnel: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
@@ -251,7 +258,15 @@ fun ControlDashboardScreen(
                     config = config,
                     stats = stats,
                     endpoint = endpoint,
+                    accessibilityEnabled = readiness.accessibilityEnabled,
+                    batteryOptimizationIgnored = readiness.batteryOptimizationIgnored,
                     onToggleServer = onToggleServer,
+                    onToggleContinuousServer = onToggleContinuousServer,
+                    onToggleStartOnBoot = onToggleStartOnBoot,
+                    onToggleContinuousAccessibility = onToggleContinuousAccessibility,
+                    onToggleLockServerUrl = onToggleLockServerUrl,
+                    onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                    onOpenBatterySettings = onOpenBatterySettings,
                     onStartTunnel = onStartTunnel,
                     onCopyEndpoint = { copyText(context, "MCP Tunnel URL", endpoint) },
                     onCopyBearerToken = { copyText(context, "Bearer Token", config.bearerToken) },
@@ -432,7 +447,15 @@ private fun ServerPowerHeroCard(
     config: ServerConfig,
     stats: ServerRuntimeStats,
     endpoint: String,
+    accessibilityEnabled: Boolean,
+    batteryOptimizationIgnored: Boolean,
     onToggleServer: () -> Unit,
+    onToggleContinuousServer: (Boolean) -> Unit,
+    onToggleStartOnBoot: (Boolean) -> Unit,
+    onToggleContinuousAccessibility: (Boolean) -> Unit,
+    onToggleLockServerUrl: (Boolean) -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
     onStartTunnel: () -> Unit,
     onCopyEndpoint: () -> Unit,
     onCopyBearerToken: () -> Unit,
@@ -615,8 +638,13 @@ private fun ServerPowerHeroCard(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = when {
+                                isHttpsLive && config.lockServerUrl -> "LOCKED HTTPS TUNNEL URL (SAME URL AFTER RESTART)"
                                 isHttpsLive -> "PUBLIC HTTPS TUNNEL URL (CLAUDE / GEMINI / CHATGPT)"
+                                stats.tunnelStatus == TunnelStatus.CONNECTING && config.lockServerUrl && config.tunnelSubdomain.isNotBlank() ->
+                                    "RECLAIMING LOCKED PERMANENT URL..."
                                 stats.tunnelStatus == TunnelStatus.CONNECTING -> "CREATING PUBLIC HTTPS TUNNEL URL..."
+                                config.tunnelMode == TunnelMode.BUILT_IN_HTTPS && config.lockServerUrl && config.tunnelSubdomain.isNotBlank() ->
+                                    "LOCKED PERMANENT URL (START SERVER TO GO LIVE)"
                                 config.tunnelMode == TunnelMode.BUILT_IN_HTTPS -> "LOCAL URL (START SERVER FOR HTTPS TUNNEL)"
                                 else -> "MCP ENDPOINT (${config.tunnelMode.label.uppercase()})"
                             },
@@ -634,7 +662,11 @@ private fun ServerPowerHeroCard(
                                     strokeWidth = 2.dp
                                 )
                                 Text(
-                                    text = "Negotiating https://*.loca.lt/mcp...",
+                                    text = if (config.lockServerUrl && config.tunnelSubdomain.isNotBlank()) {
+                                        "Connecting https://${config.tunnelSubdomain}.loca.lt/mcp..."
+                                    } else {
+                                        "Negotiating https://*.loca.lt/mcp..."
+                                    },
                                     fontFamily = MonoFontFamily,
                                     fontSize = 12.5.sp,
                                     color = MaterialTheme.colorScheme.primary
@@ -837,6 +869,374 @@ private fun ServerPowerHeroCard(
                     shape = MaterialTheme.shapes.medium
                 ) {
                     Text("Setup")
+                }
+            }
+
+            // Continuous 24/7 Server & Auto-Start After Reboot Panel
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .depthLayer3D(elevationLevel = 1.0f),
+                shape = MaterialTheme.shapes.medium,
+                color = if (config.continuousServerEnabled) {
+                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.28f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (config.continuousServerEnabled) {
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Autorenew,
+                            contentDescription = null,
+                            tint = if (config.continuousServerEnabled) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.continuous_server_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (config.continuousServerEnabled) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.secondaryContainer
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.continuous_badge_active),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.continuous_server_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = config.continuousServerEnabled,
+                            onCheckedChange = onToggleContinuousServer,
+                            modifier = Modifier.testTag("continuous_server_switch")
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = config.continuousServerEnabled,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.RestartAlt,
+                                    contentDescription = null,
+                                    tint = if (config.startOnBootEnabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.continuous_boot_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.continuous_boot_subtitle),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = config.startOnBootEnabled,
+                                    onCheckedChange = onToggleStartOnBoot,
+                                    modifier = Modifier.testTag("auto_start_boot_switch")
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (config.startOnBootEnabled) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.continuous_badge_boot_ready),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.secondaryContainer
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.continuous_badge_wakelock),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                                if (batteryOptimizationIgnored) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.tertiaryContainer
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.continuous_badge_battery_ok),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (!batteryOptimizationIgnored) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.continuous_battery_hint),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.tertiary
+                                    )
+                                    OutlinedButton(
+                                        onClick = onOpenBatterySettings,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("continuous_battery_settings_button"),
+                                        shape = MaterialTheme.shapes.small
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.BatteryChargingFull,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = stringResource(R.string.continuous_badge_battery_warn),
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
+
+                    // Permanent Locked Server URL row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = if (config.lockServerUrl) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.url_lock_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (config.lockServerUrl) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.url_lock_badge),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.url_lock_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = config.lockServerUrl,
+                            onCheckedChange = onToggleLockServerUrl,
+                            modifier = Modifier.testTag("lock_server_url_switch")
+                        )
+                    }
+
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
+
+                    // Continuous Accessibility Service Guard row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccessibilityNew,
+                            contentDescription = null,
+                            tint = when {
+                                config.continuousAccessibilityEnabled && accessibilityEnabled -> MaterialTheme.colorScheme.secondary
+                                config.continuousAccessibilityEnabled -> MaterialTheme.colorScheme.tertiary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.continuous_a11y_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (config.continuousAccessibilityEnabled) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = if (accessibilityEnabled) {
+                                            MaterialTheme.colorScheme.secondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.errorContainer
+                                        }
+                                    ) {
+                                        Text(
+                                            text = stringResource(
+                                                if (accessibilityEnabled) R.string.continuous_a11y_badge_live
+                                                else R.string.continuous_a11y_badge_off
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (accessibilityEnabled) {
+                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onErrorContainer
+                                            },
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.continuous_a11y_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = config.continuousAccessibilityEnabled,
+                            onCheckedChange = onToggleContinuousAccessibility,
+                            modifier = Modifier.testTag("continuous_accessibility_switch")
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = config.continuousAccessibilityEnabled && !accessibilityEnabled,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = stringResource(R.string.continuous_a11y_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                            OutlinedButton(
+                                onClick = onOpenAccessibilitySettings,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("continuous_a11y_enable_button"),
+                                shape = MaterialTheme.shapes.small
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccessibilityNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.continuous_a11y_enable_btn),
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

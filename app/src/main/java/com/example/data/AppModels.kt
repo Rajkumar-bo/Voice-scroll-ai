@@ -304,6 +304,10 @@ data class TermuxBridgeStatus(
 data class ServerConfig(
     val port: Int = 8080,
     val bindAllInterfaces: Boolean = true,
+    val continuousServerEnabled: Boolean = false,
+    val startOnBootEnabled: Boolean = true,
+    val continuousAccessibilityEnabled: Boolean = false,
+    val lockServerUrl: Boolean = true,
     val authMode: AuthMode = AuthMode.OPEN_LAN,
     val bearerToken: String = "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}",
     val tunnelMode: TunnelMode = TunnelMode.BUILT_IN_HTTPS,
@@ -332,10 +336,23 @@ data class ServerConfig(
     val termuxBridge: TermuxBridgeConfig = TermuxBridgeConfig(),
     val downloadsRenderer3D: DownloadsRenderer3DConfig = DownloadsRenderer3DConfig()
 ) {
+    fun pinnedTunnelBaseUrl(): String {
+        val cleanSub = tunnelSubdomain.trim().lowercase()
+        return if (tunnelMode == TunnelMode.BUILT_IN_HTTPS && cleanSub.isNotBlank()) {
+            "https://$cleanSub.loca.lt"
+        } else {
+            ""
+        }
+    }
+
     fun effectiveBaseUrl(localIp: String, liveTunnelUrl: String = ""): String {
         val activeBuiltIn = liveTunnelUrl.trim().trimEnd('/')
         if (tunnelMode == TunnelMode.BUILT_IN_HTTPS && activeBuiltIn.startsWith("http")) {
             return activeBuiltIn
+        }
+        if (tunnelMode == TunnelMode.BUILT_IN_HTTPS && lockServerUrl) {
+            val pinned = pinnedTunnelBaseUrl()
+            if (pinned.isNotBlank()) return pinned
         }
         val trimmed = customPublicUrl.trim().trimEnd('/')
         if (tunnelMode != TunnelMode.LOCAL_LAN && tunnelMode != TunnelMode.BUILT_IN_HTTPS && trimmed.startsWith("http")) {

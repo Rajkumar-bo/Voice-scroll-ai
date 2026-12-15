@@ -72,7 +72,22 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             )
         }
         SystemGestureOverlayManager.attach(this)
+        ServerPersistenceHelper.clearAccessibilityRecoveryNotification(applicationContext)
         Log.i(TAG, "RemoteControlAccessibilityService connected (${w}x${h})")
+
+        // Secondary reboot & process-pin recovery: AccessibilityService is bound automatically by Android
+        // after boot. Starting McpServerService pins the shared process in memory so OEM battery killers
+        // don't terminate Accessibility or the MCP server.
+        if (ServerPersistenceHelper.shouldKeepAlive(applicationContext) &&
+            !AppStateRegistry.runtimeStats.value.isRunning
+        ) {
+            runCatching {
+                Log.i(TAG, "Auto-starting Always-On MCP server from AccessibilityService bind")
+                McpServerService.start(applicationContext)
+            }.onFailure { err ->
+                Log.w(TAG, "Accessibility auto-start of MCP server failed: ${err.localizedMessage}")
+            }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -122,6 +137,10 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         lastIndexedNodes.clear()
         AppStateRegistry.setAccessibilityConnected(false)
         SystemGestureOverlayManager.detach()
+        if (ServerPersistenceHelper.isContinuousAccessibilityEnabled(applicationContext)) {
+            Log.w(TAG, "Accessibility disconnected while Continuous Accessibility Guard is enabled — posting recovery alert")
+            ServerPersistenceHelper.postAccessibilityRecoveryNotification(applicationContext)
+        }
     }
 
     fun getDisplayDimensions(): Pair<Int, Int> {

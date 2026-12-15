@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.BuildConfig
+import com.example.service.ServerPersistenceHelper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -82,6 +83,10 @@ class SettingsRepository(private val context: Context) {
         val RENDERER_3D_AUTO_ORBIT = booleanPreferencesKey("downloads_3d_auto_orbit")
 
         val TERMUX_COMMAND_HISTORY_JSON = stringPreferencesKey("termux_command_history_json")
+        val CONTINUOUS_SERVER_ENABLED = booleanPreferencesKey("continuous_server_enabled")
+        val START_ON_BOOT_ENABLED = booleanPreferencesKey("start_on_boot_enabled")
+        val CONTINUOUS_ACCESSIBILITY_ENABLED = booleanPreferencesKey("continuous_accessibility_enabled")
+        val LOCK_SERVER_URL = booleanPreferencesKey("lock_server_url")
     }
 
     private fun generateTermuxToken(): String {
@@ -89,6 +94,13 @@ class SettingsRepository(private val context: Context) {
         SecureRandom().nextBytes(bytes)
         val hex = bytes.joinToString("") { "%02x".format(it) }
         return "tmx_$hex"
+    }
+
+    fun generateStableSubdomain(): String {
+        val bytes = ByteArray(5)
+        SecureRandom().nextBytes(bytes)
+        val hex = bytes.joinToString("") { "%02x".format(it) }
+        return "rmcp-$hex"
     }
 
     val configFlow: Flow<ServerConfig> = context.remoteMcpDataStore.data.map { prefs ->
@@ -130,6 +142,10 @@ class SettingsRepository(private val context: Context) {
         ServerConfig(
             port = (prefs[Keys.PORT] ?: 8080).coerceIn(1024, 65535),
             bindAllInterfaces = prefs[Keys.BIND_ALL] ?: true,
+            continuousServerEnabled = prefs[Keys.CONTINUOUS_SERVER_ENABLED] ?: false,
+            startOnBootEnabled = prefs[Keys.START_ON_BOOT_ENABLED] ?: true,
+            continuousAccessibilityEnabled = prefs[Keys.CONTINUOUS_ACCESSIBILITY_ENABLED] ?: false,
+            lockServerUrl = prefs[Keys.LOCK_SERVER_URL] ?: true,
             authMode = authMode,
             bearerToken = defaultToken,
             tunnelMode = tunnelMode,
@@ -180,17 +196,33 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun ensureInitialized(): ServerConfig {
         val current = context.remoteMcpDataStore.data.first()
-        if (current[Keys.BEARER_TOKEN] == null || current[Keys.TERMUX_BRIDGE_TOKEN].isNullOrBlank()) {
+        val needsBearer = current[Keys.BEARER_TOKEN] == null
+        val needsTermux = current[Keys.TERMUX_BRIDGE_TOKEN].isNullOrBlank()
+        val lockUrl = current[Keys.LOCK_SERVER_URL] ?: true
+        val needsStableSubdomain = lockUrl && current[Keys.TUNNEL_SUBDOMAIN].isNullOrBlank()
+        if (needsBearer || needsTermux || needsStableSubdomain) {
             val generatedBearer = current[Keys.BEARER_TOKEN]
                 ?: "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}"
             val generatedTermux = current[Keys.TERMUX_BRIDGE_TOKEN]?.takeIf { it.isNotBlank() }
                 ?: generateTermuxToken()
+            val stableSub = current[Keys.TUNNEL_SUBDOMAIN]?.takeIf { it.isNotBlank() }
+                ?: generateStableSubdomain()
             context.remoteMcpDataStore.edit {
                 it[Keys.BEARER_TOKEN] = generatedBearer
                 it[Keys.TERMUX_BRIDGE_TOKEN] = generatedTermux
+                if (needsStableSubdomain) {
+                    it[Keys.TUNNEL_SUBDOMAIN] = stableSub
+                    it[Keys.LOCK_SERVER_URL] = true
+                }
             }
         }
         val config = configFlow.first()
+        ServerPersistenceHelper.syncPreferences(
+            context = context,
+            continuousServerEnabled = config.continuousServerEnabled,
+            startOnBootEnabled = config.startOnBootEnabled,
+            continuousAccessibilityEnabled = config.continuousAccessibilityEnabled
+        )
         AppStateRegistry.updateConfig(config)
         return config
     }
@@ -201,6 +233,10 @@ class SettingsRepository(private val context: Context) {
         context.remoteMcpDataStore.edit { prefs ->
             prefs[Keys.PORT] = updated.port.coerceIn(1024, 65535)
             prefs[Keys.BIND_ALL] = updated.bindAllInterfaces
+            prefs[Keys.CONTINUOUS_SERVER_ENABLED] = updated.continuousServerEnabled
+            prefs[Keys.START_ON_BOOT_ENABLED] = updated.startOnBootEnabled
+            prefs[Keys.CONTINUOUS_ACCESSIBILITY_ENABLED] = updated.continuousAccessibilityEnabled
+            prefs[Keys.LOCK_SERVER_URL] = updated.lockServerUrl
             prefs[Keys.AUTH_MODE] = updated.authMode.name
             prefs[Keys.BEARER_TOKEN] = updated.bearerToken
             prefs[Keys.TUNNEL_MODE] = updated.tunnelMode.name
@@ -245,6 +281,12 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.RENDERER_3D_ORBIT_SENS] = updated.downloadsRenderer3D.orbitSensitivity.coerceIn(0.25f, 2.5f)
             prefs[Keys.RENDERER_3D_AUTO_ORBIT] = updated.downloadsRenderer3D.autoOrbit
         }
+        ServerPersistenceHelper.syncPreferences(
+            context = context,
+            continuousServerEnabled = updated.continuousServerEnabled,
+            startOnBootEnabled = updated.startOnBootEnabled,
+            continuousAccessibilityEnabled = updated.continuousAccessibilityEnabled
+        )
         AppStateRegistry.updateConfig(updated)
     }
 

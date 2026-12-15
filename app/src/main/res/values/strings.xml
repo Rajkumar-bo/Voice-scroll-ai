@@ -253,4 +253,40 @@
     <string name="termux_jump_bottom_desc">Jump to latest terminal output</string>
     <string name="termux_copy_output_desc">Copy terminal output</string>
     <string name="termux_output_copied">Terminal output copied to clipboard</string>
+
+    <!-- Always-On Continuous Server & Boot Auto-Start -->
+    <string name="continuous_server_title">Continuous 24/7 Server</string>
+    <string name="continuous_server_subtitle">Keeps MCP server alive in background, holds CPU/Wi-Fi lock, and auto-restarts if closed</string>
+    <string name="continuous_boot_title">Auto-Start After Reboot</string>
+    <string name="continuous_boot_subtitle">Automatically boots the MCP server when your phone restarts or updates</string>
+    <string name="continuous_badge_active">ALWAYS-ON</string>
+    <string name="continuous_badge_boot_ready">BOOT READY</string>
+    <string name="continuous_badge_wakelock">WAKE LOCK</string>
+    <string name="continuous_badge_battery_ok">BATTERY UNRESTRICTED</string>
+    <string name="continuous_badge_battery_warn">EXEMPT BATTERY</string>
+    <string name="continuous_battery_hint">Tap to allow Unrestricted battery usage so Android never sleeps the server after reboot.</string>
+    <string name="continuous_boot_recovery_channel">Always-On Server Boot Recovery</string>
+    <string name="continuous_boot_recovery_desc">Notifies when Android restricts background startup after reboot so you can resume in one tap.</string>
+    <string name="continuous_boot_recovery_title">Resume Always-On Remote MCP</string>
+    <string name="continuous_boot_recovery_body">Device rebooted. Tap to resume your continuous MCP server.</string>
+    <string name="continuous_notif_title">Remote MCP Server (Always-On)</string>
+
+    <!-- Continuous Accessibility Guard & Static Permanent URL Lock -->
+    <string name="continuous_a11y_title">Continuous Accessibility Service</string>
+    <string name="continuous_a11y_subtitle">Pins Accessibility in memory with foreground protection &amp; instant disconnect alert</string>
+    <string name="continuous_a11y_badge_active">A11Y GUARD ON</string>
+    <string name="continuous_a11y_badge_live">A11Y LIVE</string>
+    <string name="continuous_a11y_badge_off">NEEDS ENABLE</string>
+    <string name="continuous_a11y_enable_btn">Enable Accessibility Service</string>
+    <string name="continuous_a11y_hint">Turn on Remote MCP Control in Android Accessibility Settings once — Continuous Guard will keep it pinned in memory and alert you instantly if Android ever turns it off.</string>
+    <string name="continuous_a11y_alert_channel">Accessibility Keep-Alive Guard</string>
+    <string name="continuous_a11y_alert_channel_desc">Alerts immediately if Android stops Remote MCP Control Accessibility so you can re-enable in one tap.</string>
+    <string name="continuous_a11y_alert_title">Accessibility Service Paused</string>
+    <string name="continuous_a11y_alert_body">Android disconnected Remote MCP Control. Tap to re-enable Accessibility immediately.</string>
+
+    <string name="url_lock_title">Lock Permanent Server URL</string>
+    <string name="url_lock_subtitle">Always reuses the exact same HTTPS URL after restarts &amp; reboots so Claude stays connected</string>
+    <string name="url_lock_badge">URL LOCKED</string>
+    <string name="url_lock_pinned_prefix">Pinned URL:</string>
+    <string name="url_lock_connect_hint">Enabled: restarting the MCP server, switching Wi-Fi/5G, or rebooting will always reclaim your locked subdomain instead of generating a new random URL.</string>
 </resources>

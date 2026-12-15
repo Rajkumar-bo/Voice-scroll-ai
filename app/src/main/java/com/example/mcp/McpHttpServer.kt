@@ -93,7 +93,7 @@ class McpHttpServer(
         var lastError: Exception? = null
 
         for (candidate in candidates) {
-            val attempts = if (candidate == safeRequestedPort) 2 else 1
+            val attempts = if (candidate == safeRequestedPort) 6 else 1
             for (attempt in 1..attempts) {
                 var candidateSocket: ServerSocket? = null
                 try {
@@ -108,7 +108,7 @@ class McpHttpServer(
                     lastError = e
                     Log.w(TAG, "Port $candidate unavailable on attempt $attempt: ${e.localizedMessage}")
                     if (attempt < attempts) {
-                        runCatching { Thread.sleep(100) }
+                        runCatching { Thread.sleep(120) }
                     }
                 } catch (e: Exception) {
                     runCatching { candidateSocket?.close() }

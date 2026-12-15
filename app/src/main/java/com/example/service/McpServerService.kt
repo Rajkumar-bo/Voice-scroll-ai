@@ -8,8 +8,11 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
@@ -28,8 +31,11 @@ import com.example.mcp.McpToolExecutor
 import com.example.vfs.SandboxedVfsService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -49,16 +55,19 @@ class McpServerService : Service() {
         const val ACTION_STOP_TUNNEL = "com.example.action.STOP_MCP_TUNNEL"
         const val ACTION_RUN_WORKFLOW = "com.example.action.RUN_AUTONOMOUS_WORKFLOW"
         const val ACTION_CANCEL_WORKFLOW = "com.example.action.CANCEL_AUTONOMOUS_WORKFLOW"
+        const val ACTION_SYNC_CONTINUOUS = "com.example.action.SYNC_CONTINUOUS_MODE"
 
         const val EXTRA_GOAL = "extra_workflow_goal"
         const val EXTRA_MAX_STEPS = "extra_workflow_max_steps"
         const val EXTRA_DRY_RUN = "extra_workflow_dry_run"
         const val EXTRA_RUN_ID = "extra_workflow_run_id"
 
+        private const val TAG = "McpServerService"
         private const val CHANNEL_ID = "remote_mcp_server_channel"
         private const val NOTIFICATION_ID = 4201
 
         fun start(context: Context) {
+            ServerPersistenceHelper.markExplicitUserStop(context, false)
             val intent = Intent(context, McpServerService::class.java).setAction(ACTION_START)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -68,11 +77,19 @@ class McpServerService : Service() {
         }
 
         fun stop(context: Context) {
+            ServerPersistenceHelper.markExplicitUserStop(context, true)
             val intent = Intent(context, McpServerService::class.java).setAction(ACTION_STOP)
-            context.startService(intent)
+            runCatching { context.startService(intent) }
+        }
+
+        fun syncContinuousMode(context: Context) {
+            if (!AppStateRegistry.runtimeStats.value.isRunning) return
+            val intent = Intent(context, McpServerService::class.java).setAction(ACTION_SYNC_CONTINUOUS)
+            runCatching { context.startService(intent) }
         }
 
         fun startTunnel(context: Context) {
+            ServerPersistenceHelper.markExplicitUserStop(context, false)
             val intent = Intent(context, McpServerService::class.java).setAction(ACTION_START_TUNNEL)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -137,12 +154,16 @@ class McpServerService : Service() {
     private val serverMutex = Mutex()
     private var httpServer: McpHttpServer? = null
     private val tunnelClient = BuiltInTunnelClient()
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var accessibilityWatchdogJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                ServerPersistenceHelper.markExplicitUserStop(applicationContext, true)
                 serviceScope.launch {
                     serverMutex.withLock {
                         shutdownServerLocked()
@@ -151,6 +172,24 @@ class McpServerService : Service() {
                     stopSelf()
                 }
                 return START_NOT_STICKY
+            }
+            ACTION_SYNC_CONTINUOUS -> {
+                serviceScope.launch {
+                    serverMutex.withLock {
+                        val cfg = SettingsRepository(applicationContext).ensureInitialized()
+                        val keepAlive = cfg.continuousServerEnabled || cfg.continuousAccessibilityEnabled
+                        syncWakeLocks(keepAlive && AppStateRegistry.runtimeStats.value.isRunning)
+                        syncAccessibilityWatchdog(cfg.continuousAccessibilityEnabled)
+                        val stats = AppStateRegistry.runtimeStats.value
+                        if (stats.isRunning) {
+                            updateNotification(
+                                endpoint = cfg.mcpEndpoint(stats.localIp, stats.liveTunnelUrl),
+                                title = defaultNotificationTitle(cfg)
+                            )
+                        }
+                    }
+                }
+                return START_STICKY
             }
             ACTION_STOP_TUNNEL -> {
                 serviceScope.launch {
@@ -223,10 +262,112 @@ class McpServerService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (ServerPersistenceHelper.shouldKeepAlive(applicationContext)) {
+            Log.i(TAG, "Task removed while Always-On mode active — scheduling watchdog keep-alive")
+            ServerPersistenceHelper.scheduleWatchdogRestart(applicationContext, delayMs = 1_500L)
+        }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        super.onTimeout(startId, fgsType)
+        Log.w(TAG, "Foreground service timeout triggered (type=$fgsType)")
+        if (ServerPersistenceHelper.shouldKeepAlive(applicationContext)) {
+            ServerPersistenceHelper.scheduleWatchdogRestart(applicationContext, delayMs = 2_000L)
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
+        val shouldRecover = ServerPersistenceHelper.shouldKeepAlive(applicationContext) &&
+            AppStateRegistry.runtimeStats.value.isRunning
         super.onDestroy()
         shutdownServerLocked()
         serviceScope.cancel()
+        if (shouldRecover) {
+            ServerPersistenceHelper.scheduleWatchdogRestart(applicationContext, delayMs = 2_500L)
+        }
+    }
+
+    private fun defaultNotificationTitle(config: ServerConfig = AppStateRegistry.config.value): String {
+        val continuous = config.continuousServerEnabled ||
+            config.continuousAccessibilityEnabled ||
+            ServerPersistenceHelper.isContinuousEnabled(applicationContext) ||
+            ServerPersistenceHelper.isContinuousAccessibilityEnabled(applicationContext)
+        return if (continuous) {
+            getString(R.string.continuous_notif_title)
+        } else {
+            "Remote MCP Server Active"
+        }
+    }
+
+    private fun syncAccessibilityWatchdog(enabled: Boolean) {
+        if (!enabled) {
+            accessibilityWatchdogJob?.cancel()
+            accessibilityWatchdogJob = null
+            ServerPersistenceHelper.clearAccessibilityRecoveryNotification(applicationContext)
+            return
+        }
+        if (accessibilityWatchdogJob?.isActive == true) return
+        accessibilityWatchdogJob = serviceScope.launch {
+            var alertPosted = false
+            while (isActive && ServerPersistenceHelper.isContinuousAccessibilityEnabled(applicationContext)) {
+                val connected = RemoteControlAccessibilityService.instance != null ||
+                    ServerPersistenceHelper.isAccessibilityEnabledInSystem(applicationContext)
+                AppStateRegistry.setAccessibilityConnected(connected)
+                if (connected) {
+                    if (alertPosted) {
+                        ServerPersistenceHelper.clearAccessibilityRecoveryNotification(applicationContext)
+                        alertPosted = false
+                    }
+                } else if (!alertPosted) {
+                    ServerPersistenceHelper.postAccessibilityRecoveryNotification(applicationContext)
+                    alertPosted = true
+                }
+                delay(15_000L)
+            }
+        }
+    }
+
+    private fun syncWakeLocks(enabled: Boolean) {
+        if (enabled) {
+            runCatching {
+                if (wakeLock == null) {
+                    val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RemoteMCP::ContinuousServerLock")?.apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                if (wakeLock?.isHeld == false) {
+                    wakeLock?.acquire()
+                }
+            }.onFailure { Log.w(TAG, "Unable to acquire partial wake lock", it) }
+
+            runCatching {
+                if (wifiLock == null) {
+                    val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        @Suppress("DEPRECATION")
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    wifiLock = wm?.createWifiLock(mode, "RemoteMCP::ContinuousWifiLock")?.apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                if (wifiLock?.isHeld == false) {
+                    wifiLock?.acquire()
+                }
+            }.onFailure { Log.w(TAG, "Unable to acquire Wi-Fi lock", it) }
+        } else {
+            runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+            wakeLock = null
+            runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+            wifiLock = null
+        }
     }
 
     private fun ensureForegroundStarted() {
@@ -234,8 +375,17 @@ class McpServerService : Service() {
         val ip = discoverLocalIpv4()
         val initialConfig = AppStateRegistry.config.value
         val stats = AppStateRegistry.runtimeStats.value
-        val notification = buildNotification(initialConfig.mcpEndpoint(ip, stats.liveTunnelUrl))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val notification = buildNotification(
+            endpoint = initialConfig.mcpEndpoint(ip, stats.liveTunnelUrl),
+            title = defaultNotificationTitle(initialConfig)
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
                 notification,
@@ -297,7 +447,12 @@ class McpServerService : Service() {
                         lastError = null
                     )
                 }
-                updateNotification(effectiveConfig.mcpEndpoint(currentIp, AppStateRegistry.runtimeStats.value.liveTunnelUrl))
+                syncWakeLocks(effectiveConfig.continuousServerEnabled || effectiveConfig.continuousAccessibilityEnabled)
+                syncAccessibilityWatchdog(effectiveConfig.continuousAccessibilityEnabled)
+                updateNotification(
+                    endpoint = effectiveConfig.mcpEndpoint(currentIp, AppStateRegistry.runtimeStats.value.liveTunnelUrl),
+                    title = defaultNotificationTitle(effectiveConfig)
+                )
                 if (forceStartTunnel) {
                     launchBuiltInTunnel(effectiveConfig, currentIp)
                 } else {
@@ -322,10 +477,31 @@ class McpServerService : Service() {
     }
 
     private fun launchBuiltInTunnel(config: ServerConfig, currentIp: String) {
+        val repo = SettingsRepository(applicationContext)
+        val pinnedSub = if (config.lockServerUrl && config.tunnelSubdomain.isBlank()) {
+            val generated = repo.generateStableSubdomain()
+            serviceScope.launch {
+                runCatching { repo.saveConfig { it.copy(tunnelSubdomain = generated, lockServerUrl = true) } }
+            }
+            generated
+        } else {
+            config.tunnelSubdomain.trim().lowercase()
+        }
+
         tunnelClient.start(
             localPort = config.port,
-            preferredSubdomain = config.tunnelSubdomain,
+            preferredSubdomain = pinnedSub,
+            strictSubdomain = config.lockServerUrl,
             onStateChanged = { status, publicUrl, activeCount, err ->
+                if (status == TunnelStatus.CONNECTED && publicUrl.startsWith("https://")) {
+                    val assignedSub = BuiltInTunnelClient.extractSubdomain(publicUrl)
+                    val curCfg = AppStateRegistry.config.value
+                    if (assignedSub.isNotBlank() && curCfg.tunnelSubdomain.isBlank()) {
+                        serviceScope.launch {
+                            runCatching { repo.saveConfig { it.copy(tunnelSubdomain = assignedSub) } }
+                        }
+                    }
+                }
                 AppStateRegistry.updateRuntimeStats {
                     it.copy(
                         liveTunnelUrl = publicUrl,
@@ -358,6 +534,9 @@ class McpServerService : Service() {
     }
 
     private fun shutdownServerLocked() {
+        accessibilityWatchdogJob?.cancel()
+        accessibilityWatchdogJob = null
+        syncWakeLocks(false)
         AutonomousWorkflowEngine.cancelWorkflow(null)
         tunnelClient.stop()
         httpServer?.stop()
@@ -397,14 +576,14 @@ class McpServerService : Service() {
         val stats = AppStateRegistry.runtimeStats.value
         if (stats.isRunning) {
             val cfg = AppStateRegistry.config.value
-            updateNotification(cfg.mcpEndpoint(stats.localIp, stats.liveTunnelUrl))
+            updateNotification(cfg.mcpEndpoint(stats.localIp, stats.liveTunnelUrl), defaultNotificationTitle(cfg))
         } else {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
 
-    private fun updateNotification(endpoint: String, title: String = "Remote MCP Server Active") {
+    private fun updateNotification(endpoint: String, title: String = defaultNotificationTitle()) {
         val nm = getSystemService(NotificationManager::class.java)
         nm?.notify(NOTIFICATION_ID, buildNotification(endpoint, title))
     }
