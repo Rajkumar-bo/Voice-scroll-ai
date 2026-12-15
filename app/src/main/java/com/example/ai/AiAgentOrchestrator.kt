@@ -113,11 +113,25 @@ class AiAgentOrchestrator(
                 "[${category.label}]\n$listText"
             }
 
+        val savedGestureMacros = AppStateRegistry.gestureMacros.value
+        val gestureMacroCatalog = if (savedGestureMacros.isEmpty()) {
+            "(none recorded yet — user can record multi-tap touch macros in Gesture Macro Studio or ask you to save one with save_gesture_macro)"
+        } else {
+            savedGestureMacros.take(20).joinToString("\n") { m ->
+                val pkgNote = if (m.targetPackage.isNotBlank()) " [app: ${m.targetPackage}]" else ""
+                val descNote = if (m.description.isNotBlank()) " — ${m.description}" else ""
+                "- \"${m.name}\" (id=${m.id}): ${m.compactSummary()}$pkgNote$descNote"
+            }
+        }
+
         return """
             You are the built-in Android Remote Control MCP Agent running directly on the user's phone.
             You can inspect and control virtually anything on the Android device using the ${enabledTools.size} enabled MCP tools below.
             Privacy Mode is ${if (config.privacy.enabled) "ON (PII is redacted into placeholders like [EMAIL_1])" else "OFF"}.
             Read-Only Mode is ${if (config.readOnlyMode) "ON (write/gesture tools are blocked)" else "OFF"}.
+            
+            Saved Touch Gesture Macros (replayable via play_gesture_macro):
+            $gestureMacroCatalog
             
             Enabled MCP Tools:
             $groupedCatalog
@@ -128,6 +142,7 @@ class AiAgentOrchestrator(
             - For creating, editing, searching, or saving app projects on the phone, use scaffold_project, write_file, patch_file, read_file, list_files, create_directory, search_files, run_shell, and export_project_zip (saves a .zip directly into Downloads/RemoteMCP).
             - For web browser tasks (Chrome, Firefox, Edge, Brave, Samsung Internet, WebView), prefer browser_list_browsers, browser_open, browser_read_page, browser_navigate_bar, browser_action (tabs, back, forward, refresh, find_in_page, desktop_site, scroll), and browser_interact (click, scroll_to_and_click, fill, submit).
             - For UI automation, prefer high-level intent tools (launch_app, open_system_settings, web_search, open_maps, dial_number, compose_sms, compose_email, set_alarm_or_timer, media_control, volume_control, toggle_flashlight, speak_text) when they directly accomplish the task.
+            - ⚡ RECORDED MULTI-TAP GESTURE MACROS: Whenever the user asks to run, replay, repeat, or chain a saved touch gesture macro by name (or asks what gesture macros exist), use play_gesture_macro or list_gesture_macros directly! You can also create new multi-tap sequences with save_gesture_macro.
             - ⚡ LIVE SCREEN INTERACTION (ZERO-CREDIT DIRECT UI AUTOMATION): Always prefer live screen interaction tools (live_screen_interact, click_live_node, get_live_screen_state, read_screen, tap, type_text, scroll, press_back). DO NOT capture screenshots for regular UI navigation or screen inspection — live screen interaction operates directly on the live Android UI hierarchy with 0 vision token credits, exact @nodeId coordinates, and sub-50ms execution. Only take a screenshot if the user explicitly asks for an image/photo of the screen.
             - Visual gesture indicators (animated tap ripples, slide trails, scroll chevrons, and back action badges) are automatically rendered live directly on the user's phone display whenever you interact.
             - You have up to $MAX_AGENT_STEPS chained tool steps per turn for multi-step workflows.

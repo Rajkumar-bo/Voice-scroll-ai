@@ -34,6 +34,32 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 
+data class NodeClickResult(
+    val success: Boolean,
+    val strategyUsed: String,
+    val matchedNode: IndexedUiNode? = null,
+    val x: Int? = null,
+    val y: Int? = null,
+    val scrollAttempts: Int = 0,
+    val screenWidth: Int = 0,
+    val screenHeight: Int = 0,
+    val message: String
+)
+
+data class GestureDispatchResult(
+    val success: Boolean,
+    val gestureType: String,
+    val startX: Int? = null,
+    val startY: Int? = null,
+    val endX: Int? = null,
+    val endY: Int? = null,
+    val durationMs: Long = 0L,
+    val screenWidth: Int = 0,
+    val screenHeight: Int = 0,
+    val resolvedTarget: String? = null,
+    val message: String
+)
+
 /**
  * Full-featured Android AccessibilityService powering remote touch automation,
  * multi-window screen node inspection, semantic node actions, multi-touch gesture
@@ -57,6 +83,9 @@ class RemoteControlAccessibilityService : AccessibilityService() {
     private val lastIndexedNodes = ConcurrentHashMap<String, IndexedUiNode>()
     private val gestureMutex = Mutex()
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var lastUiChangeAtMs: Long = 0L
+    @Volatile private var lastScrollEventAtMs: Long = 0L
+    @Volatile private var lastSnapshotAtMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -94,6 +123,17 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
         val now = System.currentTimeMillis()
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                lastScrollEventAtMs = now
+                lastUiChangeAtMs = now
+            }
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                lastUiChangeAtMs = now
+            }
+        }
         if (pkg.isNotBlank() && event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             currentForegroundPackage = pkg
         } else if (pkg.isNotBlank() && currentForegroundPackage.isBlank()) {
@@ -113,6 +153,55 @@ class RemoteControlAccessibilityService : AccessibilityService() {
                 activeWindowTitle = windowTitle.ifBlank { prev.activeWindowTitle },
                 lastEventAtMs = now
             )
+        }
+    }
+
+    /**
+     * Briefly waits when active scrolling or rapid screen motion is occurring so that
+     * coordinates stabilize before a tap or node lookup, capped tightly so continuously
+     * animating screens (video players, tickers, live feeds) never block.
+     */
+    suspend fun waitForMotionToSettle(
+        maxWaitMs: Long = 260L,
+        quietWindowMs: Long = 65L
+    ) {
+        val start = System.currentTimeMillis()
+        val recentScroll = (start - lastScrollEventAtMs) < 110L
+        val recentShift = (start - lastUiChangeAtMs) < 60L
+        if (!recentScroll && !recentShift) return
+
+        val deadline = start + maxWaitMs.coerceIn(60L, 600L)
+        while (System.currentTimeMillis() < deadline) {
+            val now = System.currentTimeMillis()
+            val scrollQuiet = (now - lastScrollEventAtMs) >= quietWindowMs
+            val uiQuiet = (now - lastUiChangeAtMs) >= quietWindowMs
+            if (scrollQuiet && uiQuiet) return
+            delay(20L)
+        }
+    }
+
+    /**
+     * Event-driven UI settle wait: waits briefly for a UI transition event to land and go quiet,
+     * returning as soon as the screen settles (~60-100ms) instead of sleeping a fixed 250-400ms.
+     */
+    suspend fun awaitUiSettle(
+        minWaitMs: Long = 45L,
+        maxWaitMs: Long = 220L,
+        quietWindowMs: Long = 45L
+    ) {
+        val actionStart = System.currentTimeMillis()
+        val deadline = actionStart + maxWaitMs.coerceIn(minWaitMs, 1500L)
+        delay(minWaitMs.coerceAtLeast(15L))
+        while (System.currentTimeMillis() < deadline) {
+            val now = System.currentTimeMillis()
+            val lastChange = maxOf(lastUiChangeAtMs, lastScrollEventAtMs)
+            if (lastChange >= actionStart && (now - lastChange) >= quietWindowMs) {
+                return
+            }
+            if (lastChange < actionStart && (now - actionStart) >= (minWaitMs + quietWindowMs)) {
+                return
+            }
+            delay(20L)
         }
     }
 
@@ -215,6 +304,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             maxNodes = maxNodes
         )
 
+        lastSnapshotAtMs = System.currentTimeMillis()
         AppStateRegistry.updateAccessibilityTelemetry {
             it.copy(
                 connected = true,
@@ -269,14 +359,8 @@ class RemoteControlAccessibilityService : AccessibilityService() {
     }
 
     fun resolveNodeCenter(target: String): Pair<Int, Int>? {
-        val trimmed = target.trim()
-        if (trimmed.isEmpty()) return null
-
-        findInCache(trimmed)?.let { return it.centerX to it.centerY }
-
-        // Lazily refresh screen tree when target wasn't found in cache
-        readScreenTree(TokenOptimizationLevel.BALANCED, includeAllWindows = true)
-        return findInCache(trimmed)?.let { it.centerX to it.centerY }
+        val bounds = resolveNodeBounds(target) ?: return null
+        return bounds.centerX() to bounds.centerY()
     }
 
     private fun findInCache(trimmed: String): IndexedUiNode? {
@@ -329,20 +413,20 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         textQuery: String = "",
         viewIdQuery: String = "",
         timeoutMs: Long = 5000L,
-        pollIntervalMs: Long = 350L
+        pollIntervalMs: Long = 120L
     ): IndexedUiNode? {
-        val deadline = System.currentTimeMillis() + timeoutMs.coerceIn(500L, 20_000L)
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceIn(300L, 20_000L)
         while (System.currentTimeMillis() <= deadline) {
             val matches = findNodes(textQuery = textQuery, viewIdQuery = viewIdQuery)
             if (matches.isNotEmpty()) return matches.first()
-            delay(pollIntervalMs.coerceIn(150L, 1000L))
+            delay(pollIntervalMs.coerceIn(60L, 500L))
         }
         return null
     }
 
     // ==================== REMOTE TOUCH & GESTURE SIMULATION ====================
 
-    suspend fun performTap(x: Float, y: Float, durationMs: Long = 80L): Boolean {
+    suspend fun performTap(x: Float, y: Float, durationMs: Long = 85L): Boolean {
         return performTapInternal(x = x, y = y, durationMs = durationMs, emitVisual = true)
     }
 
@@ -352,9 +436,12 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         durationMs: Long,
         emitVisual: Boolean
     ): Boolean {
+        if (System.currentTimeMillis() - lastScrollEventAtMs < 95L) {
+            waitForMotionToSettle(maxWaitMs = 180L, quietWindowMs = 55L)
+        }
         val cx = clampX(x)
         val cy = clampY(y)
-        val dur = durationMs.coerceIn(40L, 3000L)
+        val dur = durationMs.coerceIn(45L, 3000L)
         val path = Path().apply { moveTo(cx, cy) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
@@ -377,22 +464,25 @@ class RemoteControlAccessibilityService : AccessibilityService() {
     }
 
     suspend fun performDoubleTap(x: Float, y: Float): Boolean {
+        if (System.currentTimeMillis() - lastScrollEventAtMs < 95L) {
+            waitForMotionToSettle(maxWaitMs = 180L, quietWindowMs = 55L)
+        }
         val cx = clampX(x)
         val cy = clampY(y)
         val label = "Double tap (${cx.toInt()},${cy.toInt()})"
         val visualId = emitLiveGestureVisual(
             type = GestureVisualType.DOUBLE_TAP,
             label = label,
-            strokes = listOf(GestureStrokeSpec(listOf(GesturePoint(cx, cy)), 0L, 220L)),
-            durationMs = 220L
+            strokes = listOf(GestureStrokeSpec(listOf(GesturePoint(cx, cy)), 0L, 210L)),
+            durationMs = 210L
         )
-        val firstOk = performTapInternal(cx, cy, 55L, emitVisual = false)
+        val firstOk = performTapInternal(cx, cy, 65L, emitVisual = false)
         if (!firstOk) {
             AppStateRegistry.completeGestureVisualEvent(visualId, false)
             return false
         }
-        delay(85L)
-        val secondOk = performTapInternal(cx, cy, 55L, emitVisual = false)
+        delay(75L)
+        val secondOk = performTapInternal(cx, cy, 65L, emitVisual = false)
         AppStateRegistry.completeGestureVisualEvent(visualId, secondOk)
         return secondOk
     }
@@ -646,6 +736,619 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         visualId?.let { AppStateRegistry.completeGestureVisualEvent(it, ok) }
         recordGestureTelemetry("Node action: $normalized", ok)
         return ok
+    }
+
+    fun resolveCoordinate(value: Float, maxDim: Int, normalized: Boolean): Float {
+        return if (normalized) {
+            value.coerceIn(0f, 1f) * maxDim.coerceAtLeast(1).toFloat()
+        } else {
+            value
+        }
+    }
+
+    fun resolveNodeBounds(target: String): Rect? {
+        val trimmed = target.trim()
+        if (trimmed.isEmpty()) return null
+        val (dw, dh) = getDisplayDimensions()
+
+        // Preserve @refId identity from last snapshot if present, then re-track live bounds
+        var indexed = findInCache(trimmed)
+        if (indexed == null || (!trimmed.startsWith("@") && lastUiChangeAtMs > lastSnapshotAtMs)) {
+            readScreenTree(TokenOptimizationLevel.BALANCED, includeAllWindows = true)
+            indexed = findInCache(trimmed)
+        }
+        if (indexed == null) return null
+
+        val liveNode = resolveLiveNodeForIndexed(allRoots(), indexed)
+        if (liveNode != null) {
+            getFreshVisibleBounds(liveNode, dw, dh)?.let { return it }
+        }
+        return indexed.bounds.takeIf { it.width() > 0 && it.height() > 0 }?.let { raw ->
+            clipRectToDisplay(raw, dw, dh) ?: Rect(raw)
+        }
+    }
+
+    private fun clipRectToDisplay(raw: Rect, dw: Int, dh: Int): Rect? {
+        if (raw.width() <= 0 || raw.height() <= 0) return null
+        val clipped = Rect(raw)
+        val screen = Rect(2, 2, (dw - 2).coerceAtLeast(3), (dh - 2).coerceAtLeast(3))
+        return if (clipped.intersect(screen) && clipped.width() > 0 && clipped.height() > 0) {
+            clipped
+        } else {
+            null
+        }
+    }
+
+    private fun getFreshVisibleBounds(node: AccessibilityNodeInfo, dw: Int, dh: Int): Rect? {
+        runCatching { node.refresh() }
+        val raw = Rect()
+        node.getBoundsInScreen(raw)
+        return clipRectToDisplay(raw, dw, dh)
+    }
+
+    fun resolveNode(
+        target: String? = null,
+        text: String? = null,
+        viewId: String? = null,
+        contentDesc: String? = null,
+        className: String? = null,
+        occurrenceIndex: Int = 0,
+        exact: Boolean = false,
+        forceRefresh: Boolean = false
+    ): IndexedUiNode? {
+        val trimmedTarget = target?.trim().orEmpty()
+        val tq = text?.trim().orEmpty()
+        val idq = viewId?.trim().orEmpty()
+        val dq = contentDesc?.trim().orEmpty()
+        val cq = className?.trim().orEmpty()
+
+        // Fast-path exact @refId cache hit when no secondary filters or forced refresh
+        if (!forceRefresh && trimmedTarget.startsWith("@") &&
+            tq.isEmpty() && idq.isEmpty() && dq.isEmpty() && cq.isEmpty()
+        ) {
+            lastIndexedNodes[trimmedTarget]?.let { return it }
+        }
+
+        if (forceRefresh || lastIndexedNodes.isEmpty() || !trimmedTarget.startsWith("@")) {
+            readScreenTree(TokenOptimizationLevel.BALANCED, includeAllWindows = true)
+        } else if (lastIndexedNodes[trimmedTarget] == null) {
+            readScreenTree(TokenOptimizationLevel.BALANCED, includeAllWindows = true)
+        }
+
+        if (trimmedTarget.startsWith("@") && tq.isEmpty() && idq.isEmpty() && dq.isEmpty() && cq.isEmpty()) {
+            return lastIndexedNodes[trimmedTarget]
+        }
+
+        val sortedNodes = lastIndexedNodes.values.sortedBy {
+            it.refId.removePrefix("@").toIntOrNull() ?: Int.MAX_VALUE
+        }
+        val matches = sortedNodes.filter { node ->
+            val targetOk = if (trimmedTarget.isEmpty()) {
+                true
+            } else if (trimmedTarget.startsWith("@")) {
+                node.refId == trimmedTarget
+            } else if (exact) {
+                node.text.equals(trimmedTarget, ignoreCase = true) ||
+                    node.contentDesc.equals(trimmedTarget, ignoreCase = true) ||
+                    node.viewId.equals(trimmedTarget, ignoreCase = true)
+            } else {
+                node.text.contains(trimmedTarget, ignoreCase = true) ||
+                    node.contentDesc.contains(trimmedTarget, ignoreCase = true) ||
+                    node.hintText.contains(trimmedTarget, ignoreCase = true) ||
+                    node.viewId.contains(trimmedTarget, ignoreCase = true)
+            }
+
+            val textOk = if (tq.isEmpty()) true else if (exact) {
+                node.text.equals(tq, ignoreCase = true) || node.contentDesc.equals(tq, ignoreCase = true)
+            } else {
+                node.text.contains(tq, ignoreCase = true) ||
+                    node.contentDesc.contains(tq, ignoreCase = true) ||
+                    node.hintText.contains(tq, ignoreCase = true)
+            }
+
+            val idOk = if (idq.isEmpty()) true else if (exact) {
+                node.viewId.equals(idq, ignoreCase = true)
+            } else {
+                node.viewId.contains(idq, ignoreCase = true)
+            }
+
+            val descOk = if (dq.isEmpty()) true else if (exact) {
+                node.contentDesc.equals(dq, ignoreCase = true)
+            } else {
+                node.contentDesc.contains(dq, ignoreCase = true)
+            }
+
+            val clsOk = if (cq.isEmpty()) true else {
+                node.className.contains(cq, ignoreCase = true) ||
+                    node.fullClassName.contains(cq, ignoreCase = true)
+            }
+
+            targetOk && textOk && idOk && descOk && clsOk
+        }
+
+        if (matches.isEmpty()) return null
+        val safeIdx = occurrenceIndex.coerceIn(0, matches.lastIndex)
+        // Prefer exact match if occurrenceIndex == 0 and non-exact search matched both exact and partial
+        if (!exact && occurrenceIndex == 0 && trimmedTarget.isNotEmpty() && !trimmedTarget.startsWith("@")) {
+            matches.firstOrNull {
+                it.text.equals(trimmedTarget, ignoreCase = true) ||
+                    it.contentDesc.equals(trimmedTarget, ignoreCase = true) ||
+                    it.viewId.equals(trimmedTarget, ignoreCase = true)
+            }?.let { return it }
+        }
+        return matches[safeIdx]
+    }
+
+    private fun resolveLiveNodeForIndexed(
+        roots: List<AccessibilityNodeInfo>,
+        indexed: IndexedUiNode
+    ): AccessibilityNodeInfo? {
+        if (roots.isEmpty()) return null
+        val targetText = indexed.text.trim()
+        val targetDesc = indexed.contentDesc.trim()
+        val targetLabel = targetText.ifEmpty { targetDesc }
+        val targetViewId = indexed.viewId.trim()
+        val hasIdentity = targetLabel.isNotEmpty() || targetViewId.isNotEmpty()
+        val origCx = indexed.centerX
+        val origCy = indexed.centerY
+
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestScore = Int.MIN_VALUE
+
+        fun visit(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 85) return
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() > 0 && r.height() > 0) {
+                val nodeViewId = node.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
+                val nodeText = node.text?.toString()?.trim().orEmpty()
+                val nodeDesc = node.contentDescription?.toString()?.trim().orEmpty()
+                val nodeClass = node.className?.toString().orEmpty()
+
+                val idMatch = targetViewId.isNotEmpty() && nodeViewId == targetViewId
+                val exactTextMatch = targetText.isNotEmpty() && nodeText == targetText
+                val exactDescMatch = targetDesc.isNotEmpty() && nodeDesc == targetDesc
+                val exactLabelMatch = exactTextMatch || exactDescMatch ||
+                    (targetLabel.isNotEmpty() && (nodeText.equals(targetLabel, ignoreCase = true) || nodeDesc.equals(targetLabel, ignoreCase = true)))
+                val partialLabelMatch = !exactLabelMatch && targetLabel.length >= 3 && (
+                    (nodeText.isNotEmpty() && (nodeText.contains(targetLabel, ignoreCase = true) || targetLabel.contains(nodeText, ignoreCase = true))) ||
+                        (nodeDesc.isNotEmpty() && (nodeDesc.contains(targetLabel, ignoreCase = true) || targetLabel.contains(nodeDesc, ignoreCase = true)))
+                    )
+                val classMatch = indexed.fullClassName.isNotEmpty() && nodeClass == indexed.fullClassName
+                val exactBoundsMatch = r == indexed.bounds
+
+                val dx = kotlin.math.abs(r.centerX() - origCx)
+                val dy = kotlin.math.abs(r.centerY() - origCy)
+                val distPx = dx + dy
+
+                var score = 0
+                if (hasIdentity) {
+                    // Reject nodes with zero identity match even if they scrolled into the old bounding box
+                    if (idMatch || exactLabelMatch || partialLabelMatch) {
+                        if (idMatch) score += 65
+                        if (exactTextMatch || exactDescMatch) score += 85
+                        else if (exactLabelMatch) score += 70
+                        else if (partialLabelMatch) score += 35
+                        if (classMatch) score += 20
+                        if (exactBoundsMatch) score += 25
+                        if (node.isClickable == indexed.clickable && indexed.clickable) score += 10
+                        if (node.isVisibleToUser) score += 15
+                        // Prefer the instance closest to the original position when duplicates exist
+                        score -= (distPx / 35).coerceAtMost(40)
+                    }
+                } else {
+                    // Unlabeled icon/container: match by exact bounds or same class + size + proximity
+                    val sameSize = kotlin.math.abs(r.width() - indexed.bounds.width()) <= 16 &&
+                        kotlin.math.abs(r.height() - indexed.bounds.height()) <= 16
+                    if (exactBoundsMatch && (classMatch || indexed.fullClassName.isEmpty())) {
+                        score = 120
+                    } else if (classMatch && sameSize && distPx < 900) {
+                        score = 75 - (distPx / 20).coerceAtMost(50)
+                        if (node.isVisibleToUser) score += 15
+                        if (node.isClickable == indexed.clickable && indexed.clickable) score += 10
+                    } else if (exactBoundsMatch) {
+                        score = 60
+                    }
+                }
+
+                if (score > 0 && score > bestScore) {
+                    bestScore = score
+                    bestNode = node
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                visit(child, depth + 1)
+            }
+        }
+
+        for (root in roots) {
+            visit(root, 0)
+        }
+        return bestNode
+    }
+
+    /**
+     * Re-tracks a live node's current visible on-screen center right before dispatching
+     * a touch gesture so screen scrolling or animation never causes a miss.
+     */
+    private suspend fun retrackLiveNodeAndBounds(
+        matchedNode: IndexedUiNode?,
+        fallbackX: Int,
+        fallbackY: Int,
+        dw: Int,
+        dh: Int,
+        ensureOnScreen: Boolean = true
+    ): Triple<AccessibilityNodeInfo?, Int, Int> {
+        val roots = allRoots()
+        val liveNode = when {
+            matchedNode != null -> resolveLiveNodeForIndexed(roots, matchedNode)
+            else -> resolveTargetNodeInRoots(roots, null, fallbackX, fallbackY)
+        } ?: return Triple(null, fallbackX.coerceIn(2, (dw - 2).coerceAtLeast(2)), fallbackY.coerceIn(2, (dh - 2).coerceAtLeast(2)))
+
+        var visible = getFreshVisibleBounds(liveNode, dw, dh)
+        if (ensureOnScreen) {
+            val raw = Rect()
+            liveNode.getBoundsInScreen(raw)
+            val needsReveal = visible == null ||
+                raw.top < 0 || raw.bottom > dh || raw.left < 0 || raw.right > dw ||
+                visible.width() < (raw.width() / 3).coerceAtLeast(8) ||
+                visible.height() < (raw.height() / 3).coerceAtLeast(8)
+            if (needsReveal) {
+                val showed = runCatching {
+                    liveNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
+                }.getOrDefault(false)
+                if (showed) {
+                    awaitUiSettle(minWaitMs = 55L, maxWaitMs = 200L, quietWindowMs = 50L)
+                    visible = getFreshVisibleBounds(liveNode, dw, dh)
+                }
+            }
+        }
+
+        val cx = visible?.centerX() ?: fallbackX.coerceIn(2, (dw - 2).coerceAtLeast(2))
+        val cy = visible?.centerY() ?: fallbackY.coerceIn(2, (dh - 2).coerceAtLeast(2))
+        return Triple(liveNode, cx, cy)
+    }
+
+    /**
+     * Unified Accessibility Node Click engine supporting:
+     * - Matching by @nodeId, visible text, content_desc, view_id, widget class, occurrence index, or (x, y)
+     * - Live motion-stabilization and real-time node re-tracking on scrolling/animating screens
+     * - Optional auto-scroll until the target node enters the viewport
+     * - Execution strategies:
+     *   - "auto" (default): attempts motion-proof semantic AccessibilityNodeInfo.ACTION_CLICK / ACTION_LONG_CLICK first,
+     *     then re-tracks fresh visible bounds and dispatches touch gesture with automatic cancel retry
+     *   - "semantic": strictly invokes AccessibilityNodeInfo.performAction (no synthetic touch)
+     *   - "gesture": re-tracks live visible coordinates and dispatches a real touch gesture via dispatchGesture
+     */
+    suspend fun clickAccessibilityNode(
+        target: String? = null,
+        text: String? = null,
+        viewId: String? = null,
+        contentDesc: String? = null,
+        className: String? = null,
+        occurrenceIndex: Int = 0,
+        exact: Boolean = false,
+        x: Int? = null,
+        y: Int? = null,
+        clickType: String = "click",
+        strategy: String = "auto",
+        durationMs: Long? = null,
+        scrollIfNeeded: Boolean = false,
+        scrollDirection: String = "down",
+        maxScrolls: Int = 5
+    ): NodeClickResult {
+        val (dw, dh) = getDisplayDimensions()
+        val hasSelector = !target.isNullOrBlank() || !text.isNullOrBlank() ||
+            !viewId.isNullOrBlank() || !contentDesc.isNullOrBlank() || !className.isNullOrBlank()
+
+        // Briefly let active scroll inertia or layout transitions calm down before locating/clicking
+        waitForMotionToSettle(maxWaitMs = 240L, quietWindowMs = 60L)
+
+        var matchedNode: IndexedUiNode? = null
+        var scrollAttempts = 0
+
+        if (hasSelector) {
+            val isRefSelector = target?.trim()?.startsWith("@") == true &&
+                text.isNullOrBlank() && viewId.isNullOrBlank() && contentDesc.isNullOrBlank() && className.isNullOrBlank()
+            val screenMovedSinceSnapshot = lastUiChangeAtMs > lastSnapshotAtMs
+            matchedNode = resolveNode(
+                target = target,
+                text = text,
+                viewId = viewId,
+                contentDesc = contentDesc,
+                className = className,
+                occurrenceIndex = occurrenceIndex,
+                exact = exact,
+                // Keep @refId identity from snapshot, but refresh tree for text/viewId queries if screen moved
+                forceRefresh = !isRefSelector && screenMovedSinceSnapshot
+            )
+            if (matchedNode == null && scrollIfNeeded) {
+                val limit = maxScrolls.coerceIn(1, 10)
+                for (attempt in 1..limit) {
+                    scrollAttempts = attempt
+                    performScroll(scrollDirection)
+                    awaitUiSettle(minWaitMs = 90L, maxWaitMs = 280L, quietWindowMs = 50L)
+                    matchedNode = resolveNode(
+                        target = target,
+                        text = text,
+                        viewId = viewId,
+                        contentDesc = contentDesc,
+                        className = className,
+                        occurrenceIndex = occurrenceIndex,
+                        exact = exact,
+                        forceRefresh = true
+                    )
+                    if (matchedNode != null) break
+                }
+            }
+            if (matchedNode == null) {
+                val queryLabel = target ?: text ?: viewId ?: contentDesc ?: className ?: "node"
+                return NodeClickResult(
+                    success = false,
+                    strategyUsed = "none",
+                    scrollAttempts = scrollAttempts,
+                    screenWidth = dw,
+                    screenHeight = dh,
+                    message = "No matching accessibility node found for '$queryLabel'" +
+                        if (scrollAttempts > 0) " after $scrollAttempts scroll(s)." else ". Call read_screen or get_live_screen_state to inspect current @nodeIds."
+                )
+            }
+        } else if (x == null || y == null) {
+            return NodeClickResult(
+                success = false,
+                strategyUsed = "none",
+                screenWidth = dw,
+                screenHeight = dh,
+                message = "Provide a node selector (target, text, view_id, content_desc) or numeric (x, y) coordinates."
+            )
+        }
+
+        val initialX = matchedNode?.centerX ?: x ?: return NodeClickResult(
+            success = false,
+            strategyUsed = "none",
+            screenWidth = dw,
+            screenHeight = dh,
+            message = "Unable to determine click coordinates."
+        )
+        val initialY = matchedNode?.centerY ?: y ?: return NodeClickResult(
+            success = false,
+            strategyUsed = "none",
+            screenWidth = dw,
+            screenHeight = dh,
+            message = "Unable to determine click coordinates."
+        )
+
+        val normClick = clickType.trim().lowercase()
+        val normStrategy = strategy.trim().lowercase()
+        val isLongClick = normClick in setOf("long_click", "long_press", "long")
+        val isDoubleTap = normClick in setOf("double_tap", "double_click", "double")
+        val effectiveDuration = durationMs ?: if (isLongClick) 700L else 85L
+
+        // Always re-track the live AccessibilityNodeInfo & fresh on-screen bounds right before clicking
+        var (liveNode, liveX, liveY) = retrackLiveNodeAndBounds(
+            matchedNode = matchedNode,
+            fallbackX = initialX,
+            fallbackY = initialY,
+            dw = dw,
+            dh = dh,
+            ensureOnScreen = matchedNode != null
+        )
+
+        // Double tap has no native AccessibilityNodeInfo action; dispatch using live re-tracked coords with retry
+        if (isDoubleTap) {
+            var ok = performDoubleTap(liveX.toFloat(), liveY.toFloat())
+            if (!ok) {
+                waitForMotionToSettle(maxWaitMs = 180L, quietWindowMs = 55L)
+                val refreshed = retrackLiveNodeAndBounds(matchedNode, liveX, liveY, dw, dh, ensureOnScreen = false)
+                liveX = refreshed.second
+                liveY = refreshed.third
+                ok = performDoubleTap(liveX.toFloat(), liveY.toFloat())
+            }
+            return NodeClickResult(
+                success = ok,
+                strategyUsed = "gesture_double_tap",
+                matchedNode = matchedNode,
+                x = liveX,
+                y = liveY,
+                scrollAttempts = scrollAttempts,
+                screenWidth = dw,
+                screenHeight = dh,
+                message = if (ok) "Double-tapped ${matchedNode?.refId ?: "($liveX,$liveY)"} at ($liveX, $liveY)."
+                else "Double-tap gesture failed at ($liveX, $liveY)."
+            )
+        }
+
+        // Pure gesture strategy uses live re-tracked coordinates and retries once on motion cancellation
+        if (normStrategy == "gesture") {
+            var ok = performTap(liveX.toFloat(), liveY.toFloat(), effectiveDuration)
+            if (!ok) {
+                waitForMotionToSettle(maxWaitMs = 180L, quietWindowMs = 55L)
+                val refreshed = retrackLiveNodeAndBounds(matchedNode, liveX, liveY, dw, dh, ensureOnScreen = false)
+                liveX = refreshed.second
+                liveY = refreshed.third
+                ok = performTap(liveX.toFloat(), liveY.toFloat(), effectiveDuration)
+            }
+            val used = if (isLongClick) "gesture_long_press" else "gesture_tap"
+            return NodeClickResult(
+                success = ok,
+                strategyUsed = used,
+                matchedNode = matchedNode,
+                x = liveX,
+                y = liveY,
+                scrollAttempts = scrollAttempts,
+                screenWidth = dw,
+                screenHeight = dh,
+                message = if (ok) {
+                    "${if (isLongClick) "Long-pressed" else "Tapped"} ${matchedNode?.refId ?: "($liveX,$liveY)"} via touch gesture at ($liveX, $liveY)."
+                } else {
+                    "Touch gesture failed at ($liveX, $liveY)."
+                }
+            )
+        }
+
+        // Semantic click first (immune to screen scrolling, fling momentum, and animations!)
+        var semanticOk = false
+        if (liveNode != null) {
+            val actionId = if (isLongClick) {
+                AccessibilityNodeInfo.ACTION_LONG_CLICK
+            } else {
+                AccessibilityNodeInfo.ACTION_CLICK
+            }
+            val visualId = emitLiveGestureVisual(
+                type = if (isLongClick) GestureVisualType.LONG_PRESS else GestureVisualType.NODE_CLICK,
+                label = "Node ${if (isLongClick) "long_click" else "click"} ($liveX,$liveY)",
+                strokes = listOf(
+                    GestureStrokeSpec(
+                        points = listOf(GesturePoint(liveX.toFloat(), liveY.toFloat())),
+                        startTimeMs = 0L,
+                        durationMs = if (isLongClick) 500L else 140L
+                    )
+                ),
+                durationMs = if (isLongClick) 500L else 140L,
+                holdDurationMs = if (isLongClick) 500L else 0L,
+                targetRefId = matchedNode?.refId
+            )
+            semanticOk = performOnSelfOrAncestor(liveNode, actionId) { node ->
+                if (isLongClick) {
+                    node.isLongClickable || node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_LONG_CLICK }
+                } else {
+                    node.isClickable || node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+                }
+            }
+            AppStateRegistry.completeGestureVisualEvent(visualId, semanticOk)
+            recordGestureTelemetry("Node ${if (isLongClick) "long_click" else "click"}", semanticOk)
+
+            if (semanticOk) {
+                return NodeClickResult(
+                    success = true,
+                    strategyUsed = "semantic_node_action",
+                    matchedNode = matchedNode,
+                    x = liveX,
+                    y = liveY,
+                    scrollAttempts = scrollAttempts,
+                    screenWidth = dw,
+                    screenHeight = dh,
+                    message = "Clicked accessibility node ${matchedNode?.refId ?: "($liveX,$liveY)"} via semantic ${if (isLongClick) "ACTION_LONG_CLICK" else "ACTION_CLICK"}."
+                )
+            }
+        }
+
+        if (normStrategy == "semantic") {
+            return NodeClickResult(
+                success = false,
+                strategyUsed = "semantic_node_action",
+                matchedNode = matchedNode,
+                x = liveX,
+                y = liveY,
+                scrollAttempts = scrollAttempts,
+                screenWidth = dw,
+                screenHeight = dh,
+                message = "Semantic ${if (isLongClick) "ACTION_LONG_CLICK" else "ACTION_CLICK"} was not supported or rejected by the target node (try strategy='auto' or 'gesture')."
+            )
+        }
+
+        // Auto fallback: wait briefly if motion is active, re-track LIVE visible coordinates, and dispatch touch gesture
+        waitForMotionToSettle(maxWaitMs = 180L, quietWindowMs = 55L)
+        val preTapTrack = retrackLiveNodeAndBounds(matchedNode, liveX, liveY, dw, dh, ensureOnScreen = false)
+        liveX = preTapTrack.second
+        liveY = preTapTrack.third
+
+        var tapOk = performTap(liveX.toFloat(), liveY.toFloat(), effectiveDuration)
+        if (!tapOk) {
+            // Re-track live coordinates once more in case screen shifted during cancelled gesture
+            delay(75L)
+            waitForMotionToSettle(maxWaitMs = 160L, quietWindowMs = 50L)
+            val retryTrack = retrackLiveNodeAndBounds(matchedNode, liveX, liveY, dw, dh, ensureOnScreen = false)
+            liveX = retryTrack.second
+            liveY = retryTrack.third
+            tapOk = performTap(liveX.toFloat(), liveY.toFloat(), effectiveDuration)
+        }
+        val fallbackStrategy = if (isLongClick) "gesture_long_press_fallback" else "gesture_tap_fallback"
+        return NodeClickResult(
+            success = tapOk,
+            strategyUsed = fallbackStrategy,
+            matchedNode = matchedNode,
+            x = liveX,
+            y = liveY,
+            scrollAttempts = scrollAttempts,
+            screenWidth = dw,
+            screenHeight = dh,
+            message = if (tapOk) {
+                "Clicked ${matchedNode?.refId ?: "($liveX,$liveY)"} via live-tracked coordinate gesture fallback at ($liveX, $liveY)."
+            } else {
+                "Both semantic node action and live-tracked coordinate gesture fallback failed at ($liveX, $liveY)."
+            }
+        )
+    }
+
+    /**
+     * Performs a directional swipe either across the full screen or constrained safely
+     * inside a specific target element's bounding box (ideal for carousels, sliders,
+     * dismissible cards, and nested horizontal/vertical containers).
+     */
+    suspend fun performElementSwipe(
+        target: String? = null,
+        direction: String = "up",
+        distanceRatio: Float = 0.65f,
+        durationMs: Long = 320L
+    ): GestureDispatchResult {
+        val (dw, dh) = getDisplayDimensions()
+        val ratio = distanceRatio.coerceIn(0.15f, 0.92f)
+        val dir = direction.trim().lowercase()
+
+        val bounds: Rect = if (!target.isNullOrBlank()) {
+            resolveNodeBounds(target) ?: return GestureDispatchResult(
+                success = false,
+                gestureType = "swipe",
+                durationMs = durationMs,
+                screenWidth = dw,
+                screenHeight = dh,
+                resolvedTarget = target,
+                message = "Target element '$target' not found on screen for element-relative swipe."
+            )
+        } else {
+            Rect(0, 0, dw, dh)
+        }
+
+        val cx = bounds.centerX().toFloat()
+        val cy = bounds.centerY().toFloat()
+        val halfSpanX = (bounds.width() * ratio * 0.5f).coerceAtLeast(24f)
+        val halfSpanY = (bounds.height() * ratio * 0.5f).coerceAtLeast(24f)
+        val minMarginX = if (target.isNullOrBlank()) dw * 0.08f else (bounds.width() * 0.08f).coerceAtMost(8f)
+        val minMarginY = if (target.isNullOrBlank()) dh * 0.12f else (bounds.height() * 0.08f).coerceAtMost(8f)
+
+        val leftX = (cx - halfSpanX).coerceAtLeast(bounds.left + minMarginX).coerceAtMost(cx)
+        val rightX = (cx + halfSpanX).coerceAtMost(bounds.right - minMarginX).coerceAtLeast(cx)
+        val topY = (cy - halfSpanY).coerceAtLeast(bounds.top + minMarginY).coerceAtMost(cy)
+        val bottomY = (cy + halfSpanY).coerceAtMost(bounds.bottom - minMarginY).coerceAtLeast(cy)
+
+        val (sx, sy, ex, ey) = when (dir) {
+            "down" -> listOf(cx, topY, cx, bottomY)
+            "left" -> listOf(rightX, cy, leftX, cy)
+            "right" -> listOf(leftX, cy, rightX, cy)
+            else -> listOf(cx, bottomY, cx, topY)
+        }
+
+        val ok = performSwipe(sx, sy, ex, ey, durationMs)
+        return GestureDispatchResult(
+            success = ok,
+            gestureType = "swipe",
+            startX = sx.toInt(),
+            startY = sy.toInt(),
+            endX = ex.toInt(),
+            endY = ey.toInt(),
+            durationMs = durationMs.coerceIn(80L, 2500L),
+            screenWidth = dw,
+            screenHeight = dh,
+            resolvedTarget = target?.ifBlank { null },
+            message = if (ok) {
+                "Swiped $dir" + (if (!target.isNullOrBlank()) " on [$target]" else "") +
+                    " (${sx.toInt()},${sy.toInt()}) -> (${ex.toInt()},${ey.toInt()}) in ${durationMs}ms."
+            } else {
+                "Swipe gesture $dir was cancelled or failed."
+            }
+        )
     }
 
     private fun performOnSelfOrAncestor(
@@ -962,7 +1665,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             if (found != null) return found
             if (attempt < limit) {
                 performScroll(direction)
-                delay(420L)
+                awaitUiSettle(minWaitMs = 90L, maxWaitMs = 280L, quietWindowMs = 50L)
             }
         }
         return null
@@ -1076,12 +1779,29 @@ class RemoteControlAccessibilityService : AccessibilityService() {
 
     // ==================== INTERNAL HELPERS ====================
 
+    private enum class GestureOutcome { COMPLETED, CANCELLED, FAILED }
+
     private suspend fun dispatchGestureSerialized(
         gesture: GestureDescription,
         label: String,
-        timeoutMs: Long
+        timeoutMs: Long,
+        maxRetriesOnCancel: Int = 2
     ): Boolean = gestureMutex.withLock {
-        val ok = dispatchGestureAwaitInternal(gesture, timeoutMs)
+        var attempt = 0
+        var outcome = GestureOutcome.FAILED
+        while (attempt <= maxRetriesOnCancel) {
+            outcome = dispatchGestureAwaitOutcome(gesture, timeoutMs)
+            if (outcome == GestureOutcome.COMPLETED) break
+            if (outcome == GestureOutcome.CANCELLED && attempt < maxRetriesOnCancel) {
+                Log.w(TAG, "Gesture '$label' cancelled during screen motion (attempt ${attempt + 1}) — retrying after settle")
+                delay(70L)
+                waitForMotionToSettle(maxWaitMs = 140L, quietWindowMs = 45L)
+                attempt++
+            } else {
+                break
+            }
+        }
+        val ok = outcome == GestureOutcome.COMPLETED
         recordGestureTelemetry(label, ok)
         ok
     }
@@ -1089,27 +1809,32 @@ class RemoteControlAccessibilityService : AccessibilityService() {
     private suspend fun dispatchGestureAwaitInternal(
         gesture: GestureDescription,
         timeoutMs: Long
-    ): Boolean {
+    ): Boolean = dispatchGestureAwaitOutcome(gesture, timeoutMs) == GestureOutcome.COMPLETED
+
+    private suspend fun dispatchGestureAwaitOutcome(
+        gesture: GestureDescription,
+        timeoutMs: Long
+    ): GestureOutcome {
         return withTimeoutOrNull(timeoutMs.coerceIn(1500L, 12_000L)) {
             suspendCancellableCoroutine { cont ->
                 val dispatched = dispatchGesture(
                     gesture,
                     object : GestureResultCallback() {
                         override fun onCompleted(gestureDescription: GestureDescription?) {
-                            if (cont.isActive) cont.resume(true)
+                            if (cont.isActive) cont.resume(GestureOutcome.COMPLETED)
                         }
 
                         override fun onCancelled(gestureDescription: GestureDescription?) {
-                            if (cont.isActive) cont.resume(false)
+                            if (cont.isActive) cont.resume(GestureOutcome.CANCELLED)
                         }
                     },
                     mainHandler
                 )
                 if (!dispatched && cont.isActive) {
-                    cont.resume(false)
+                    cont.resume(GestureOutcome.FAILED)
                 }
             }
-        } ?: false
+        } ?: GestureOutcome.FAILED
     }
 
     private fun emitLiveGestureVisual(
@@ -1169,26 +1894,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         if (trimmed.isNotEmpty()) {
             val indexed = findInCache(trimmed)
             if (indexed != null) {
-                for (root in roots) {
-                    findMatchingNode(root) { node ->
-                        val r = Rect()
-                        node.getBoundsInScreen(r)
-                        r == indexed.bounds
-                    }?.let { return it }
-                }
-                // Fallback if view scrolled slightly since snapshot: match by viewId + text/desc
-                for (root in roots) {
-                    findMatchingNode(root) { node ->
-                        if (!node.isVisibleToUser) return@findMatchingNode false
-                        val idMatch = indexed.viewId.isNotEmpty() &&
-                            node.viewIdResourceName?.substringAfterLast("/") == indexed.viewId
-                        val label = indexed.text.ifBlank { indexed.contentDesc }
-                        val t = node.text?.toString().orEmpty()
-                        val d = node.contentDescription?.toString().orEmpty()
-                        val textMatch = label.isNotEmpty() && (t == label || d == label)
-                        (idMatch && (label.isEmpty() || textMatch)) || (label.isNotEmpty() && textMatch && node.className?.toString() == indexed.fullClassName)
-                    }?.let { return it }
-                }
+                resolveLiveNodeForIndexed(roots, indexed)?.let { return it }
             } else {
                 for (root in roots) {
                     findMatchingNode(root) { node ->

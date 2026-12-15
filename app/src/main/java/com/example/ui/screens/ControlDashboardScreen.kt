@@ -88,6 +88,9 @@ import com.example.data.AutonomousWorkflowRun
 import com.example.data.DeviceDownloadEntry
 import com.example.data.DeviceReadiness
 import com.example.data.DownloadsRenderer3DConfig
+import com.example.data.GestureMacro
+import com.example.data.GestureMacroPlaybackState
+import com.example.data.GestureMacroRunRecord
 import com.example.data.OAuthPendingApproval
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
@@ -100,11 +103,16 @@ import com.example.data.TunnelStatus
 import com.example.service.GestureVisualEvent
 import com.example.service.IndexedUiNode
 import com.example.service.ScreenSnapshot
+import com.example.service.VoiceMacroUiState
+import com.example.shizuku.ShizukuBridgeState
 import com.example.ui.components.AutonomousWorkflowCard
 import com.example.ui.components.DeviceScreenPreviewCard
 import com.example.ui.components.Floating3DDepthCard
+import com.example.ui.components.GestureMacroStudioCard
+import com.example.ui.components.MacroStatisticsDashboardCard
 import com.example.ui.components.McpCore3DOrb
 import com.example.ui.components.PhoneSearchAccessCard
+import com.example.ui.components.ShizukuAdbBridgeCard
 import com.example.ui.components.TermuxShellBridgeCard
 import com.example.ui.components.VfsExplorerCard
 import com.example.ui.components.depthLayer3D
@@ -224,6 +232,35 @@ fun ControlDashboardScreen(
     onClearTermuxPackets: () -> Unit,
     onRemoveTermuxHistoryItem: (String) -> Unit,
     onClearTermuxHistory: () -> Unit,
+    shizukuState: ShizukuBridgeState = ShizukuBridgeState(),
+    onRequestShizukuPermission: () -> Unit = {},
+    onOpenShizukuApp: () -> Unit = {},
+    onRefreshShizukuStatus: () -> Unit = {},
+    onBoostPermissionsWithShizuku: () -> Unit = {},
+    onRunShizukuQuickInspect: (String) -> Unit = {},
+    onRunShizukuAdbShell: (String) -> Unit = {},
+    onClearShizukuOutput: () -> Unit = {},
+    gestureMacros: List<GestureMacro> = emptyList(),
+    gestureMacroPlayback: GestureMacroPlaybackState = GestureMacroPlaybackState(),
+    gestureMacroRunHistory: List<GestureMacroRunRecord> = emptyList(),
+    voiceMacroState: VoiceMacroUiState = VoiceMacroUiState(),
+    gestureMacroTransferFeedback: String? = null,
+    onOpenGestureRecorder: () -> Unit = {},
+    onPlayGestureMacro: (GestureMacro) -> Unit = {},
+    onStopGesturePlayback: () -> Unit = {},
+    onClearGestureRunHistory: () -> Unit = {},
+    onToggleVoiceListening: () -> Unit = {},
+    onToggleVoiceContinuous: (Boolean) -> Unit = {},
+    onToggleVoiceConfirmation: (Boolean) -> Unit = {},
+    onClearVoiceCommands: () -> Unit = {},
+    onEditGestureTimeline: (GestureMacro) -> Unit = {},
+    onExportGestureMacros: (List<GestureMacro>) -> Unit = {},
+    onImportGestureMacrosJson: () -> Unit = {},
+    onDismissMacroTransferFeedback: () -> Unit = {},
+    onRunGestureMacroWithAgent: (GestureMacro) -> Unit = {},
+    onDeleteGestureMacro: (GestureMacro) -> Unit = {},
+    onUpdateMacroLatencyThresholds: (Boolean, Long, Long) -> Unit = { _, _, _ -> },
+    onResetMacroLatencyThresholds: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -300,6 +337,20 @@ fun ControlDashboardScreen(
                 MetricsStrip(stats = stats, config = config)
             }
 
+            item(key = "shizuku_adb_bridge") {
+                ShizukuAdbBridgeCard(
+                    shizukuState = shizukuState,
+                    readOnlyMode = config.readOnlyMode,
+                    onRequestPermission = onRequestShizukuPermission,
+                    onOpenShizukuApp = onOpenShizukuApp,
+                    onRefreshStatus = onRefreshShizukuStatus,
+                    onBoostPermissions = onBoostPermissionsWithShizuku,
+                    onQuickInspect = onRunShizukuQuickInspect,
+                    onRunShellCommand = onRunShizukuAdbShell,
+                    onClearOutput = onClearShizukuOutput
+                )
+            }
+
             item(key = "device_screen_preview") {
                 DeviceScreenPreviewCard(
                     telemetry = accessibilityTelemetry,
@@ -320,6 +371,43 @@ fun ControlDashboardScreen(
                     onTapLiveNode = onTapLiveNode,
                     onClearGestures = onClearGestureTrails,
                     onOpenInspector = onOpenAccessibilityInspector
+                )
+            }
+
+            item(key = "gesture_macro_studio") {
+                GestureMacroStudioCard(
+                    macros = gestureMacros,
+                    playbackState = gestureMacroPlayback,
+                    runHistory = gestureMacroRunHistory,
+                    voiceState = voiceMacroState,
+                    transferFeedback = gestureMacroTransferFeedback,
+                    readOnlyMode = config.readOnlyMode,
+                    onOpenRecorder = onOpenGestureRecorder,
+                    onPlayMacro = onPlayGestureMacro,
+                    onStopPlayback = onStopGesturePlayback,
+                    onClearRunHistory = onClearGestureRunHistory,
+                    onToggleVoiceListening = onToggleVoiceListening,
+                    onToggleVoiceContinuous = onToggleVoiceContinuous,
+                    onToggleVoiceConfirmation = onToggleVoiceConfirmation,
+                    onClearVoiceCommands = onClearVoiceCommands,
+                    onEditTimeline = onEditGestureTimeline,
+                    onExportMacros = onExportGestureMacros,
+                    onImportMacrosJson = onImportGestureMacrosJson,
+                    onDismissTransferFeedback = onDismissMacroTransferFeedback,
+                    onRunMacroWithAgent = onRunGestureMacroWithAgent,
+                    onDeleteMacro = onDeleteGestureMacro
+                )
+            }
+
+            item(key = "macro_statistics_dashboard") {
+                MacroStatisticsDashboardCard(
+                    runHistory = gestureMacroRunHistory,
+                    onClearHistory = onClearGestureRunHistory,
+                    latencyWarningEnabled = config.macroLatencyWarningEnabled,
+                    latencyWarningMs = config.macroLatencyWarningMs,
+                    latencyCriticalMs = config.macroLatencyCriticalMs,
+                    onUpdateLatencyThresholds = onUpdateMacroLatencyThresholds,
+                    onResetLatencyThresholds = onResetMacroLatencyThresholds
                 )
             }
 

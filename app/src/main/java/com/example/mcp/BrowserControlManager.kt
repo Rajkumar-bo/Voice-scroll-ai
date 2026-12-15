@@ -599,37 +599,55 @@ class BrowserControlManager(private val context: Context) {
             }
 
             "long_click" -> {
-                val coords = resolveWebCoords(svc, target, x, y, autoScroll = false)
-                    ?: return ToolExecutionResult(false, "Could not locate target '$target' on page.")
-                val ok = svc.performTap(coords.first, coords.second, 700L) ||
-                    svc.performNodeAction("long_click", target, coords.first.toInt(), coords.second.toInt())
-                ToolExecutionResult(ok, if (ok) "Long-pressed web element at (${coords.first.toInt()},${coords.second.toInt()})." else "Long-press failed.")
+                val res = svc.clickAccessibilityNode(
+                    target = target,
+                    x = x?.toInt(),
+                    y = y?.toInt(),
+                    clickType = "long_click",
+                    strategy = "auto",
+                    durationMs = 700L
+                )
+                ToolExecutionResult(res.success, res.message)
             }
 
             "click", "scroll_to_and_click" -> {
                 val shouldScroll = action == "scroll_to_and_click"
-                val coords = resolveWebCoords(svc, target, x, y, autoScroll = shouldScroll)
-                if (coords == null) {
-                    return ToolExecutionResult(
+                if (target != null) {
+                    var coords = resolveWebCoords(svc, target, null, null, autoScroll = shouldScroll)
+                    if (coords == null) {
+                        return ToolExecutionResult(
+                            false,
+                            "Could not find '$target' on the page. Call browser_read_page or use browser_action('scroll_down')."
+                        )
+                    }
+                    svc.performNodeAction("show_on_screen", target)
+                    svc.awaitUiSettle(minWaitMs = 55L, maxWaitMs = 180L, quietWindowMs = 45L)
+                    // Re-read LIVE coordinates AFTER show_on_screen moved the page!
+                    coords = svc.resolveNodeCenter(target)?.let { it.first.toFloat() to it.second.toFloat() } ?: coords
+                    val res = svc.clickAccessibilityNode(
+                        target = target,
+                        x = coords.first.toInt(),
+                        y = coords.second.toInt(),
+                        clickType = "click",
+                        strategy = "auto"
+                    )
+                    svc.awaitUiSettle(minWaitMs = 55L, maxWaitMs = 200L, quietWindowMs = 45L)
+                    ToolExecutionResult(res.success, res.message)
+                } else if (x != null && y != null) {
+                    val res = svc.clickAccessibilityNode(
+                        x = x.toInt(),
+                        y = y.toInt(),
+                        clickType = "click",
+                        strategy = "gesture"
+                    )
+                    svc.awaitUiSettle(minWaitMs = 55L, maxWaitMs = 200L, quietWindowMs = 45L)
+                    ToolExecutionResult(res.success, res.message)
+                } else {
+                    ToolExecutionResult(
                         false,
-                        if (target != null) "Could not find '$target' on the page. Call browser_read_page or use browser_action('scroll_down')."
-                        else "Provide 'target' (@nodeId or visible link/button text) or numeric 'x' and 'y'."
+                        "Provide 'target' (@nodeId or visible link/button text) or numeric 'x' and 'y'."
                     )
                 }
-                if (target != null) {
-                    svc.performNodeAction("show_on_screen", target)
-                    delay(100L)
-                }
-                // Touch tap triggers real DOM touchstart/touchend/click listeners in Chrome/WebView;
-                // semantic ACTION_CLICK serves as immediate backup.
-                val tapped = svc.performTap(coords.first, coords.second, 75L)
-                val ok = if (tapped) true else svc.performNodeAction("click", target, coords.first.toInt(), coords.second.toInt())
-                delay(300L)
-                ToolExecutionResult(
-                    ok,
-                    if (ok) "Clicked web element${if (target != null) " [$target]" else ""} at (${coords.first.toInt()}, ${coords.second.toInt()})."
-                    else "Click failed at (${coords.first.toInt()}, ${coords.second.toInt()})."
-                )
             }
 
             else -> ToolExecutionResult(false, "Unknown browser_interact action '$action'.")
@@ -714,8 +732,11 @@ class BrowserControlManager(private val context: Context) {
     }
 
     private suspend fun tapNodeReliable(svc: RemoteControlAccessibilityService, node: IndexedUiNode): Boolean {
-        if (svc.performNodeAction("click", node.refId)) return true
-        return svc.performTap(node.centerX.toFloat(), node.centerY.toFloat(), 75L)
+        return svc.clickAccessibilityNode(
+            target = node.refId,
+            clickType = "click",
+            strategy = "auto"
+        ).success
     }
 
     private suspend fun clickOverflowMenuItem(

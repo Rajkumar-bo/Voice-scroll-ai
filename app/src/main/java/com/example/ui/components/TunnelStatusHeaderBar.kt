@@ -90,6 +90,8 @@ fun TunnelStatusHeaderBar(
     stats: ServerRuntimeStats,
     probeState: TunnelProbeState,
     activeSessionCount: Int,
+    tokenAlertCount: Int = 0,
+    hasCriticalTokenAlert: Boolean = false,
     isSecurityScreenOpen: Boolean,
     onPingNow: () -> Unit,
     onRunBurstTest: () -> Unit,
@@ -258,9 +260,30 @@ fun TunnelStatusHeaderBar(
                         .press3D()
                         .testTag("header_open_security_button")
                 ) {
+                    val alertTint = when {
+                        hasCriticalTokenAlert -> MaterialTheme.colorScheme.error
+                        tokenAlertCount > 0 -> MaterialTheme.colorScheme.tertiary
+                        isSecurityScreenOpen -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                     BadgedBox(
                         badge = {
-                            if (activeSessionCount > 0) {
+                            if (tokenAlertCount > 0) {
+                                Badge(
+                                    containerColor = if (hasCriticalTokenAlert) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.tertiary
+                                    },
+                                    contentColor = if (hasCriticalTokenAlert) {
+                                        MaterialTheme.colorScheme.onError
+                                    } else {
+                                        MaterialTheme.colorScheme.onTertiary
+                                    }
+                                ) {
+                                    Text(tokenAlertCount.toString())
+                                }
+                            } else if (activeSessionCount > 0) {
                                 Badge { Text(activeSessionCount.toString()) }
                             }
                         }
@@ -268,11 +291,7 @@ fun TunnelStatusHeaderBar(
                         Icon(
                             imageVector = Icons.Rounded.VpnKey,
                             contentDescription = "Open Security and Token Management",
-                            tint = if (isSecurityScreenOpen) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
+                            tint = alertTint
                         )
                     }
                 }

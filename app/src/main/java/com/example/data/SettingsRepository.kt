@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -87,6 +88,11 @@ class SettingsRepository(private val context: Context) {
         val START_ON_BOOT_ENABLED = booleanPreferencesKey("start_on_boot_enabled")
         val CONTINUOUS_ACCESSIBILITY_ENABLED = booleanPreferencesKey("continuous_accessibility_enabled")
         val LOCK_SERVER_URL = booleanPreferencesKey("lock_server_url")
+        val GESTURE_MACROS_JSON = stringPreferencesKey("gesture_macros_json")
+        val GESTURE_MACRO_RUN_HISTORY_JSON = stringPreferencesKey("gesture_macro_run_history_json")
+        val MACRO_LATENCY_WARNING_ENABLED = booleanPreferencesKey("macro_latency_warning_enabled")
+        val MACRO_LATENCY_WARNING_MS = longPreferencesKey("macro_latency_warning_ms")
+        val MACRO_LATENCY_CRITICAL_MS = longPreferencesKey("macro_latency_critical_ms")
     }
 
     private fun generateTermuxToken(): String {
@@ -174,6 +180,15 @@ class SettingsRepository(private val context: Context) {
             gestureHapticsEnabled = prefs[Keys.GESTURE_HAPTICS_ENABLED] ?: true,
             screenGestureOverlayEnabled = prefs[Keys.SCREEN_GESTURE_OVERLAY_ENABLED] ?: true,
             gestureTrailsEnabled = prefs[Keys.GESTURE_TRAILS_ENABLED] ?: true,
+            macroLatencyWarningEnabled = prefs[Keys.MACRO_LATENCY_WARNING_ENABLED] ?: true,
+            macroLatencyWarningMs = MacroLatencyThresholdDefaults.normalize(
+                prefs[Keys.MACRO_LATENCY_WARNING_MS] ?: MacroLatencyThresholdDefaults.DEFAULT_WARNING_MS,
+                prefs[Keys.MACRO_LATENCY_CRITICAL_MS] ?: MacroLatencyThresholdDefaults.DEFAULT_CRITICAL_MS
+            ).first,
+            macroLatencyCriticalMs = MacroLatencyThresholdDefaults.normalize(
+                prefs[Keys.MACRO_LATENCY_WARNING_MS] ?: MacroLatencyThresholdDefaults.DEFAULT_WARNING_MS,
+                prefs[Keys.MACRO_LATENCY_CRITICAL_MS] ?: MacroLatencyThresholdDefaults.DEFAULT_CRITICAL_MS
+            ).second,
             mountedPhoneFolders = parseMountedFolders(prefs[Keys.MOUNTED_PHONE_FOLDERS_JSON].orEmpty()),
             mountedPhoneFiles = parseMountedFiles(prefs[Keys.MOUNTED_PHONE_FILES_JSON].orEmpty()),
             termuxBridge = TermuxBridgeConfig(
@@ -269,6 +284,13 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.GESTURE_HAPTICS_ENABLED] = updated.gestureHapticsEnabled
             prefs[Keys.SCREEN_GESTURE_OVERLAY_ENABLED] = updated.screenGestureOverlayEnabled
             prefs[Keys.GESTURE_TRAILS_ENABLED] = updated.gestureTrailsEnabled
+            val (safeWarnMs, safeCritMs) = MacroLatencyThresholdDefaults.normalize(
+                updated.macroLatencyWarningMs,
+                updated.macroLatencyCriticalMs
+            )
+            prefs[Keys.MACRO_LATENCY_WARNING_ENABLED] = updated.macroLatencyWarningEnabled
+            prefs[Keys.MACRO_LATENCY_WARNING_MS] = safeWarnMs
+            prefs[Keys.MACRO_LATENCY_CRITICAL_MS] = safeCritMs
             prefs[Keys.MOUNTED_PHONE_FOLDERS_JSON] = encodeMountedFolders(updated.mountedPhoneFolders)
             prefs[Keys.MOUNTED_PHONE_FILES_JSON] = encodeMountedFiles(updated.mountedPhoneFiles)
             prefs[Keys.TERMUX_BRIDGE_ENABLED] = updated.termuxBridge.enabled
@@ -571,6 +593,30 @@ class SettingsRepository(private val context: Context) {
         }
         context.remoteMcpDataStore.edit { prefs ->
             prefs[Keys.TERMUX_COMMAND_HISTORY_JSON] = arr.toString()
+        }
+    }
+
+    suspend fun loadGestureMacros(): List<GestureMacro> {
+        val raw = context.remoteMcpDataStore.data.first()[Keys.GESTURE_MACROS_JSON].orEmpty()
+        return GestureMacroCodec.decodeMacroListJson(raw)
+    }
+
+    suspend fun saveGestureMacros(macros: List<GestureMacro>) {
+        val encoded = GestureMacroCodec.encodeMacroListJson(macros)
+        context.remoteMcpDataStore.edit { prefs ->
+            prefs[Keys.GESTURE_MACROS_JSON] = encoded
+        }
+    }
+
+    suspend fun loadGestureMacroRunHistory(): List<GestureMacroRunRecord> {
+        val raw = context.remoteMcpDataStore.data.first()[Keys.GESTURE_MACRO_RUN_HISTORY_JSON].orEmpty()
+        return GestureMacroCodec.decodeRunHistoryJson(raw)
+    }
+
+    suspend fun saveGestureMacroRunHistory(records: List<GestureMacroRunRecord>) {
+        val encoded = GestureMacroCodec.encodeRunHistoryJson(records)
+        context.remoteMcpDataStore.edit { prefs ->
+            prefs[Keys.GESTURE_MACRO_RUN_HISTORY_JSON] = encoded
         }
     }
 }

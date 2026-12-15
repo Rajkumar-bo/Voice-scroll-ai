@@ -301,6 +301,21 @@ data class TermuxBridgeStatus(
     val lastCommandOutput: String? = null
 )
 
+object MacroLatencyThresholdDefaults {
+    const val MIN_WARNING_MS = 100L
+    const val MAX_WARNING_MS = 60_000L
+    const val MIN_GAP_MS = 200L
+    const val MAX_CRITICAL_MS = 120_000L
+    const val DEFAULT_WARNING_MS = 1500L
+    const val DEFAULT_CRITICAL_MS = 3000L
+
+    fun normalize(warningMs: Long, criticalMs: Long): Pair<Long, Long> {
+        val safeWarn = warningMs.coerceIn(MIN_WARNING_MS, MAX_WARNING_MS)
+        val safeCrit = criticalMs.coerceIn(safeWarn + MIN_GAP_MS, MAX_CRITICAL_MS)
+        return safeWarn to safeCrit
+    }
+}
+
 data class ServerConfig(
     val port: Int = 8080,
     val bindAllInterfaces: Boolean = true,
@@ -331,6 +346,9 @@ data class ServerConfig(
     val gestureHapticsEnabled: Boolean = true,
     val screenGestureOverlayEnabled: Boolean = true,
     val gestureTrailsEnabled: Boolean = true,
+    val macroLatencyWarningEnabled: Boolean = true,
+    val macroLatencyWarningMs: Long = MacroLatencyThresholdDefaults.DEFAULT_WARNING_MS,
+    val macroLatencyCriticalMs: Long = MacroLatencyThresholdDefaults.DEFAULT_CRITICAL_MS,
     val mountedPhoneFolders: List<MountedPhoneFolder> = emptyList(),
     val mountedPhoneFiles: List<MountedPhoneFile> = emptyList(),
     val termuxBridge: TermuxBridgeConfig = TermuxBridgeConfig(),
@@ -427,6 +445,35 @@ data class OAuthAuthorizedClient(
     val expiresAtMs: Long = System.currentTimeMillis() + 60 * 60_000L,
     val lastUsedAtMs: Long? = null,
     val requestCount: Int = 0
+)
+
+enum class OAuthTokenAlertSeverity {
+    EXPIRING_SOON,
+    REAUTH_REQUIRED
+}
+
+data class OAuthReauthNotice(
+    val clientId: String,
+    val clientName: String,
+    val tokenFingerprint: String,
+    val reason: String,
+    val expiredAtMs: Long = System.currentTimeMillis(),
+    val canReissueLocally: Boolean = false
+)
+
+data class OAuthTokenAlert(
+    val alertId: String,
+    val sessionId: String? = null,
+    val clientId: String,
+    val clientName: String,
+    val tokenFingerprint: String,
+    val severity: OAuthTokenAlertSeverity,
+    val reason: String,
+    val expiresAtMs: Long,
+    val remainingMs: Long,
+    val totalTtlMs: Long,
+    val canRefresh: Boolean,
+    val canReissueLocally: Boolean
 )
 
 data class ServerRuntimeStats(

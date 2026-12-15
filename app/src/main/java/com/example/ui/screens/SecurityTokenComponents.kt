@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LockReset
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.VpnKey
@@ -47,7 +48,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,16 +58,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.OAuthAuthorizedClient
 import com.example.data.OAuthClientCredential
 import com.example.data.OAuthClientType
 import com.example.data.OAuthScope
 import com.example.security.OAuthManager
+import com.example.ui.components.formatTokenCountdown
 import com.example.ui.theme.MonoFontFamily
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -430,12 +437,41 @@ internal fun OAuthClientCredentialCard(
 @Composable
 internal fun ActiveOAuthSessionCard(
     session: OAuthAuthorizedClient,
+    onRefreshSession: () -> Unit,
     onRevokeSession: () -> Unit
 ) {
     val context = LocalContext.current
     val timeFmt = remember { SimpleDateFormat("MMM d, HH:mm:ss", Locale.US) }
-    val remainingMinutes = remember(session.expiresAtMs) {
-        ((session.expiresAtMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(0L)
+    var nowMs by remember(session.sessionId, session.expiresAtMs) {
+        mutableLongStateOf(System.currentTimeMillis())
+    }
+    LaunchedEffect(session.sessionId, session.expiresAtMs) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+
+    val totalTtlMs = (session.expiresAtMs - session.grantedAtMs).coerceAtLeast(60_000L)
+    val remainingMs = (session.expiresAtMs - nowMs).coerceAtLeast(0L)
+    val warningWindowMs = minOf(10L * 60_000L, maxOf(2L * 60_000L, (totalTtlMs * 20L) / 100L))
+    val isExpired = remainingMs <= 0L
+    val isExpiringSoon = !isExpired && remainingMs <= warningWindowMs
+
+    val statusAccent = when {
+        isExpired -> MaterialTheme.colorScheme.error
+        isExpiringSoon -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.secondary
+    }
+    val statusContainer = when {
+        isExpired -> MaterialTheme.colorScheme.errorContainer
+        isExpiringSoon -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.secondaryContainer
+    }
+    val onStatusContainer = when {
+        isExpired -> MaterialTheme.colorScheme.onErrorContainer
+        isExpiringSoon -> MaterialTheme.colorScheme.onTertiaryContainer
+        else -> MaterialTheme.colorScheme.onSecondaryContainer
     }
 
     Card(
@@ -444,7 +480,10 @@ internal fun ActiveOAuthSessionCard(
             .testTag("oauth_session_card_${session.sessionId}"),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f))
+        border = BorderStroke(
+            if (isExpired || isExpiringSoon) 1.4.dp else 1.dp,
+            statusAccent.copy(alpha = if (isExpired || isExpiringSoon) 0.78f else 0.45f)
+        )
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -463,7 +502,7 @@ internal fun ActiveOAuthSessionCard(
                     Icon(
                         imageVector = Icons.Rounded.VpnKey,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
+                        tint = statusAccent,
                         modifier = Modifier.size(18.dp)
                     )
                     Column {
@@ -485,14 +524,18 @@ internal fun ActiveOAuthSessionCard(
 
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.secondaryContainer
+                    color = statusContainer
                 ) {
                     Text(
-                        text = if (remainingMinutes > 0) "${remainingMinutes}m left" else "Expiring",
+                        text = if (isExpired) {
+                            stringResource(R.string.oauth_banner_status_expired)
+                        } else {
+                            stringResource(R.string.oauth_banner_countdown_left, formatTokenCountdown(remainingMs))
+                        },
                         fontFamily = MonoFontFamily,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = onStatusContainer,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
@@ -535,15 +578,30 @@ internal fun ActiveOAuthSessionCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (session.refreshToken != null) {
+                    OutlinedButton(
+                        onClick = onRefreshSession,
+                        border = BorderStroke(1.dp, statusAccent.copy(alpha = 0.65f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("security_refresh_session_${session.sessionId}")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = statusAccent, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.oauth_session_refresh_btn), fontSize = 12.sp, color = statusAccent)
+                    }
+                }
                 OutlinedButton(
                     onClick = { copySecurityClipboard(context, "OAuth Access Token", session.accessToken) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("security_copy_session_token_${session.sessionId}")
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Copy Token", fontSize = 12.sp)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Copy", fontSize = 12.sp)
                 }
                 Button(
                     onClick = onRevokeSession,
@@ -551,12 +609,13 @@ internal fun ActiveOAuthSessionCard(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
                     ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("security_revoke_session_${session.sessionId}")
                 ) {
                     Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text("Revoke", fontSize = 12.sp)
                 }
             }

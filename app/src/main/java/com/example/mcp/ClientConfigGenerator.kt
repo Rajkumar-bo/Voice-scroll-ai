@@ -231,7 +231,10 @@ object ClientConfigGenerator {
         TunnelMode.CUSTOM_E2E -> "tailscale funnel $port  # or reverse proxy -> https://your-domain/mcp"
     }
 
-    suspend fun runLoopbackSelfTest(config: ServerConfig): LoopbackTestResult = withContext(Dispatchers.IO) {
+    suspend fun runLoopbackSelfTest(
+        config: ServerConfig,
+        liveTunnelUrl: String = ""
+    ): LoopbackTestResult = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val url = "http://127.0.0.1:${config.port}/mcp"
         try {
@@ -241,30 +244,59 @@ object ClientConfigGenerator {
                 put("method", "initialize")
                 put("params", JSONObject().apply {
                     put("protocolVersion", McpJsonRpcHandler.PROTOCOL_VERSION)
-                    put("clientInfo", JSONObject().put("name", "self-test").put("version", "1.0"))
+                    put("capabilities", JSONObject())
+                    put("clientInfo", JSONObject().put("name", "claude-diagnostic").put("version", "1.0"))
                 })
             }
             val reqBuilder = Request.Builder()
                 .url(url)
                 .addHeader("Content-Type", "application/json")
+                .addHeader("Accept", "application/json, text/event-stream")
                 .post(initPayload.toString().toRequestBody("application/json".toMediaType()))
 
             if (config.authMode != AuthMode.OPEN_LAN) {
                 reqBuilder.addHeader("Authorization", "Bearer ${config.bearerToken}")
             }
 
+            var sessionId = ""
             val serverName = testHttp.newCall(reqBuilder.build()).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     return@withContext LoopbackTestResult(
                         false,
-                        "HTTP ${resp.code}: ${body.take(120)}",
+                        "Local HTTP ${resp.code}: ${body.take(120)}",
                         System.currentTimeMillis() - start
                     )
                 }
+                sessionId = resp.header("Mcp-Session-Id").orEmpty()
                 JSONObject(body).getJSONObject("result").getJSONObject("serverInfo").optString("name", "mcp")
             }
 
+            // Step 2: Verify Claude's notifications/initialized handshake (must return 202 with clean headers)
+            val notifPayload = JSONObject().apply {
+                put("jsonrpc", "2.0")
+                put("method", "notifications/initialized")
+            }
+            val notifReq = Request.Builder()
+                .url(url)
+                .addHeader("Content-Type", "application/json")
+                .apply {
+                    if (sessionId.isNotBlank()) addHeader("Mcp-Session-Id", sessionId)
+                    if (config.authMode != AuthMode.OPEN_LAN) addHeader("Authorization", "Bearer ${config.bearerToken}")
+                }
+                .post(notifPayload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            testHttp.newCall(notifReq).execute().use { resp ->
+                if (resp.code !in 200..204) {
+                    return@withContext LoopbackTestResult(
+                        false,
+                        "notifications/initialized returned HTTP ${resp.code} (expected 202)",
+                        System.currentTimeMillis() - start
+                    )
+                }
+            }
+
+            // Step 3: Verify tools/list
             val listPayload = JSONObject().apply {
                 put("jsonrpc", "2.0")
                 put("id", 2)
@@ -273,11 +305,12 @@ object ClientConfigGenerator {
             val listReqBuilder = Request.Builder()
                 .url(url)
                 .addHeader("Content-Type", "application/json")
+                .addHeader("Accept", "application/json, text/event-stream")
+                .apply {
+                    if (sessionId.isNotBlank()) addHeader("Mcp-Session-Id", sessionId)
+                    if (config.authMode != AuthMode.OPEN_LAN) addHeader("Authorization", "Bearer ${config.bearerToken}")
+                }
                 .post(listPayload.toString().toRequestBody("application/json".toMediaType()))
-
-            if (config.authMode != AuthMode.OPEN_LAN) {
-                listReqBuilder.addHeader("Authorization", "Bearer ${config.bearerToken}")
-            }
 
             val toolCount = testHttp.newCall(listReqBuilder.build()).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
@@ -285,10 +318,51 @@ object ClientConfigGenerator {
                 else JSONObject(body).getJSONObject("result").getJSONArray("tools").length()
             }
 
+            // Step 4: If a public HTTPS tunnel is configured/live, test end-to-end Claude MCP initialize over it
+            val publicBase = when {
+                config.tunnelMode == TunnelMode.BUILT_IN_HTTPS && liveTunnelUrl.startsWith("https://") -> liveTunnelUrl.trimEnd('/')
+                config.tunnelMode != TunnelMode.LOCAL_LAN && config.tunnelMode != TunnelMode.BUILT_IN_HTTPS &&
+                    config.customPublicUrl.trim().startsWith("https://") -> config.customPublicUrl.trim().trimEnd('/')
+                else -> ""
+            }
+            val tunnelNote = if (publicBase.isNotBlank()) {
+                val pubStart = System.currentTimeMillis()
+                val pubReq = Request.Builder()
+                    .url("$publicBase/mcp")
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("Accept", "application/json, text/event-stream")
+                    .addHeader("User-Agent", "Claude-MCP-Diagnostic/1.0")
+                    .apply {
+                        if (config.authMode != AuthMode.OPEN_LAN) {
+                            addHeader("Authorization", "Bearer ${config.bearerToken}")
+                        }
+                    }
+                    .post(initPayload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                runCatching {
+                    testHttp.newCall(pubReq).execute().use { resp ->
+                        val pubMs = (System.currentTimeMillis() - pubStart).coerceAtLeast(1L)
+                        val body = resp.body?.string().orEmpty()
+                        when {
+                            resp.isSuccessful && body.contains("\"serverInfo\"") ->
+                                " | Public HTTPS OK (${pubMs}ms)"
+                            resp.code == 511 || body.contains("Reminder", ignoreCase = true) ->
+                                " | WARN: Relay returned splash page (use Cloudflare/ngrok or retry tunnel)"
+                            else ->
+                                " | WARN: Public tunnel HTTP ${resp.code} (${pubMs}ms) — tap Reconnect Tunnel"
+                        }
+                    }
+                }.getOrElse { err ->
+                    " | WARN: Public tunnel unreachable (${err.localizedMessage ?: "timeout"})"
+                }
+            } else {
+                ""
+            }
+
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
             LoopbackTestResult(
-                success = true,
-                summary = "Handshake OK ($serverName) • $toolCount tools advertised in ${latency}ms",
+                success = !tunnelNote.contains("WARN:"),
+                summary = "Claude Handshake OK ($serverName) • $toolCount tools (${latency}ms)$tunnelNote",
                 latencyMs = latency,
                 toolCount = toolCount
             )

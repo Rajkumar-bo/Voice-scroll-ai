@@ -66,10 +66,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.AuthMode
 import com.example.data.OAuthAuthorizedClient
 import com.example.data.OAuthClientCredential
@@ -94,6 +96,8 @@ fun SecurityAndTokensScreen(
     pendingApprovals: List<OAuthPendingApproval>,
     oneTimeSecret: Triple<String, String, String>?,
     feedbackMessage: String?,
+    selectedSubTab: Int,
+    onSelectSubTab: (Int) -> Unit,
     onBack: () -> Unit,
     onUpdateAuthMode: (AuthMode) -> Unit,
     onRegenerateBearerToken: () -> Unit,
@@ -106,6 +110,8 @@ fun SecurityAndTokensScreen(
     onApproveOAuth: (String) -> Unit,
     onDenyOAuth: (String) -> Unit,
     onTriggerDemoApproval: () -> Unit,
+    onTriggerExpiringTokenPreview: () -> Unit,
+    onRefreshSession: (String) -> Unit,
     onRevokeSession: (String) -> Unit,
     onRevokeAllSessions: () -> Unit,
     onToggleDefaultScope: (OAuthScope) -> Unit,
@@ -116,7 +122,6 @@ fun SecurityAndTokensScreen(
 ) {
     BackHandler(onBack = onBack)
 
-    var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
     var showCreateClientDialog by remember { mutableStateOf(false) }
     var editingScopesClient by remember { mutableStateOf<OAuthClientCredential?>(null) }
     var showRevokeAllConfirm by remember { mutableStateOf(false) }
@@ -176,7 +181,7 @@ fun SecurityAndTokensScreen(
             ) {
                 SegmentedButton(
                     selected = selectedSubTab == 0,
-                    onClick = { selectedSubTab = 0 },
+                    onClick = { onSelectSubTab(0) },
                     shape = SegmentedButtonDefaults.itemShape(0, 3),
                     modifier = Modifier.testTag("security_tab_clients")
                 ) {
@@ -184,7 +189,7 @@ fun SecurityAndTokensScreen(
                 }
                 SegmentedButton(
                     selected = selectedSubTab == 1,
-                    onClick = { selectedSubTab = 1 },
+                    onClick = { onSelectSubTab(1) },
                     shape = SegmentedButtonDefaults.itemShape(1, 3),
                     modifier = Modifier.testTag("security_tab_scopes")
                 ) {
@@ -192,7 +197,7 @@ fun SecurityAndTokensScreen(
                 }
                 SegmentedButton(
                     selected = selectedSubTab == 2,
-                    onClick = { selectedSubTab = 2 },
+                    onClick = { onSelectSubTab(2) },
                     shape = SegmentedButtonDefaults.itemShape(2, 3),
                     modifier = Modifier.testTag("security_tab_sessions")
                 ) {
@@ -219,7 +224,7 @@ fun SecurityAndTokensScreen(
                         onEditClientScopes = { editingScopesClient = it },
                         onIssueLocalSession = { clientId ->
                             onIssueLocalSession(clientId)
-                            selectedSubTab = 2
+                            onSelectSubTab(2)
                         },
                         onRotateClientSecret = onRotateClientSecret,
                         onDeleteClient = onDeleteClient,
@@ -238,6 +243,8 @@ fun SecurityAndTokensScreen(
                         onApproveOAuth = onApproveOAuth,
                         onDenyOAuth = onDenyOAuth,
                         onTriggerDemoApproval = onTriggerDemoApproval,
+                        onTriggerExpiringTokenPreview = onTriggerExpiringTokenPreview,
+                        onRefreshSession = onRefreshSession,
                         onRevokeSession = onRevokeSession,
                         onRequestRevokeAll = { showRevokeAllConfirm = true }
                     )
@@ -813,6 +820,8 @@ private fun ActiveSessionsTab(
     onApproveOAuth: (String) -> Unit,
     onDenyOAuth: (String) -> Unit,
     onTriggerDemoApproval: () -> Unit,
+    onTriggerExpiringTokenPreview: () -> Unit,
+    onRefreshSession: (String) -> Unit,
     onRevokeSession: (String) -> Unit,
     onRequestRevokeAll: () -> Unit
 ) {
@@ -908,27 +917,43 @@ private fun ActiveSessionsTab(
                     ) {
                         OutlinedButton(
                             onClick = onTriggerDemoApproval,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("security_test_approval_button")
                         ) {
-                            Text("Test 2-Digit Flow", fontSize = 12.sp)
+                            Text("Test 2-Digit Flow", fontSize = 11.5.sp, maxLines = 1)
                         }
-                        Button(
-                            onClick = onRequestRevokeAll,
-                            enabled = activeSessions.isNotEmpty(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.error,
-                                contentColor = MaterialTheme.colorScheme.onError
-                            ),
+                        OutlinedButton(
+                            onClick = onTriggerExpiringTokenPreview,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .testTag("security_revoke_all_sessions")
+                                .testTag("security_test_expiry_alert_button")
                         ) {
-                            Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Revoke All", fontSize = 12.sp)
+                            Text(
+                                text = stringResource(R.string.oauth_session_test_expiring_btn),
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.tertiary,
+                                maxLines = 1
+                            )
                         }
+                    }
+                    Button(
+                        onClick = onRequestRevokeAll,
+                        enabled = activeSessions.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("security_revoke_all_sessions")
+                    ) {
+                        Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Revoke All Active Sessions", fontSize = 12.sp)
                     }
                 }
             }
@@ -966,6 +991,7 @@ private fun ActiveSessionsTab(
             items(activeSessions, key = { it.sessionId }) { session ->
                 ActiveOAuthSessionCard(
                     session = session,
+                    onRefreshSession = { onRefreshSession(session.sessionId) },
                     onRevokeSession = { onRevokeSession(session.sessionId) }
                 )
             }

@@ -6,6 +6,7 @@ import com.example.data.OAuthAuthorizedClient
 import com.example.data.OAuthClientCredential
 import com.example.data.OAuthClientType
 import com.example.data.OAuthPendingApproval
+import com.example.data.OAuthReauthNotice
 import com.example.data.OAuthScope
 import java.net.URI
 import java.security.MessageDigest
@@ -41,6 +42,7 @@ object OAuthManager {
     private val approvalDecisions = ConcurrentHashMap<String, String>() // requestId -> "APPROVED:<code>" or "DENIED"
     private val authCodes = ConcurrentHashMap<String, IssuedAuthCode>()
     private val activeTokens = ConcurrentHashMap<String, OAuthAuthorizedClient>()
+    private val reauthNotices = ConcurrentHashMap<String, OAuthReauthNotice>()
 
     fun loadPersistedClients(clients: List<OAuthClientCredential>) {
         clients.forEach { c ->
@@ -138,7 +140,17 @@ object OAuthManager {
         )
         registeredClients[clientId] = updated
         if (revokeExistingSessions) {
+            val hadSessions = activeTokens.values.filter { it.clientId == clientId }
             revokeClient(clientId)
+            if (hadSessions.isNotEmpty()) {
+                recordReauthNotice(
+                    clientId = clientId,
+                    clientName = updated.clientName,
+                    tokenFingerprint = hadSessions.first().tokenFingerprint,
+                    reason = "Client secret rotated — manual re-authentication required.",
+                    canReissueLocally = true
+                )
+            }
         }
         syncRegisteredClientsToUi()
         return Result.success(CreatedClientResult(updated, rawSecret))
@@ -166,6 +178,9 @@ object OAuthManager {
     fun deleteClientCredential(clientId: String): Boolean {
         val removed = registeredClients.remove(clientId) != null
         revokeClient(clientId)
+        if (reauthNotices.remove(clientId) != null) {
+            syncReauthNoticesToUi()
+        }
         syncRegisteredClientsToUi()
         return removed
     }
@@ -389,6 +404,13 @@ object OAuthManager {
         if (System.currentTimeMillis() - existing.grantedAtMs > refreshMaxAgeMs) {
             activeTokens.remove(existing.accessToken)
             syncAuthorizedToUi()
+            recordReauthNotice(
+                clientId = existing.clientId,
+                clientName = existing.clientName,
+                tokenFingerprint = existing.tokenFingerprint,
+                reason = "Refresh token expired — manual re-authentication required.",
+                canReissueLocally = registeredClients[existing.clientId]?.enabled == true
+            )
             return Result.failure(IllegalArgumentException("Refresh token expired"))
         }
 
@@ -404,8 +426,167 @@ object OAuthManager {
             expiresAtMs = now + policy.accessTokenTtlMinutes.toLong() * 60_000L
         )
         activeTokens[rotated.accessToken] = rotated
+        clearReauthNotice(rotated.clientId)
         syncAuthorizedToUi()
         return Result.success(rotated)
+    }
+
+    /**
+     * Refreshes an active OAuth 2.1 session directly by sessionId (used by the visual
+     * expiration banner and Sessions tab). Enforces refresh-token presence & lifetime policy.
+     */
+    fun refreshSessionById(sessionId: String): Result<OAuthAuthorizedClient> {
+        val existing = activeTokens.values.firstOrNull { it.sessionId == sessionId }
+            ?: return Result.failure(IllegalArgumentException("OAuth session is no longer active."))
+        val refreshToken = existing.refreshToken
+            ?: return Result.failure(IllegalStateException("This session has no refresh token and requires manual re-authentication."))
+        val policy = AppStateRegistry.config.value.oauthSecurity
+        val registered = registeredClients[existing.clientId]
+        if (registered != null && !registered.enabled) {
+            revokeClient(existing.clientId)
+            return Result.failure(SecurityException("OAuth client is disabled."))
+        }
+        val refreshMaxAgeMs = policy.refreshTokenTtlDays.toLong() * 24L * 60L * 60_000L
+        if (System.currentTimeMillis() - existing.grantedAtMs > refreshMaxAgeMs) {
+            activeTokens.remove(existing.accessToken)
+            syncAuthorizedToUi()
+            recordReauthNotice(
+                clientId = existing.clientId,
+                clientName = existing.clientName,
+                tokenFingerprint = existing.tokenFingerprint,
+                reason = "Refresh token expired — manual re-authentication required.",
+                canReissueLocally = registered?.enabled == true
+            )
+            return Result.failure(IllegalStateException("Refresh token expired. Please re-authenticate manually."))
+        }
+
+        activeTokens.remove(existing.accessToken)
+        val now = System.currentTimeMillis()
+        val newAccess = "arc_at_${randomHex(24)}"
+        val newRefresh = if (policy.rotateRefreshTokens) "arc_rt_${randomHex(24)}" else refreshToken
+        val rotated = existing.copy(
+            accessToken = newAccess,
+            refreshToken = newRefresh,
+            tokenFingerprint = "arc_at_••••${newAccess.takeLast(6)}",
+            grantedAtMs = now,
+            expiresAtMs = now + policy.accessTokenTtlMinutes.toLong() * 60_000L
+        )
+        activeTokens[rotated.accessToken] = rotated
+        clearReauthNotice(rotated.clientId)
+        syncAuthorizedToUi()
+        return Result.success(rotated)
+    }
+
+    /**
+     * Scans active OAuth 2.1 sessions and transitions expired tokens into explicit
+     * manual re-authentication notices so users are immediately alerted.
+     */
+    fun checkExpiredSessions(nowMs: Long = System.currentTimeMillis()): Int {
+        val policy = AppStateRegistry.config.value.oauthSecurity
+        val refreshMaxAgeMs = policy.refreshTokenTtlDays.toLong() * 24L * 60L * 60_000L
+        var expiredCount = 0
+        val snapshot = activeTokens.values.toList()
+        for (session in snapshot) {
+            if (nowMs >= session.expiresAtMs) {
+                val hasValidRefresh = !session.refreshToken.isNullOrBlank() &&
+                    (nowMs - session.grantedAtMs) <= refreshMaxAgeMs
+                if (!hasValidRefresh) {
+                    if (activeTokens.remove(session.accessToken) != null) {
+                        expiredCount++
+                    }
+                    val reason = if (session.refreshToken.isNullOrBlank()) {
+                        "Access token expired without offline_access refresh token — manual re-authentication required."
+                    } else {
+                        "Access and refresh tokens expired — manual re-authentication required."
+                    }
+                    recordReauthNotice(
+                        clientId = session.clientId,
+                        clientName = session.clientName,
+                        tokenFingerprint = session.tokenFingerprint,
+                        reason = reason,
+                        canReissueLocally = registeredClients[session.clientId]?.enabled == true
+                    )
+                }
+            }
+        }
+        if (expiredCount > 0) {
+            syncAuthorizedToUi()
+        }
+        return expiredCount
+    }
+
+    /**
+     * Starts manual re-authentication for a client whose token expired or cannot auto-refresh.
+     * For registered enabled local clients, mints a fresh scoped session; for external PKCE
+     * connectors (e.g. Claude.ai / ChatGPT), opens a fresh 2-digit on-device approval flow.
+     */
+    fun startManualReauthentication(clientId: String, clientName: String): Result<String> {
+        val registered = registeredClients[clientId]
+        if (registered != null && registered.enabled) {
+            val minted = issueLocalScopedSession(clientId)
+            return minted.map { session ->
+                clearReauthNotice(clientId)
+                "Re-authenticated ${session.clientName} with fresh token (${session.tokenFingerprint})."
+            }
+        }
+        val policy = AppStateRegistry.config.value.oauthSecurity
+        val challenge = computeS256("reauth_pkce_${randomHex(12)}")
+        val redirectUri = registered?.redirectUris?.firstOrNull()
+            ?: "https://claude.ai/api/mcp/auth_callback"
+        return createAuthorizationRequest(
+            clientId = clientId.ifBlank { "claude_ai_connector" },
+            redirectUri = redirectUri,
+            state = "reauth_${randomHex(4)}",
+            codeChallenge = challenge,
+            codeChallengeMethod = "S256",
+            requestedScopeRaw = policy.defaultScopes.joinToString(" ") { it.id }
+        ).map { req ->
+            clearReauthNotice(clientId)
+            "Manual re-authentication started for ${clientName.ifBlank { req.clientName }} (2-digit code ${req.verificationCode})."
+        }
+    }
+
+    fun dismissReauthNotice(clientId: String) {
+        if (reauthNotices.remove(clientId) != null) {
+            syncReauthNoticesToUi()
+        }
+    }
+
+    /**
+     * Mints a genuine short-lived OAuth 2.1 access token (90 seconds remaining) so the user
+     * can test live expiration countdown banners and manual re-authentication transitions.
+     */
+    fun issueShortLivedSessionForPreview(
+        allowRefresh: Boolean = true,
+        remainingSeconds: Long = 90L
+    ): OAuthAuthorizedClient {
+        val now = System.currentTimeMillis()
+        val accessToken = "arc_at_${randomHex(24)}"
+        val refreshToken = if (allowRefresh) "arc_rt_${randomHex(24)}" else null
+        val scopes = if (allowRefresh) {
+            setOf(OAuthScope.TOOLS_READ, OAuthScope.TOOLS_WRITE, OAuthScope.OFFLINE_ACCESS)
+        } else {
+            setOf(OAuthScope.TOOLS_READ, OAuthScope.TOOLS_WRITE)
+        }
+        val safeRemainingMs = (remainingSeconds.coerceIn(20L, 600L)) * 1000L
+        val session = OAuthAuthorizedClient(
+            sessionId = UUID.randomUUID().toString(),
+            clientId = if (allowRefresh) "claude_ai_connector" else "mcp_m2m_agent",
+            clientName = if (allowRefresh) "Claude.ai Connector" else "Headless MCP Client",
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            grantType = if (allowRefresh) "authorization_code" else "client_credentials",
+            grantedScopes = scopes,
+            tokenFingerprint = "arc_at_••••${accessToken.takeLast(6)}",
+            grantedAtMs = now - (10 * 60_000L - safeRemainingMs).coerceAtLeast(0L),
+            expiresAtMs = now + safeRemainingMs,
+            lastUsedAtMs = now,
+            requestCount = 1
+        )
+        activeTokens[accessToken] = session
+        clearReauthNotice(session.clientId)
+        syncAuthorizedToUi()
+        return session
     }
 
     fun issueLocalScopedSession(clientId: String): Result<OAuthAuthorizedClient> {
@@ -430,8 +611,21 @@ object OAuthManager {
         val session = activeTokens[token] ?: return null
         val now = System.currentTimeMillis()
         if (now > session.expiresAtMs) {
-            activeTokens.remove(token)
-            syncAuthorizedToUi()
+            val policy = AppStateRegistry.config.value.oauthSecurity
+            val refreshMaxAgeMs = policy.refreshTokenTtlDays.toLong() * 24L * 60L * 60_000L
+            val hasValidRefresh = !session.refreshToken.isNullOrBlank() &&
+                (now - session.grantedAtMs) <= refreshMaxAgeMs
+            if (!hasValidRefresh) {
+                activeTokens.remove(token)
+                syncAuthorizedToUi()
+                recordReauthNotice(
+                    clientId = session.clientId,
+                    clientName = session.clientName,
+                    tokenFingerprint = session.tokenFingerprint,
+                    reason = "Rejected expired access token — manual re-authentication required.",
+                    canReissueLocally = registeredClients[session.clientId]?.enabled == true
+                )
+            }
             return null
         }
         val registered = registeredClients[session.clientId]
@@ -535,6 +729,7 @@ object OAuthManager {
             requestCount = 0
         )
         activeTokens[accessToken] = authorized
+        clearReauthNotice(clientId)
         syncAuthorizedToUi()
         return authorized
     }
@@ -590,6 +785,30 @@ object OAuthManager {
         return buf.joinToString("") { "%02x".format(it) }
     }
 
+    private fun recordReauthNotice(
+        clientId: String,
+        clientName: String,
+        tokenFingerprint: String,
+        reason: String,
+        canReissueLocally: Boolean
+    ) {
+        reauthNotices[clientId] = OAuthReauthNotice(
+            clientId = clientId,
+            clientName = clientName,
+            tokenFingerprint = tokenFingerprint,
+            reason = reason,
+            expiredAtMs = System.currentTimeMillis(),
+            canReissueLocally = canReissueLocally
+        )
+        syncReauthNoticesToUi()
+    }
+
+    private fun clearReauthNotice(clientId: String) {
+        if (reauthNotices.remove(clientId) != null) {
+            syncReauthNoticesToUi()
+        }
+    }
+
     private fun syncPendingToUi() {
         AppStateRegistry.setPendingApprovals(
             pendingApprovals.values.sortedByDescending { it.createdAtMs }
@@ -605,6 +824,12 @@ object OAuthManager {
     private fun syncRegisteredClientsToUi() {
         AppStateRegistry.setRegisteredOAuthClients(
             registeredClients.values.sortedByDescending { it.createdAtMs }
+        )
+    }
+
+    private fun syncReauthNoticesToUi() {
+        AppStateRegistry.setOAuthReauthNotices(
+            reauthNotices.values.sortedByDescending { it.expiredAtMs }
         )
     }
 }

@@ -1,6 +1,9 @@
 package com.example
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -14,9 +17,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
@@ -73,12 +78,20 @@ import com.example.auth.signOutUser
 import com.example.data.AuditLogEntry
 import com.example.data.CloudSyncRepository
 import com.example.data.CloudUiState
+import com.example.data.GestureMacro
+import com.example.data.GestureMacroCodec
+import com.example.data.OAuthTokenAlertSeverity
+import com.example.service.GestureMacroJsonExporter
 import com.example.ui.AppDestination
 import com.example.ui.MainViewModel
 import androidx.compose.ui.graphics.Color
 import com.example.ui.components.AccessibilityInspectorSheet
 import com.example.ui.components.AnimatedContent3D
 import com.example.ui.components.CyberGrid3DBackground
+import com.example.ui.components.GestureMacroExportDialog
+import com.example.ui.components.GestureMacroRecorderDialog
+import com.example.ui.components.GestureMacroTimelineEditorDialog
+import com.example.ui.components.OAuthTokenAlertBannerStack
 import com.example.ui.components.ProvideTilt3DSensor
 import com.example.ui.components.SafPermissionGuideSheet
 import com.example.ui.components.TunnelStatusHeaderBar
@@ -311,6 +324,8 @@ private fun RemoteMcpAppShell(
     val isPlaygroundRunning by vm.isPlaygroundRunning.collectAsStateWithLifecycle()
     val tunnelProbeState by vm.tunnelProbeState.collectAsStateWithLifecycle()
     val registeredOAuthClients by vm.registeredOAuthClients.collectAsStateWithLifecycle()
+    val oauthTokenAlerts by vm.oauthTokenAlerts.collectAsStateWithLifecycle()
+    val selectedSecuritySubTab by vm.selectedSecuritySubTab.collectAsStateWithLifecycle()
     val oneTimeClientSecret by vm.oneTimeClientSecret.collectAsStateWithLifecycle()
     val securityFeedback by vm.securityFeedback.collectAsStateWithLifecycle()
     val accessibilityTelemetry by vm.accessibilityTelemetry.collectAsStateWithLifecycle()
@@ -339,6 +354,19 @@ private fun RemoteMcpAppShell(
     val termuxBridgeStatus by vm.termuxBridgeStatus.collectAsStateWithLifecycle()
     val termuxPacketLogs by vm.termuxPacketLogs.collectAsStateWithLifecycle()
     val termuxCommandHistory by vm.termuxCommandHistory.collectAsStateWithLifecycle()
+    val shizukuState by vm.shizukuState.collectAsStateWithLifecycle()
+    val gestureMacros by vm.gestureMacros.collectAsStateWithLifecycle()
+    val gestureMacroPlayback by vm.gestureMacroPlayback.collectAsStateWithLifecycle()
+    val gestureMacroRunHistory by vm.gestureMacroRunHistory.collectAsStateWithLifecycle()
+    val voiceMacroState by vm.voiceMacroState.collectAsStateWithLifecycle()
+    val showGestureMacroRecorder by vm.showGestureMacroRecorder.collectAsStateWithLifecycle()
+    val editingTimelineMacro by vm.editingTimelineMacro.collectAsStateWithLifecycle()
+    val exportingGestureMacros by vm.exportingGestureMacros.collectAsStateWithLifecycle()
+    val macroTransferFeedback by vm.macroTransferFeedback.collectAsStateWithLifecycle()
+    val existingLibraryTags = remember(gestureMacros) {
+        GestureMacroCodec.collectLibraryTags(gestureMacros).map { it.first }
+    }
+    var pendingSafSaveMacros by remember { mutableStateOf<List<GestureMacro>>(emptyList()) }
 
     val mergedAuditLogs = remember(localAuditLogs, cloudAuditLogsState) {
         val cloudEntries = (cloudAuditLogsState as? CloudUiState.Success)?.data.orEmpty().map { doc ->
@@ -403,6 +431,40 @@ private fun RemoteMcpAppShell(
         }
     }
 
+    val saveMacroJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val toSave = pendingSafSaveMacros
+        pendingSafSaveMacros = emptyList()
+        if (uri != null && toSave.isNotEmpty()) {
+            vm.saveGestureMacrosToSafUri(uri, toSave)
+        }
+    }
+
+    val importMacroJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            vm.importGestureMacrosFromSafUri(uri)
+        }
+    }
+
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        vm.onRecordAudioPermissionResult(granted)
+    }
+
+    fun handleToggleVoiceListening() {
+        if (voiceMacroState.isActivelyListening) {
+            vm.stopVoiceMacroListening()
+        } else if (!vm.hasMicrophonePermission()) {
+            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            vm.startVoiceMacroListening()
+        }
+    }
+
     fun launchSafeDownloadsFolderPicker() {
         scope.launch {
             withContext(Dispatchers.IO) {
@@ -418,6 +480,8 @@ private fun RemoteMcpAppShell(
                 vm.refreshReadiness()
                 vm.refreshDeviceDownloads()
                 vm.refreshTermuxBridgeOnResume()
+                vm.refreshShizukuStatus()
+                vm.refreshVoiceRecognitionCapabilities()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -483,6 +547,45 @@ private fun RemoteMcpAppShell(
         )
     }
 
+    if (showGestureMacroRecorder) {
+        GestureMacroRecorderDialog(
+            latestScreenSnapshot = accessibilitySnapshot ?: latestScreenSnapshot,
+            existingLibraryTags = existingLibraryTags,
+            onSaveMacro = vm::saveGestureMacro,
+            onDismiss = vm::closeGestureMacroRecorder
+        )
+    }
+
+    editingTimelineMacro?.let { macroToEdit ->
+        GestureMacroTimelineEditorDialog(
+            macro = macroToEdit,
+            existingLibraryTags = existingLibraryTags,
+            onSaveMacro = vm::updateGestureMacro,
+            onDismiss = vm::closeGestureTimelineEditor
+        )
+    }
+
+    exportingGestureMacros?.let { initialExportSelection ->
+        val shareChooserTitle = stringResource(R.string.gesture_export_chooser_title)
+        GestureMacroExportDialog(
+            allMacros = gestureMacros,
+            initialSelection = initialExportSelection,
+            onShareJsonFile = { selected ->
+                vm.shareGestureMacrosAsJsonFile(selected, shareChooserTitle)
+            },
+            onSaveJsonFile = { selected ->
+                pendingSafSaveMacros = selected
+                saveMacroJsonLauncher.launch(GestureMacroJsonExporter.buildSuggestedFileName(selected))
+            },
+            onCopyJson = { jsonText, count ->
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                clipboard?.setPrimaryClip(ClipData.newPlainText("Gesture Macros JSON", jsonText))
+                vm.notifyGestureJsonCopied(count)
+            },
+            onDismiss = vm::closeGestureMacroExport
+        )
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
@@ -497,6 +600,8 @@ private fun RemoteMcpAppShell(
                     stats = stats,
                     probeState = tunnelProbeState,
                     activeSessionCount = authorizedClients.size + pendingApprovals.size,
+                    tokenAlertCount = oauthTokenAlerts.size,
+                    hasCriticalTokenAlert = oauthTokenAlerts.any { it.severity == OAuthTokenAlertSeverity.REAUTH_REQUIRED },
                     isSecurityScreenOpen = selectedDest == AppDestination.SECURITY,
                     onPingNow = vm::pingConfiguredTunnel,
                     onRunBurstTest = vm::runTunnelBurstTest,
@@ -506,6 +611,8 @@ private fun RemoteMcpAppShell(
                     onOpenSecurityVault = {
                         if (selectedDest == AppDestination.SECURITY) {
                             vm.closeSecurityScreen()
+                        } else if (oauthTokenAlerts.isNotEmpty()) {
+                            vm.openSecuritySessionsTab()
                         } else {
                             vm.openSecurityScreen()
                         }
@@ -577,12 +684,22 @@ private fun RemoteMcpAppShell(
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    AnimatedContent3D(
-                        targetState = selectedDest,
-                        directionOf = { initial, target -> target.ordinal.compareTo(initial.ordinal) },
-                        label = "main_nav_3d"
-                    ) { dest ->
+                Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    OAuthTokenAlertBannerStack(
+                        alerts = oauthTokenAlerts,
+                        onRefreshSession = vm::refreshOAuthSession,
+                        onReauthenticateClient = vm::reauthenticateOAuthClient,
+                        onOpenSecuritySessions = vm::openSecuritySessionsTab,
+                        onDismissAlert = vm::dismissOAuthTokenAlert,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        AnimatedContent3D(
+                            targetState = selectedDest,
+                            directionOf = { initial, target -> target.ordinal.compareTo(initial.ordinal) },
+                            label = "main_nav_3d"
+                        ) { dest ->
                         when (dest) {
                         AppDestination.CONTROL -> ControlDashboardScreen(
                             config = config,
@@ -697,7 +814,38 @@ private fun RemoteMcpAppShell(
                             onClearTermuxOutput = vm::clearTermuxCommandOutput,
                             onClearTermuxPackets = vm::clearTermuxPacketLogs,
                             onRemoveTermuxHistoryItem = vm::removeTermuxHistoryItem,
-                            onClearTermuxHistory = vm::clearTermuxCommandHistory
+                            onClearTermuxHistory = vm::clearTermuxCommandHistory,
+                            shizukuState = shizukuState,
+                            onRequestShizukuPermission = vm::requestShizukuPermission,
+                            onOpenShizukuApp = vm::openShizukuManager,
+                            onRefreshShizukuStatus = vm::refreshShizukuStatus,
+                            onBoostPermissionsWithShizuku = vm::boostPermissionsWithShizuku,
+                            onRunShizukuQuickInspect = vm::runShizukuQuickInspect,
+                            onRunShizukuAdbShell = vm::runShizukuAdbShell,
+                            onClearShizukuOutput = vm::clearShizukuOutput,
+                            gestureMacros = gestureMacros,
+                            gestureMacroPlayback = gestureMacroPlayback,
+                            gestureMacroRunHistory = gestureMacroRunHistory,
+                            voiceMacroState = voiceMacroState,
+                            gestureMacroTransferFeedback = macroTransferFeedback,
+                            onOpenGestureRecorder = vm::openGestureMacroRecorder,
+                            onPlayGestureMacro = { macro -> vm.playGestureMacro(macro) },
+                            onStopGesturePlayback = vm::stopGestureMacroPlayback,
+                            onClearGestureRunHistory = vm::clearGestureMacroRunHistory,
+                            onToggleVoiceListening = ::handleToggleVoiceListening,
+                            onToggleVoiceContinuous = vm::setVoiceContinuousHandsFree,
+                            onToggleVoiceConfirmation = vm::setVoiceConfirmationEnabled,
+                            onClearVoiceCommands = vm::clearVoiceCommandHistory,
+                            onEditGestureTimeline = vm::openGestureTimelineEditor,
+                            onExportGestureMacros = vm::openGestureMacroExport,
+                            onImportGestureMacrosJson = {
+                                importMacroJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            onDismissMacroTransferFeedback = vm::dismissMacroTransferFeedback,
+                            onRunGestureMacroWithAgent = vm::runGestureMacroWithAgent,
+                            onDeleteGestureMacro = vm::deleteGestureMacro,
+                            onUpdateMacroLatencyThresholds = vm::updateMacroLatencyThresholds,
+                            onResetMacroLatencyThresholds = vm::resetMacroLatencyThresholds
                         )
 
                         AppDestination.AGENT -> AiAgentScreen(
@@ -712,7 +860,10 @@ private fun RemoteMcpAppShell(
                             onDeleteMacro = vm::deleteAutomationMacro,
                             onSignInWithGoogle = ::triggerGoogleSignIn,
                             onClearChat = vm::clearChat,
-                            onOpenApiKeys = { vm.selectDestination(AppDestination.CONNECT) }
+                            onOpenApiKeys = { vm.selectDestination(AppDestination.CONNECT) },
+                            gestureMacros = gestureMacros,
+                            onOpenGestureRecorder = vm::openGestureMacroRecorder,
+                            onRunGestureMacro = vm::runGestureMacroWithAgent
                         )
 
                         AppDestination.PLAYGROUND -> McpPlaygroundScreen(
@@ -793,6 +944,8 @@ private fun RemoteMcpAppShell(
                             pendingApprovals = pendingApprovals,
                             oneTimeSecret = oneTimeClientSecret,
                             feedbackMessage = securityFeedback,
+                            selectedSubTab = selectedSecuritySubTab,
+                            onSelectSubTab = vm::selectSecuritySubTab,
                             onBack = vm::closeSecurityScreen,
                             onUpdateAuthMode = vm::updateAuthMode,
                             onRegenerateBearerToken = vm::regenerateBearerToken,
@@ -805,6 +958,8 @@ private fun RemoteMcpAppShell(
                             onApproveOAuth = vm::approveOAuthRequest,
                             onDenyOAuth = vm::denyOAuthRequest,
                             onTriggerDemoApproval = vm::triggerOAuthApprovalPreview,
+                            onTriggerExpiringTokenPreview = vm::triggerExpiringTokenPreview,
+                            onRefreshSession = vm::refreshOAuthSession,
                             onRevokeSession = vm::revokeSession,
                             onRevokeAllSessions = vm::revokeAllSessions,
                             onToggleDefaultScope = vm::toggleDefaultOAuthScope,
@@ -812,6 +967,7 @@ private fun RemoteMcpAppShell(
                             onDismissOneTimeSecret = vm::dismissOneTimeClientSecret,
                             onDismissFeedback = vm::dismissSecurityFeedback
                         )
+                        }
                         }
                     }
                 }

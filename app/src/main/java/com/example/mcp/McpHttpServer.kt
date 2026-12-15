@@ -8,6 +8,7 @@ import com.example.data.AppStateRegistry
 import com.example.data.AuthMode
 import com.example.data.AutonomousWorkflowRun
 import com.example.data.OAuthScope
+import com.example.data.SettingsRepository
 import com.example.data.TunnelMode
 import com.example.data.WorkflowRunStatus
 import com.example.security.OAuthManager
@@ -32,6 +33,7 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPOutputStream
 
 data class BoundServerInfo(
     val host: String,
@@ -59,6 +61,10 @@ class McpHttpServer(
     companion object {
         private const val TAG = "McpHttpServer"
         private const val MAX_BODY_BYTES = 2 * 1024 * 1024
+        private const val KEEP_ALIVE_TIMEOUT_MS = 15_000
+        private const val KEEP_ALIVE_MAX_REQUESTS = 100
+        private const val GZIP_MIN_BYTES = 1024
+        private const val SOCKET_BUFFER_BYTES = 64 * 1024
     }
 
     private val lifecycleLock = Any()
@@ -69,6 +75,7 @@ class McpHttpServer(
     @Volatile private var boundPort: Int = -1
     private val sseStreams = ConcurrentHashMap<String, OutputStream>()
     private val activeClientSockets = ConcurrentHashMap.newKeySet<Socket>()
+    private val sharedWorkspaceFiles by lazy { WorkspaceFileManager(appContext) }
 
     fun isRunningOn(port: Int, bindAllInterfaces: Boolean): Boolean = synchronized(lifecycleLock) {
         val expectedHost = if (bindAllInterfaces) "0.0.0.0" else "127.0.0.1"
@@ -99,7 +106,8 @@ class McpHttpServer(
                 try {
                     candidateSocket = ServerSocket().apply {
                         reuseAddress = true
-                        bind(InetSocketAddress(bindHost, candidate), 50)
+                        receiveBufferSize = SOCKET_BUFFER_BYTES
+                        bind(InetSocketAddress(bindHost, candidate), 128)
                     }
                     boundSocket = candidateSocket
                     break
@@ -135,6 +143,13 @@ class McpHttpServer(
             while (isActive && !socket.isClosed) {
                 try {
                     val client = socket.accept()
+                    runCatching {
+                        client.tcpNoDelay = true
+                        client.keepAlive = true
+                        client.sendBufferSize = SOCKET_BUFFER_BYTES
+                        client.receiveBufferSize = SOCKET_BUFFER_BYTES
+                        client.trafficClass = 0x10 // IPTOS_LOWDELAY
+                    }
                     activeClientSockets.add(client)
                     launch { handleConnection(client) }
                 } catch (e: Exception) {
@@ -169,59 +184,201 @@ class McpHttpServer(
     }
 
     private suspend fun handleConnection(socket: Socket) {
-        socket.soTimeout = 30_000
         try {
-            val input = BufferedInputStream(socket.getInputStream())
+            val input = BufferedInputStream(socket.getInputStream(), 32 * 1024)
             val output = socket.getOutputStream()
+            val lineScratch = ByteArrayOutputStream(256)
+            var requestsHandled = 0
 
-            val requestLine = readLineCrlf(input) ?: return
-            val parts = requestLine.split(" ")
-            if (parts.size < 2) return
-            val method = parts[0].uppercase()
-            val rawTarget = parts[1]
-            val rawPath = rawTarget.substringBefore("?")
-            val path = if (rawPath.length > 1) rawPath.trimEnd('/') else rawPath
-            val queryParams = parseQueryString(rawTarget.substringAfter("?", ""))
+            while (!socket.isClosed && requestsHandled < KEEP_ALIVE_MAX_REQUESTS) {
+                socket.soTimeout = if (requestsHandled == 0) 30_000 else KEEP_ALIVE_TIMEOUT_MS
+                val requestLine = try {
+                    readLineCrlf(input, lineScratch)
+                } catch (_: java.net.SocketTimeoutException) {
+                    break
+                } ?: break
 
-            val headers = mutableMapOf<String, String>()
-            while (true) {
-                val line = readLineCrlf(input) ?: break
-                if (line.isEmpty()) break
-                val colon = line.indexOf(':')
-                if (colon > 0) {
-                    headers[line.substring(0, colon).trim().lowercase()] =
-                        line.substring(colon + 1).trim()
-                }
-            }
+                if (requestLine.isEmpty()) continue
+                val parts = requestLine.split(" ")
+                if (parts.size < 2) break
+                val method = parts[0].uppercase()
+                val rawTarget = parts[1]
+                val httpVersion = parts.getOrNull(2).orEmpty().uppercase()
+                val rawPath = rawTarget.substringBefore("?")
+                val path = if (rawPath.length > 1) rawPath.trimEnd('/') else rawPath
+                val queryParams = parseQueryString(rawTarget.substringAfter("?", ""))
 
-            val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
-            val bodyBytes = if (isChunked) {
-                readChunkedBody(input)
-            } else {
-                val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
-                if (contentLength > 0) {
-                    val buf = ByteArray(contentLength)
-                    var offset = 0
-                    while (offset < contentLength) {
-                        val read = input.read(buf, offset, contentLength - offset)
-                        if (read <= 0) break
-                        offset += read
+                val headers = HashMap<String, String>(16)
+                while (true) {
+                    val line = readLineCrlf(input, lineScratch) ?: break
+                    if (line.isEmpty()) break
+                    val colon = line.indexOf(':')
+                    if (colon > 0) {
+                        headers[line.substring(0, colon).trim().lowercase()] =
+                            line.substring(colon + 1).trim()
                     }
-                    buf
-                } else {
-                    ByteArray(0)
                 }
+
+                val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+                val bodyBytes = if (isChunked) {
+                    readChunkedBody(input, lineScratch)
+                } else {
+                    val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
+                    if (contentLength > 0) {
+                        val buf = ByteArray(contentLength)
+                        var offset = 0
+                        while (offset < contentLength) {
+                            val read = input.read(buf, offset, contentLength - offset)
+                            if (read <= 0) break
+                            offset += read
+                        }
+                        if (offset < contentLength) buf.copyOf(offset) else buf
+                    } else {
+                        ByteArray(0)
+                    }
+                }
+                val body = if (bodyBytes.isEmpty()) "" else String(bodyBytes, Charsets.UTF_8)
+                val connHeader = headers["connection"].orEmpty().lowercase()
+                val clientWantsKeepAlive = when {
+                    connHeader.contains("close") -> false
+                    connHeader.contains("keep-alive") -> true
+                    httpVersion == "HTTP/1.1" -> true
+                    else -> false
+                }
+                val acceptGzip = headers["accept-encoding"]?.contains("gzip", ignoreCase = true) == true
+                val isReverseProxied = headers.containsKey("x-forwarded-for") ||
+                    headers.containsKey("x-forwarded-host") ||
+                    headers["host"]?.contains(".loca.lt", ignoreCase = true) == true
+                // Release reverse-tunnel worker sockets immediately after each HTTP response so
+                // LocalTunnel / proxy pools never stall for 15s waiting on idle keep-alive sockets.
+                val keepAlive = clientWantsKeepAlive && !isReverseProxied &&
+                    (requestsHandled + 1 < KEEP_ALIVE_MAX_REQUESTS)
+
+                requestsHandled++
+                var keepOpen = keepAlive
+                dispatchHttpRequest(
+                    socket = socket,
+                    output = output,
+                    method = method,
+                    path = path,
+                    queryParams = queryParams,
+                    headers = headers,
+                    body = body,
+                    keepAlive = keepAlive,
+                    acceptGzip = acceptGzip,
+                    onForceClose = { keepOpen = false }
+                )
+                if (!keepOpen) break
             }
-            val body = bodyBytes.toString(Charsets.UTF_8)
+        } catch (e: Exception) {
+            Log.d(TAG, "Connection closed: ${e.localizedMessage}")
+        } finally {
+            activeClientSockets.remove(socket)
+            runCatching { socket.close() }
+        }
+    }
 
-            if (method == "OPTIONS") {
-                writeResponse(output, 204, "No Content", "text/plain", "")
-                return
-            }
+    /**
+     * Dispatches a single HTTP/1.1 request using persistent Keep-Alive and optional Gzip compression.
+     */
+    private suspend fun dispatchHttpRequest(
+        socket: Socket,
+        output: OutputStream,
+        method: String,
+        path: String,
+        queryParams: Map<String, String>,
+        headers: Map<String, String>,
+        body: String,
+        keepAlive: Boolean,
+        acceptGzip: Boolean,
+        onForceClose: () -> Unit
+    ) {
+        val corsOrigin = resolveAllowedCorsOrigin(headers)
 
-            val baseUrl = resolveBaseUrl(headers)
+        fun writeResponse(
+            output: OutputStream,
+            status: Int,
+            reason: String,
+            contentType: String,
+            respBody: String,
+            extraHeaders: Map<String, String> = emptyMap(),
+            headOnly: Boolean = false
+        ) {
+            writeResponseInternal(
+                output = output,
+                status = status,
+                reason = reason,
+                contentType = contentType,
+                body = respBody,
+                extraHeaders = extraHeaders,
+                keepAlive = keepAlive,
+                acceptGzip = acceptGzip && !headOnly,
+                corsOrigin = corsOrigin,
+                headOnly = headOnly
+            )
+        }
 
-            when {
+        fun writeUnauthorized(out: OutputStream, baseUrl: String) {
+            writeUnauthorizedInternal(
+                output = out,
+                baseUrl = baseUrl,
+                keepAlive = keepAlive,
+                acceptGzip = acceptGzip,
+                corsOrigin = corsOrigin
+            )
+        }
+
+        if (method == "OPTIONS") {
+            writeResponse(output, 204, "No Content", "", "")
+            return
+        }
+
+        if (method == "HEAD" && path in setOf("/", "/mcp", "/sse", "/health")) {
+            val ct = if (path == "/sse") "text/event-stream; charset=utf-8" else "application/json; charset=utf-8"
+            writeResponse(
+                output = output,
+                status = 200,
+                reason = "OK",
+                contentType = ct,
+                respBody = "",
+                extraHeaders = mapOf("MCP-Protocol-Version" to McpJsonRpcHandler.PROTOCOL_VERSION),
+                headOnly = true
+            )
+            return
+        }
+
+        val baseUrl = resolveBaseUrl(headers)
+
+        when {
+                path == "/" && method == "GET" &&
+                    headers["accept"]?.contains("text/event-stream", ignoreCase = true) == true -> {
+                    val auth = authorizeRequest(headers, queryParams)
+                    if (auth == null) {
+                        writeUnauthorized(output, baseUrl)
+                        return
+                    }
+                    onForceClose()
+                    val sessionId = headers["mcp-session-id"] ?: UUID.randomUUID().toString()
+                    socket.soTimeout = 0
+                    val headerStr = buildSseHeaders(sessionId = sessionId, corsOrigin = corsOrigin, includeConnectedComment = true)
+                    output.write(headerStr.toByteArray(Charsets.UTF_8))
+                    output.flush()
+                    sseStreams[sessionId] = output
+                    AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
+                    try {
+                        while (!socket.isClosed) {
+                            delay(10_000L)
+                            output.write(": keepalive\n\n".toByteArray(Charsets.UTF_8))
+                            output.flush()
+                        }
+                    } catch (_: Exception) {
+                        // Client disconnected
+                    } finally {
+                        sseStreams.remove(sessionId)
+                        AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
+                    }
+                }
+
                 path == "/" && method == "GET" -> {
                     val stats = AppStateRegistry.runtimeStats.value
                     val config = AppStateRegistry.config.value
@@ -267,17 +424,38 @@ class McpHttpServer(
                         put("vfs_used_bytes", vfsState.usedBytes)
                         put("tools_count", McpToolRegistry.allTools.size - config.disabledTools.size)
                         put("active_workflows", activeWf)
+                        put("low_latency_mode", true)
+                        put("keep_alive", true)
+                        put("gzip_supported", true)
                     }
                     writeResponse(output, 200, "OK", "application/json", payload.toString())
                 }
 
                 (path == "/.well-known/oauth-protected-resource" ||
-                    path.startsWith("/.well-known/oauth-protected-resource/")) && method == "GET" -> {
-                    val policy = AppStateRegistry.config.value.oauthSecurity
+                    path.startsWith("/.well-known/oauth-protected-resource/") ||
+                    path == "/mcp/.well-known/oauth-protected-resource") && method == "GET" -> {
+                    val config = AppStateRegistry.config.value
+                    if (config.authMode == AuthMode.OPEN_LAN) {
+                        // In Open Local mode, return 404 so Claude skips OAuth 2.1 and connects directly.
+                        writeResponse(
+                            output,
+                            404,
+                            "Not Found",
+                            "application/json",
+                            """{"error":"oauth_not_required","auth_mode":"OPEN_LAN"}"""
+                        )
+                        return
+                    }
+                    val policy = config.oauthSecurity
                     val scopesArr = JSONArray().apply {
                         policy.defaultScopes.forEach { put(it.id) }
                     }
-                    val resourceSuffix = path.removePrefix("/.well-known/oauth-protected-resource")
+                    val resourceSuffix = when {
+                        path.startsWith("/.well-known/oauth-protected-resource/") ->
+                            path.removePrefix("/.well-known/oauth-protected-resource")
+                        path == "/mcp/.well-known/oauth-protected-resource" -> "/mcp"
+                        else -> ""
+                    }
                     val resourceUrl = if (resourceSuffix.isNotBlank()) "$baseUrl$resourceSuffix" else "$baseUrl/mcp"
                     val payload = JSONObject().apply {
                         put("resource", resourceUrl)
@@ -289,9 +467,21 @@ class McpHttpServer(
                 }
 
                 (path == "/.well-known/oauth-authorization-server" ||
+                    path.startsWith("/.well-known/oauth-authorization-server/") ||
                     path == "/.well-known/openid-configuration" ||
-                    path == "/.well-known/oauth-authorization-server/mcp") && method == "GET" -> {
-                    val policy = AppStateRegistry.config.value.oauthSecurity
+                    path.startsWith("/.well-known/openid-configuration/")) && method == "GET" -> {
+                    val config = AppStateRegistry.config.value
+                    if (config.authMode == AuthMode.OPEN_LAN) {
+                        writeResponse(
+                            output,
+                            404,
+                            "Not Found",
+                            "application/json",
+                            """{"error":"oauth_not_required","auth_mode":"OPEN_LAN"}"""
+                        )
+                        return
+                    }
+                    val policy = config.oauthSecurity
                     val grantTypes = JSONArray().apply {
                         put("authorization_code")
                         put("refresh_token")
@@ -333,6 +523,10 @@ class McpHttpServer(
                     }
                     OAuthManager.registerClient(name, uris).fold(
                         onSuccess = { created ->
+                            // Persist dynamically registered clients so Claude keeps its client_id across restarts
+                            runCatching {
+                                SettingsRepository(appContext).saveOAuthClients(OAuthManager.getRegisteredClients())
+                            }
                             val resp = JSONObject().apply {
                                 put("client_id", created.credential.clientId)
                                 put("client_name", created.credential.clientName)
@@ -492,25 +686,65 @@ class McpHttpServer(
                     writeResponse(output, 200, "OK", "application/json", resp.toString())
                 }
 
-                path == "/mcp" && method == "POST" -> {
+                (path == "/mcp" || path == "/") && method == "POST" -> {
+                    val reqStartMs = System.currentTimeMillis()
                     val auth = authorizeRequest(headers, queryParams)
                     if (auth == null) {
                         writeUnauthorized(output, baseUrl)
                         return
                     }
+                    val sessionId = headers["mcp-session-id"]?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
                     val rpcResponse = rpcHandler.handleMessage(body, auth.clientLabel, auth.grantedScopes)
+                    val elapsedMs = (System.currentTimeMillis() - reqStartMs).coerceAtLeast(1L)
                     if (rpcResponse == null) {
-                        writeResponse(output, 202, "Accepted", "application/json", "")
-                    } else {
-                        val sessionId = headers["mcp-session-id"] ?: UUID.randomUUID().toString()
+                        // MCP Streamable HTTP spec: 202 Accepted for notifications MUST NOT send
+                        // Content-Type: application/json with an empty body (causes JSON parse errors in Claude).
                         writeResponse(
                             output = output,
-                            status = 200,
-                            reason = "OK",
-                            contentType = "application/json",
-                            body = rpcResponse,
-                            extraHeaders = mapOf("Mcp-Session-Id" to sessionId)
+                            status = 202,
+                            reason = "Accepted",
+                            contentType = "",
+                            respBody = "",
+                            extraHeaders = mapOf(
+                                "Mcp-Session-Id" to sessionId,
+                                "MCP-Protocol-Version" to McpJsonRpcHandler.PROTOCOL_VERSION,
+                                "X-MCP-Server-Ms" to elapsedMs.toString()
+                            )
                         )
+                    } else {
+                        val accept = headers["accept"].orEmpty().lowercase()
+                        val sseOnlyAccept = accept.contains("text/event-stream") &&
+                            !accept.contains("application/json") &&
+                            !accept.contains("*/*")
+                        if (sseOnlyAccept) {
+                            val ssePayload = "event: message\ndata: $rpcResponse\n\n"
+                            writeResponse(
+                                output = output,
+                                status = 200,
+                                reason = "OK",
+                                contentType = "text/event-stream; charset=utf-8",
+                                respBody = ssePayload,
+                                extraHeaders = mapOf(
+                                    "Cache-Control" to "no-cache, no-transform",
+                                    "Mcp-Session-Id" to sessionId,
+                                    "MCP-Protocol-Version" to McpJsonRpcHandler.PROTOCOL_VERSION,
+                                    "X-MCP-Server-Ms" to elapsedMs.toString()
+                                )
+                            )
+                        } else {
+                            writeResponse(
+                                output = output,
+                                status = 200,
+                                reason = "OK",
+                                contentType = "application/json; charset=utf-8",
+                                respBody = rpcResponse,
+                                extraHeaders = mapOf(
+                                    "Mcp-Session-Id" to sessionId,
+                                    "MCP-Protocol-Version" to McpJsonRpcHandler.PROTOCOL_VERSION,
+                                    "X-MCP-Server-Ms" to elapsedMs.toString()
+                                )
+                            )
+                        }
                     }
                 }
 
@@ -520,26 +754,23 @@ class McpHttpServer(
                         writeUnauthorized(output, baseUrl)
                         return
                     }
-                    val sessionId = headers["mcp-session-id"] ?: UUID.randomUUID().toString()
+                    val sessionId = headers["mcp-session-id"]?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
                     val accept = headers["accept"].orEmpty()
                     if (accept.contains("text/event-stream", ignoreCase = true)) {
+                        onForceClose()
                         socket.soTimeout = 0
-                        val headerStr = buildString {
-                            append("HTTP/1.1 200 OK\r\n")
-                            append("Content-Type: text/event-stream\r\n")
-                            append("Cache-Control: no-cache\r\n")
-                            append("Connection: keep-alive\r\n")
-                            append("Mcp-Session-Id: $sessionId\r\n")
-                            append("Access-Control-Allow-Origin: *\r\n\r\n")
-                        }
+                        val headerStr = buildSseHeaders(
+                            sessionId = sessionId,
+                            corsOrigin = corsOrigin,
+                            includeConnectedComment = true
+                        )
                         output.write(headerStr.toByteArray(Charsets.UTF_8))
-                        output.write(": connected\n\n".toByteArray(Charsets.UTF_8))
                         output.flush()
                         sseStreams[sessionId] = output
                         AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
                         try {
                             while (!socket.isClosed) {
-                                delay(20_000L)
+                                delay(10_000L)
                                 output.write(": keepalive\n\n".toByteArray(Charsets.UTF_8))
                                 output.flush()
                             }
@@ -560,20 +791,23 @@ class McpHttpServer(
                             output = output,
                             status = 200,
                             reason = "OK",
-                            contentType = "application/json",
-                            body = info.toString(),
-                            extraHeaders = mapOf("Mcp-Session-Id" to sessionId)
+                            contentType = "application/json; charset=utf-8",
+                            respBody = info.toString(),
+                            extraHeaders = mapOf(
+                                "Mcp-Session-Id" to sessionId,
+                                "MCP-Protocol-Version" to McpJsonRpcHandler.PROTOCOL_VERSION
+                            )
                         )
                     }
                 }
 
-                path == "/mcp" && method == "DELETE" -> {
+                (path == "/mcp" || path == "/") && method == "DELETE" -> {
                     val sessionId = headers["mcp-session-id"].orEmpty()
                     if (sessionId.isNotEmpty()) {
                         sseStreams.remove(sessionId)?.let { runCatching { it.close() } }
                         AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
                     }
-                    writeResponse(output, 204, "No Content", "text/plain", "")
+                    writeResponse(output, 204, "No Content", "", "")
                 }
 
                 path == "/sse" && method == "GET" -> {
@@ -582,35 +816,27 @@ class McpHttpServer(
                         writeUnauthorized(output, baseUrl)
                         return
                     }
+                    onForceClose()
                     val sessionId = UUID.randomUUID().toString()
                     socket.soTimeout = 0
-                    val headerStr = buildString {
-                        append("HTTP/1.1 200 OK\r\n")
-                        append("Content-Type: text/event-stream; charset=utf-8\r\n")
-                        append("Cache-Control: no-cache, no-transform\r\n")
-                        append("Connection: keep-alive\r\n")
-                        append("X-Accel-Buffering: no\r\n")
-                        append("Access-Control-Allow-Origin: *\r\n")
-                        append("Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-MCP-Token, X-Auth-Token, Mcp-Session-Id, MCP-Protocol-Version, Accept, bypass-tunnel-reminder, User-Agent\r\n")
-                        append("Access-Control-Expose-Headers: Mcp-Session-Id\r\n\r\n")
-                    }
-                    output.write(headerStr.toByteArray(Charsets.UTF_8))
-
-                    // Claude Desktop & standard SSE clients require the absolute URL endpoint.
-                    // Preserve token if provided in query so subsequent POST /messages calls do not fail auth.
                     val tokenParam = queryParams["token"] ?: queryParams["access_token"] ?: queryParams["api_key"]
                     val tokenSuffix = if (!tokenParam.isNullOrBlank()) "&token=$tokenParam" else ""
-                    val endpointUrl = "$baseUrl/messages?sessionId=$sessionId$tokenSuffix"
-
-                    output.write("event: endpoint\r\ndata: $endpointUrl\r\n\r\n".toByteArray(Charsets.UTF_8))
+                    // Use relative path per MCP SSE spec so localhost, LAN IP, ADB reverse, and HTTPS tunnels
+                    // always POST /messages back to the exact origin Claude connected to.
+                    val endpointPath = "/messages?sessionId=$sessionId$tokenSuffix"
+                    val headerAndEndpoint = buildString {
+                        append(buildSseHeaders(sessionId = sessionId, corsOrigin = corsOrigin, includeConnectedComment = false))
+                        append("event: endpoint\ndata: $endpointPath\n\n")
+                    }
+                    output.write(headerAndEndpoint.toByteArray(Charsets.UTF_8))
                     output.flush()
                     sseStreams[sessionId] = output
                     AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
 
                     try {
                         while (!socket.isClosed) {
-                            delay(15_000L)
-                            output.write(": keepalive\r\n\r\n".toByteArray(Charsets.UTF_8))
+                            delay(10_000L)
+                            output.write(": keepalive\n\n".toByteArray(Charsets.UTF_8))
                             output.flush()
                         }
                     } catch (_: Exception) {
@@ -634,14 +860,14 @@ class McpHttpServer(
                             runCatching {
                                 synchronized(stream) {
                                     // SSE specification requires each line of data to be prefixed with 'data: '
-                                    val formattedData = rpcResponse.lines().joinToString("\r\n") { "data: $it" }
-                                    stream.write("event: message\r\n$formattedData\r\n\r\n".toByteArray(Charsets.UTF_8))
+                                    val formattedData = rpcResponse.lines().joinToString("\n") { "data: $it" }
+                                    stream.write("event: message\n$formattedData\n\n".toByteArray(Charsets.UTF_8))
                                     stream.flush()
                                 }
                             }
                         }
                     }
-                    writeResponse(output, 202, "Accepted", "application/json", rpcResponse ?: "{}")
+                    writeResponse(output, 202, "Accepted", "text/plain; charset=utf-8", "Accepted")
                 }
 
                 path == "/agent/run" && method == "POST" -> {
@@ -810,7 +1036,7 @@ class McpHttpServer(
                         writeResponse(output, 403, "Forbidden", "application/json", """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_READ.id}"}""")
                         return
                     }
-                    val fm = WorkspaceFileManager(appContext)
+                    val fm = sharedWorkspaceFiles
                     val args = JSONObject().apply {
                         put("path", queryParams["path"].orEmpty())
                         put("recursive", queryParams["recursive"]?.equals("true", ignoreCase = true) ?: false)
@@ -830,7 +1056,7 @@ class McpHttpServer(
                         writeResponse(output, 403, "Forbidden", "application/json", """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_READ.id}"}""")
                         return
                     }
-                    val fm = WorkspaceFileManager(appContext)
+                    val fm = sharedWorkspaceFiles
                     val args = JSONObject().apply {
                         put("path", queryParams["path"].orEmpty())
                         queryParams["encoding"]?.let { put("encoding", it) }
@@ -860,7 +1086,7 @@ class McpHttpServer(
                         writeResponse(output, 400, "Bad Request", "application/json", """{"error":"invalid_json"}""")
                         return
                     }
-                    val fm = WorkspaceFileManager(appContext)
+                    val fm = sharedWorkspaceFiles
                     val res = fm.writeFile(req, "${auth.clientLabel} (/vfs/file)")
                     writeResponse(output, if (res.success) 200 else 400, if (res.success) "OK" else "Bad Request", "application/json", if (res.success) res.text else JSONObject().put("error", res.text).toString())
                 }
@@ -879,7 +1105,7 @@ class McpHttpServer(
                         writeResponse(output, 403, "Forbidden", "application/json", """{"error":"read_only_mode","message":"Read-Only Safety Lock is active."}""")
                         return
                     }
-                    val fm = WorkspaceFileManager(appContext)
+                    val fm = sharedWorkspaceFiles
                     val args = JSONObject().apply {
                         put("path", queryParams["path"].orEmpty())
                         put("recursive", queryParams["recursive"]?.equals("true", ignoreCase = true) ?: false)
@@ -907,7 +1133,7 @@ class McpHttpServer(
                         writeResponse(output, 400, "Bad Request", "application/json", """{"error":"invalid_json"}""")
                         return
                     }
-                    val fm = WorkspaceFileManager(appContext)
+                    val fm = sharedWorkspaceFiles
                     val res = fm.vfsBatchWrite(req, "${auth.clientLabel} (/vfs/batch)")
                     writeResponse(output, if (res.success) 200 else 400, if (res.success) "OK" else "Bad Request", "application/json", if (res.success) res.text else JSONObject().put("error", res.text).toString())
                 }
@@ -918,7 +1144,7 @@ class McpHttpServer(
                         writeUnauthorized(output, baseUrl)
                         return
                     }
-                    val fm = WorkspaceFileManager(appContext)
+                    val fm = sharedWorkspaceFiles
                     if (method == "GET") {
                         if (auth.grantedScopes != null && OAuthScope.TOOLS_READ !in auth.grantedScopes) {
                             writeResponse(output, 403, "Forbidden", "application/json", """{"error":"insufficient_scope","message":"Requires OAuth scope ${OAuthScope.TOOLS_READ.id}"}""")
@@ -945,12 +1171,6 @@ class McpHttpServer(
                     writeResponse(output, 404, "Not Found", "application/json", """{"error":"Not found","path":"$path"}""")
                 }
             }
-        } catch (e: Exception) {
-            Log.d(TAG, "Connection closed: ${e.localizedMessage}")
-        } finally {
-            activeClientSockets.remove(socket)
-            runCatching { socket.close() }
-        }
     }
 
     private data class RequestAuthContext(
@@ -1021,9 +1241,67 @@ class McpHttpServer(
         return decoded.substring(0, idx) to decoded.substring(idx + 1)
     }
 
+    private fun resolveAllowedCorsOrigin(headers: Map<String, String>): String? {
+        val raw = headers["origin"]?.trim().orEmpty()
+        if (raw.isEmpty() || raw.contains('\r') || raw.contains('\n')) return null
+        val uri = runCatching { java.net.URI(raw) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val host = uri.host?.lowercase().orEmpty()
+        if (host.isBlank()) return null
+        val allowed = when (scheme) {
+            "https" -> true
+            "http" -> isLocalOrLanHost(host)
+            else -> false
+        }
+        return if (allowed) raw else null
+    }
+
+    private fun isLocalOrLanHost(hostRaw: String): Boolean {
+        val host = hostRaw.substringBefore(':').lowercase()
+        return host == "localhost" ||
+            host == "127.0.0.1" ||
+            host == "::1" ||
+            host == "[::1]" ||
+            host.startsWith("192.168.") ||
+            host.startsWith("10.") ||
+            Regex("^172\\.(1[6-9]|2\\d|3[0-1])\\.").containsMatchIn(host)
+    }
+
+    private fun buildSseHeaders(
+        sessionId: String,
+        corsOrigin: String?,
+        includeConnectedComment: Boolean
+    ): String = buildString {
+        append("HTTP/1.1 200 OK\r\n")
+        append("Content-Type: text/event-stream; charset=utf-8\r\n")
+        append("Cache-Control: no-cache, no-transform\r\n")
+        append("Connection: keep-alive\r\n")
+        append("X-Accel-Buffering: no\r\n")
+        append("Mcp-Session-Id: ").append(sessionId).append("\r\n")
+        append("MCP-Protocol-Version: ").append(McpJsonRpcHandler.PROTOCOL_VERSION).append("\r\n")
+        if (!corsOrigin.isNullOrBlank()) {
+            append("Access-Control-Allow-Origin: ").append(corsOrigin).append("\r\n")
+            append("Access-Control-Allow-Credentials: true\r\n")
+            append("Vary: Origin\r\n")
+        }
+        append("Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-MCP-Token, X-Auth-Token, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID, Accept, Accept-Encoding, bypass-tunnel-reminder, User-Agent\r\n")
+        append("Access-Control-Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version, WWW-Authenticate\r\n\r\n")
+        if (includeConnectedComment) {
+            append(": connected\n\n")
+        }
+    }
+
     private fun resolveBaseUrl(headers: Map<String, String>): String {
         val config = AppStateRegistry.config.value
         val stats = AppStateRegistry.runtimeStats.value
+        val fwdHost = headers["x-forwarded-host"]?.trim().orEmpty()
+        val rawHost = headers["host"]?.trim().orEmpty()
+        // If the client connected directly over ADB localhost or local Wi-Fi LAN without a proxy,
+        // keep the local origin so OAuth/SSE callbacks stay on LAN/localhost.
+        if (fwdHost.isEmpty() && rawHost.isNotEmpty() && isLocalOrLanHost(rawHost)) {
+            val proto = headers["x-forwarded-proto"]?.trim().orEmpty().ifBlank { "http" }
+            return "$proto://$rawHost"
+        }
         if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS && stats.liveTunnelUrl.startsWith("http")) {
             return stats.liveTunnelUrl.trimEnd('/')
         }
@@ -1032,11 +1310,17 @@ class McpHttpServer(
             return configured
         }
         val proto = headers["x-forwarded-proto"] ?: "http"
-        val host = headers["x-forwarded-host"] ?: headers["host"]
-        return if (!host.isNullOrBlank()) "$proto://$host" else config.effectiveBaseUrl(stats.localIp, stats.liveTunnelUrl)
+        val host = fwdHost.ifBlank { rawHost }
+        return if (host.isNotBlank()) "$proto://$host" else config.effectiveBaseUrl(stats.localIp, stats.liveTunnelUrl)
     }
 
-    private fun writeUnauthorized(output: OutputStream, baseUrl: String) {
+    private fun writeUnauthorizedInternal(
+        output: OutputStream,
+        baseUrl: String,
+        keepAlive: Boolean,
+        acceptGzip: Boolean,
+        corsOrigin: String?
+    ) {
         val authMode = AppStateRegistry.config.value.authMode.name
         val payload = JSONObject().apply {
             put("error", "unauthorized")
@@ -1047,7 +1331,7 @@ class McpHttpServer(
                 "Send 'Authorization: Bearer <token>' or 'X-API-Key: <token>', append '?token=<token>' to the /mcp URL, complete OAuth 2.1 discovery, or switch Auth Mode to Open in Remote MCP."
             )
         }.toString()
-        writeResponse(
+        writeResponseInternal(
             output = output,
             status = 401,
             reason = "Unauthorized",
@@ -1055,44 +1339,90 @@ class McpHttpServer(
             body = payload,
             extraHeaders = mapOf(
                 "WWW-Authenticate" to """Bearer resource_metadata="$baseUrl/.well-known/oauth-protected-resource/mcp""""
-            )
+            ),
+            keepAlive = keepAlive,
+            acceptGzip = acceptGzip,
+            corsOrigin = corsOrigin
         )
     }
 
-    private fun writeResponse(
+    private fun writeResponseInternal(
         output: OutputStream,
         status: Int,
         reason: String,
         contentType: String,
         body: String,
-        extraHeaders: Map<String, String> = emptyMap()
+        extraHeaders: Map<String, String> = emptyMap(),
+        keepAlive: Boolean = false,
+        acceptGzip: Boolean = false,
+        corsOrigin: String? = null,
+        headOnly: Boolean = false
     ) {
-        val bytes = body.toByteArray(Charsets.UTF_8)
-        val headersText = buildString {
-            append("HTTP/1.1 $status $reason\r\n")
-            append("Content-Type: $contentType\r\n")
-            append("Content-Length: ${bytes.size}\r\n")
-            append("Access-Control-Allow-Origin: *\r\n")
-            append("Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-MCP-Token, X-Auth-Token, Mcp-Session-Id, MCP-Protocol-Version, Accept, bypass-tunnel-reminder, User-Agent\r\n")
-            append("Access-Control-Expose-Headers: Mcp-Session-Id, WWW-Authenticate\r\n")
+        val rawBytes = if (body.isEmpty()) ByteArray(0) else body.toByteArray(Charsets.UTF_8)
+        val useGzip = !headOnly && acceptGzip && rawBytes.size >= GZIP_MIN_BYTES
+        val wireBytes = when {
+            headOnly -> ByteArray(0)
+            useGzip -> {
+                val gzOut = ByteArrayOutputStream((rawBytes.size / 3).coerceAtLeast(256))
+                GZIPOutputStream(gzOut).use { it.write(rawBytes) }
+                gzOut.toByteArray()
+            }
+            else -> rawBytes
+        }
+
+        val varyParts = buildList {
+            if (useGzip) add("Accept-Encoding")
+            if (!corsOrigin.isNullOrBlank()) add("Origin")
+        }
+
+        val headersText = buildString(420) {
+            append("HTTP/1.1 ").append(status).append(' ').append(reason).append("\r\n")
+            if (contentType.isNotBlank()) {
+                append("Content-Type: ").append(contentType).append("\r\n")
+            }
+            append("Content-Length: ").append(wireBytes.size).append("\r\n")
+            if (useGzip) {
+                append("Content-Encoding: gzip\r\n")
+            }
+            if (varyParts.isNotEmpty()) {
+                append("Vary: ").append(varyParts.joinToString(", ")).append("\r\n")
+            }
+            if (!corsOrigin.isNullOrBlank()) {
+                append("Access-Control-Allow-Origin: ").append(corsOrigin).append("\r\n")
+                append("Access-Control-Allow-Credentials: true\r\n")
+            }
+            append("Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-MCP-Token, X-Auth-Token, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID, Accept, Accept-Encoding, bypass-tunnel-reminder, User-Agent\r\n")
+            append("Access-Control-Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version, WWW-Authenticate, X-MCP-Server-Ms\r\n")
             append("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS, HEAD\r\n")
             append("Access-Control-Max-Age: 86400\r\n")
-            extraHeaders.forEach { (k, v) -> append("$k: $v\r\n") }
-            append("Connection: close\r\n\r\n")
+            extraHeaders.forEach { (k, v) -> append(k).append(": ").append(v).append("\r\n") }
+            if (keepAlive) {
+                append("Connection: keep-alive\r\n")
+                append("Keep-Alive: timeout=").append(KEEP_ALIVE_TIMEOUT_MS / 1000)
+                    .append(", max=").append(KEEP_ALIVE_MAX_REQUESTS).append("\r\n\r\n")
+            } else {
+                append("Connection: close\r\n\r\n")
+            }
         }
-        output.write(headersText.toByteArray(Charsets.UTF_8))
-        if (bytes.isNotEmpty()) output.write(bytes)
+        val headerBytes = headersText.toByteArray(Charsets.UTF_8)
+        // Ship headers + body in a single write syscall to eliminate TCP packet fragmentation
+        val packet = ByteArray(headerBytes.size + wireBytes.size)
+        System.arraycopy(headerBytes, 0, packet, 0, headerBytes.size)
+        if (wireBytes.isNotEmpty()) {
+            System.arraycopy(wireBytes, 0, packet, headerBytes.size, wireBytes.size)
+        }
+        output.write(packet)
         output.flush()
     }
 
-    private fun readChunkedBody(input: BufferedInputStream): ByteArray {
+    private fun readChunkedBody(input: BufferedInputStream, lineScratch: ByteArrayOutputStream): ByteArray {
         val out = ByteArrayOutputStream()
         while (out.size() < MAX_BODY_BYTES) {
-            val sizeLine = readLineCrlf(input) ?: break
+            val sizeLine = readLineCrlf(input, lineScratch) ?: break
             val chunkSize = sizeLine.substringBefore(';').trim().toIntOrNull(16) ?: break
             if (chunkSize <= 0) {
                 // Consume trailing CRLF / optional trailers
-                readLineCrlf(input)
+                readLineCrlf(input, lineScratch)
                 break
             }
             val toRead = chunkSize.coerceAtMost(MAX_BODY_BYTES - out.size())
@@ -1104,25 +1434,25 @@ class McpHttpServer(
                 offset += r
             }
             out.write(buf, 0, offset)
-            readLineCrlf(input) // consume CRLF after chunk
+            readLineCrlf(input, lineScratch) // consume CRLF after chunk
         }
         return out.toByteArray()
     }
 
-    private fun readLineCrlf(input: BufferedInputStream): String? {
-        val out = ByteArrayOutputStream()
+    private fun readLineCrlf(input: BufferedInputStream, scratch: ByteArrayOutputStream): String? {
+        scratch.reset()
         var prev = -1
         while (true) {
             val b = input.read()
             if (b == -1) {
-                return if (out.size() == 0) null else out.toString("UTF-8")
+                return if (scratch.size() == 0) null else scratch.toString("UTF-8")
             }
             if (b == '\n'.code) {
-                val bytes = out.toByteArray()
+                val bytes = scratch.toByteArray()
                 val len = if (prev == '\r'.code && bytes.isNotEmpty()) bytes.size - 1 else bytes.size
                 return String(bytes, 0, len, Charsets.UTF_8)
             }
-            out.write(b)
+            scratch.write(b)
             prev = b
         }
     }

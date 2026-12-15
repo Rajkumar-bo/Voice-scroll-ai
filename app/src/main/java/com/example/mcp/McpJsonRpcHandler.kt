@@ -4,12 +4,15 @@ import com.example.ai.AutonomousWorkflowEngine
 import com.example.data.AppStateRegistry
 import com.example.data.AuditLogEntry
 import com.example.data.OAuthScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Model Context Protocol (MCP) JSON-RPC 2.0 dispatcher supporting Streamable HTTP and SSE clients
- * (Claude.ai, Claude Desktop, ChatGPT Connectors, Gemini CLI, Cursor).
+ * Model Context Protocol (MCP) JSON-RPC 2.0 dispatcher supporting Streamable HTTP, JSON-RPC batching,
+ * and SSE clients (Claude.ai, Claude Desktop, ChatGPT Connectors, Gemini CLI, Cursor).
  */
 class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
 
@@ -17,6 +20,17 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
         const val PROTOCOL_VERSION = "2025-03-26"
         const val SERVER_NAME = "android-remote-control-mcp"
         const val SERVER_VERSION = "1.0.0"
+
+        // Pre-parsed once at startup so tools/list responds in <1ms without reparsing 85+ JSON schemas
+        private val cachedToolEntries: List<Pair<com.example.data.McpToolDescriptor, JSONObject>> by lazy {
+            McpToolRegistry.allTools.map { tool ->
+                tool to JSONObject().apply {
+                    put("name", tool.name)
+                    put("description", tool.description)
+                    put("inputSchema", JSONObject(tool.inputSchemaJson))
+                }
+            }
+        }
     }
 
     suspend fun handleMessage(
@@ -24,13 +38,60 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
         clientSource: String,
         grantedScopes: Set<OAuthScope>? = null
     ): String? {
-        val start = System.currentTimeMillis()
+        val trimmed = rawJson.trim()
+        if (trimmed.startsWith("[")) {
+            val batch = try {
+                JSONArray(trimmed)
+            } catch (e: Exception) {
+                return errorResponse(JSONObject.NULL, -32700, "Parse error: ${e.localizedMessage}").toString()
+            }
+            if (batch.length() == 0) {
+                return errorResponse(JSONObject.NULL, -32600, "Invalid Request: empty JSON-RPC batch").toString()
+            }
+            val items = (0 until batch.length()).map { batch.optJSONObject(it) }
+            val allReadOnly = items.all { req ->
+                if (req == null) return@all true
+                val m = req.optString("method", "")
+                if (m != "tools/call") return@all true
+                val tName = req.optJSONObject("params")?.optString("name", "").orEmpty()
+                McpToolRegistry.findByName(tName)?.isWriteAction == false
+            }
+
+            val responses: List<JSONObject?> = if (allReadOnly && items.size > 1) {
+                coroutineScope {
+                    items.map { req ->
+                        async {
+                            if (req == null) errorResponse(JSONObject.NULL, -32600, "Invalid Request")
+                            else handleSingleObject(req, clientSource, grantedScopes)
+                        }
+                    }.awaitAll()
+                }
+            } else {
+                items.map { req ->
+                    if (req == null) errorResponse(JSONObject.NULL, -32600, "Invalid Request")
+                    else handleSingleObject(req, clientSource, grantedScopes)
+                }
+            }
+
+            val outArr = JSONArray()
+            responses.forEach { if (it != null) outArr.put(it) }
+            return if (outArr.length() == 0) null else outArr.toString()
+        }
+
         val request = try {
-            JSONObject(rawJson)
+            JSONObject(trimmed)
         } catch (e: Exception) {
             return errorResponse(JSONObject.NULL, -32700, "Parse error: ${e.localizedMessage}").toString()
         }
+        return handleSingleObject(request, clientSource, grantedScopes)?.toString()
+    }
 
+    private suspend fun handleSingleObject(
+        request: JSONObject,
+        clientSource: String,
+        grantedScopes: Set<OAuthScope>?
+    ): JSONObject? {
+        val start = System.currentTimeMillis()
         val id = if (request.has("id")) request.get("id") else null
         val method = request.optString("method", "")
         val params = request.optJSONObject("params") ?: JSONObject()
@@ -57,7 +118,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                     })
                     put(
                         "instructions",
-                        "⚡ LIVE SCREEN INTERACTION ENGINE: On-device Android Remote Control MCP server featuring instantaneous live screen interaction (live_screen_interact, click_live_node, get_live_screen_state, read_screen, tap, type_text, scroll, press_back). ALWAYS prefer live screen interaction tools over screenshots — they operate directly on the live Android accessibility UI tree with ZERO vision credits, exact @nodeId coordinates, and sub-50ms latency. Screenshot capturing is a slow secondary fallback that consumes high tokens and should NOT be used for live interaction. Every live tap, slide, scroll, or back action renders real-time visual touch ripples and navigation badges directly on the phone display."
+                        "⚡ ULTRA-FAST LIVE SCREEN INTERACTION & GESTURE ENGINE: On-device Android Remote Control MCP server featuring zero-vision accessibility automation, multi-step batching (batch_actions — execute up to 12 click/type/swipe/wait steps in ONE round-trip!), smart accessibility clicking (accessibility_node_click with semantic ACTION_CLICK + automatic touch fallback), touch gesture injection (inject_gesture), and sub-50ms screen tree reads (live_screen_interact, get_live_screen_state, read_screen). For maximum speed and accuracy: (1) chain deterministic multi-step flows with batch_actions in a single call, (2) use accessibility_node_click / inject_gesture with @nodeIds or text, (3) avoid screenshots unless visual pixels are strictly needed."
                     )
                 }
                 logProtocolCall(clientSource, method, "Client initialized", start)
@@ -72,23 +133,16 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
             "tools/list" -> {
                 val config = AppStateRegistry.config.value
                 val toolsArr = JSONArray()
-                McpToolRegistry.allTools
-                    .filter { it.name !in config.disabledTools }
-                    .filter { !(config.readOnlyMode && it.isWriteAction) }
-                    .filter { tool ->
-                        if (grantedScopes == null) true
-                        else if (tool.isWriteAction) OAuthScope.TOOLS_WRITE in grantedScopes
+                cachedToolEntries.forEach { (tool, toolJson) ->
+                    if (tool.name in config.disabledTools) return@forEach
+                    if (config.readOnlyMode && tool.isWriteAction) return@forEach
+                    if (grantedScopes != null) {
+                        val ok = if (tool.isWriteAction) OAuthScope.TOOLS_WRITE in grantedScopes
                         else OAuthScope.TOOLS_READ in grantedScopes
+                        if (!ok) return@forEach
                     }
-                    .forEach { tool ->
-                        toolsArr.put(
-                            JSONObject().apply {
-                                put("name", tool.name)
-                                put("description", tool.description)
-                                put("inputSchema", JSONObject(tool.inputSchemaJson))
-                            }
-                        )
-                    }
+                    toolsArr.put(toolJson)
+                }
                 logProtocolCall(clientSource, method, "Returned ${toolsArr.length()} tools", start)
                 successResponse(id, JSONObject().put("tools", toolsArr))
             }
@@ -239,7 +293,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                     val text = when (name) {
                         "inspect_and_act" -> "First call read_screen to inspect the active Android UI, then accomplish this goal safely: ${pArgs.optString("goal", "describe the screen")}."
                         "summarize_notifications" -> "Call get_notifications and summarize urgent messages cleanly without exposing redacted placeholders."
-                        else -> return errorResponse(id, -32602, "Unknown prompt: $name").toString()
+                        else -> return errorResponse(id, -32602, "Unknown prompt: $name")
                     }
                     val messages = JSONArray().put(
                         JSONObject().apply {
@@ -254,7 +308,7 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
             else -> errorResponse(id, -32601, "Method not found: $method")
         }
 
-        return response.toString()
+        return response
     }
 
     private fun resourceDesc(uri: String, name: String, desc: String, mime: String): JSONObject =

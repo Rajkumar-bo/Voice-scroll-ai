@@ -34,7 +34,9 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -59,13 +61,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.AiProvider
 import com.example.data.AutomationMacroDoc
 import com.example.data.ChatMessage
 import com.example.data.CloudUiState
+import com.example.data.GestureMacro
 import com.example.data.ServerConfig
 import com.example.data.ToolCallTrace
 import com.example.ui.components.AiNeural3DSphere
@@ -97,6 +102,9 @@ fun AiAgentScreen(
     onSignInWithGoogle: () -> Unit,
     onClearChat: () -> Unit,
     onOpenApiKeys: () -> Unit,
+    gestureMacros: List<GestureMacro> = emptyList(),
+    onOpenGestureRecorder: () -> Unit = {},
+    onRunGestureMacro: (GestureMacro) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var draft by remember { mutableStateOf("") }
@@ -324,6 +332,55 @@ fun AiAgentScreen(
                             )
                         }
                         CloudUiState.Loading -> Unit
+                    }
+
+                    // Recorded Touch Gesture Macros Strip + 1-Tap Record
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AssistChip(
+                            onClick = onOpenGestureRecorder,
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.agent_record_gesture_btn),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.FiberManualRecord,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("agent_record_gesture_button")
+                        )
+                        gestureMacros.forEach { gMacro ->
+                            AssistChip(
+                                onClick = { if (!isBusy) onRunGestureMacro(gMacro) },
+                                label = {
+                                    Text(
+                                        text = "${gMacro.name} (${gMacro.steps.size})",
+                                        maxLines = 1,
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.TouchApp,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("agent_gesture_macro_chip_${gMacro.id}")
+                            )
+                        }
                     }
 
                     val missingKey = (config.activeAiProvider == AiProvider.CLAUDE_API && config.claudeApiKey.isBlank()) ||

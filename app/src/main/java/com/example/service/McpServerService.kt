@@ -177,8 +177,12 @@ class McpServerService : Service() {
                 serviceScope.launch {
                     serverMutex.withLock {
                         val cfg = SettingsRepository(applicationContext).ensureInitialized()
+                        val isServerRunning = AppStateRegistry.runtimeStats.value.isRunning
                         val keepAlive = cfg.continuousServerEnabled || cfg.continuousAccessibilityEnabled
-                        syncWakeLocks(keepAlive && AppStateRegistry.runtimeStats.value.isRunning)
+                        syncWakeLocks(
+                            cpuWakeLock = keepAlive && isServerRunning,
+                            lowLatencyWifi = isServerRunning
+                        )
                         syncAccessibilityWatchdog(cfg.continuousAccessibilityEnabled)
                         val stats = AppStateRegistry.runtimeStats.value
                         if (stats.isRunning) {
@@ -331,8 +335,8 @@ class McpServerService : Service() {
         }
     }
 
-    private fun syncWakeLocks(enabled: Boolean) {
-        if (enabled) {
+    private fun syncWakeLocks(cpuWakeLock: Boolean, lowLatencyWifi: Boolean = cpuWakeLock) {
+        if (cpuWakeLock) {
             runCatching {
                 if (wakeLock == null) {
                     val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -344,7 +348,12 @@ class McpServerService : Service() {
                     wakeLock?.acquire()
                 }
             }.onFailure { Log.w(TAG, "Unable to acquire partial wake lock", it) }
+        } else {
+            runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+            wakeLock = null
+        }
 
+        if (lowLatencyWifi) {
             runCatching {
                 if (wifiLock == null) {
                     val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -354,17 +363,15 @@ class McpServerService : Service() {
                         @Suppress("DEPRECATION")
                         WifiManager.WIFI_MODE_FULL_HIGH_PERF
                     }
-                    wifiLock = wm?.createWifiLock(mode, "RemoteMCP::ContinuousWifiLock")?.apply {
+                    wifiLock = wm?.createWifiLock(mode, "RemoteMCP::LowLatencyWifiLock")?.apply {
                         setReferenceCounted(false)
                     }
                 }
                 if (wifiLock?.isHeld == false) {
                     wifiLock?.acquire()
                 }
-            }.onFailure { Log.w(TAG, "Unable to acquire Wi-Fi lock", it) }
+            }.onFailure { Log.w(TAG, "Unable to acquire low-latency Wi-Fi lock", it) }
         } else {
-            runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
-            wakeLock = null
             runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
             wifiLock = null
         }
@@ -447,7 +454,10 @@ class McpServerService : Service() {
                         lastError = null
                     )
                 }
-                syncWakeLocks(effectiveConfig.continuousServerEnabled || effectiveConfig.continuousAccessibilityEnabled)
+                syncWakeLocks(
+                    cpuWakeLock = effectiveConfig.continuousServerEnabled || effectiveConfig.continuousAccessibilityEnabled,
+                    lowLatencyWifi = true
+                )
                 syncAccessibilityWatchdog(effectiveConfig.continuousAccessibilityEnabled)
                 updateNotification(
                     endpoint = effectiveConfig.mcpEndpoint(currentIp, AppStateRegistry.runtimeStats.value.liveTunnelUrl),
@@ -488,6 +498,8 @@ class McpServerService : Service() {
             config.tunnelSubdomain.trim().lowercase()
         }
 
+        var lastNotifiedStatus: TunnelStatus? = null
+        var lastNotifiedUrl: String? = null
         tunnelClient.start(
             localPort = config.port,
             preferredSubdomain = pinnedSub,
@@ -510,8 +522,14 @@ class McpServerService : Service() {
                         tunnelActiveConnections = activeCount
                     )
                 }
-                val latestCfg = AppStateRegistry.config.value
-                updateNotification(latestCfg.mcpEndpoint(currentIp, publicUrl))
+                // Only hit NotificationManager Binder IPC when status or public URL actually changes,
+                // avoiding 2x notification rebuilds on every proxied MCP tool call!
+                if (status != lastNotifiedStatus || publicUrl != lastNotifiedUrl) {
+                    lastNotifiedStatus = status
+                    lastNotifiedUrl = publicUrl
+                    val latestCfg = AppStateRegistry.config.value
+                    updateNotification(latestCfg.mcpEndpoint(currentIp, publicUrl))
+                }
             }
         )
     }
@@ -536,7 +554,7 @@ class McpServerService : Service() {
     private fun shutdownServerLocked() {
         accessibilityWatchdogJob?.cancel()
         accessibilityWatchdogJob = null
-        syncWakeLocks(false)
+        syncWakeLocks(cpuWakeLock = false, lowLatencyWifi = false)
         AutonomousWorkflowEngine.cancelWorkflow(null)
         tunnelClient.stop()
         httpServer?.stop()

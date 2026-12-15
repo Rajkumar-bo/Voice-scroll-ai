@@ -75,6 +75,31 @@ service cloud.firestore {
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
+    function isValidGestureMacro(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.description is string && data.description.size() <= 300 &&
+             data.targetPackage is string && data.targetPackage.size() <= 120 &&
+             (!('tags' in data) || (
+               data.tags is list &&
+               data.tags.size() <= 8 &&
+               (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() >= 1 && data.tags[0].size() <= 28))
+             )) &&
+             (!('voiceTriggerPhrase' in data) || (
+               data.voiceTriggerPhrase is string &&
+               data.voiceTriggerPhrase.size() <= 60
+             )) &&
+             data.stepsJson is string && data.stepsJson.size() >= 2 && data.stepsJson.size() <= 12000 &&
+             data.stepCount is int && data.stepCount >= 1 && data.stepCount <= 30 &&
+             data.totalDurationMs is int && data.totalDurationMs >= 0 && data.totalDurationMs <= 300000 &&
+             data.repeatCount is int && data.repeatCount >= 1 && data.repeatCount <= 10 &&
+             data.speedMultiplier is number && data.speedMultiplier >= 0.25 && data.speedMultiplier <= 3.0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // --- USER PROFILE & SYNCED PREFERENCES ---
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -160,6 +185,45 @@ service cloud.firestore {
         allow update: if false;
 
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(logId);
+      }
+
+      // --- RECORDED MULTI-TAP GESTURE MACROS ---
+      match /gestureMacros/{macroId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(macroId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(macroId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'description', 'targetPackage', 'stepsJson',
+                           'stepCount', 'totalDurationMs', 'repeatCount', 'speedMultiplier',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'description', 'targetPackage', 'tags',
+                           'voiceTriggerPhrase', 'stepsJson',
+                           'stepCount', 'totalDurationMs', 'repeatCount', 'speedMultiplier',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidGestureMacro(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(macroId) &&
+                         isValidGestureMacro(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'description', 'targetPackage', 'tags',
+                             'voiceTriggerPhrase', 'stepsJson',
+                             'stepCount', 'totalDurationMs', 'repeatCount',
+                             'speedMultiplier', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(macroId);
       }
     }
   }

@@ -8,14 +8,21 @@ import android.os.Build
 import com.example.ai.AutonomousWorkflowEngine
 import com.example.data.AppStateRegistry
 import com.example.data.AuditLogEntry
+import com.example.data.GestureMacro
+import com.example.data.GestureMacroCodec
+import com.example.data.GestureMacroStep
+import com.example.data.GestureMacroStepType
+import com.example.data.SettingsRepository
 import com.example.data.TokenOptimizationLevel
 import com.example.data.ToolCategory
 import com.example.data.WorkflowRunStatus
 import com.example.security.PiiPrivacyEngine
 import com.example.service.AccessibilityNodeInspector
+import com.example.service.GestureMacroPlayer
 import com.example.service.GesturePoint
 import com.example.service.GestureStrokeSpec
 import com.example.service.RemoteControlAccessibilityService
+import com.example.shizuku.ShizukuAdbBridge
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,7 +38,7 @@ data class ToolExecutionResult(
 )
 
 /**
- * Executes all 66 MCP tools natively on Android with Privacy Mode redaction/restoration,
+ * Executes all MCP tools natively on Android with Privacy Mode redaction/restoration,
  * Read-Only safety enforcement, sandboxed project file & shell execution, embedded Firebase AI
  * (Gemini) workflows, and live Audit Log instrumentation.
  */
@@ -74,7 +81,9 @@ class McpToolExecutor(private val context: Context) {
 
         val isReadOnlySubAction = ((toolName == "run_autonomous_workflow" || toolName == "start_background_workflow") &&
             args.optBoolean("dry_run", false)) ||
-            (toolName == "vfs_snapshot" && args.optString("action", "list").equals("list", ignoreCase = true))
+            (toolName == "vfs_snapshot" && args.optString("action", "list").equals("list", ignoreCase = true)) ||
+            (toolName == "shizuku_package_manager" && args.optString("action", "list").equals("list", ignoreCase = true)) ||
+            (toolName == "shizuku_settings_control" && args.optString("action", "get").equals("get", ignoreCase = true))
         val isWrite = (!isReadOnlySubAction && descriptor.isWriteAction) ||
             (toolName == "clipboard_control" && args.optString("action") == "set") ||
             (toolName == "volume_control" && (args.optString("action") in listOf("set", "mute", "unmute") || args.has("ringer_mode")))
@@ -92,6 +101,9 @@ class McpToolExecutor(private val context: Context) {
         val rawResult = try {
             when (toolName) {
                 // Screen & Live Interaction
+                "batch_actions" -> handleBatchActions(args)
+                "accessibility_node_click" -> handleAccessibilityNodeClick(args)
+                "inject_gesture" -> handleInjectGesture(args)
                 "live_screen_interact" -> handleLiveScreenInteract(args)
                 "click_live_node" -> handleClickLiveNode(args)
                 "get_live_screen_state" -> handleGetLiveScreenState(args)
@@ -224,6 +236,20 @@ class McpToolExecutor(private val context: Context) {
                 "search_phone_storage" -> deviceSearch.searchPhoneStorage(args)
                 "read_phone_file" -> deviceSearch.readPhoneFile(args)
 
+                // Shizuku ADB-Level Privileged Tools
+                "shizuku_status" -> handleShizukuStatus()
+                "shizuku_input" -> handleShizukuInput(args)
+                "shizuku_package_manager" -> handleShizukuPackageManager(args)
+                "shizuku_settings_control" -> handleShizukuSettingsControl(args)
+                "shizuku_system_inspect" -> handleShizukuSystemInspect(args)
+                "shizuku_shell" -> handleShizukuShell(args)
+
+                // Recorded Multi-Tap Gesture Macro Tools
+                "list_gesture_macros" -> handleListGestureMacros(args)
+                "play_gesture_macro" -> handlePlayGestureMacro(args)
+                "save_gesture_macro" -> handleSaveGestureMacro(args)
+                "delete_gesture_macro" -> handleDeleteGestureMacro(args)
+
                 else -> ToolExecutionResult(false, "Unhandled tool: $toolName")
             }
         } catch (e: Exception) {
@@ -232,7 +258,11 @@ class McpToolExecutor(private val context: Context) {
 
         // Keep workspace source code, APK inspection, and shell output verbatim so paths/JSON/code aren't mangled
         val skipPiiRedaction = descriptor.category == ToolCategory.FILES_SHELL ||
-            toolName in setOf("search_apks", "inspect_apk")
+            toolName in setOf(
+                "search_apks", "inspect_apk",
+                "shizuku_status", "shizuku_package_manager", "shizuku_settings_control", "shizuku_system_inspect", "shizuku_shell",
+                "list_gesture_macros", "play_gesture_macro", "save_gesture_macro", "delete_gesture_macro"
+            )
         val finalResult = if (skipPiiRedaction) {
             rawResult.copy(durationMs = System.currentTimeMillis() - start)
         } else {
@@ -355,76 +385,541 @@ class McpToolExecutor(private val context: Context) {
         )
     }
 
-    private suspend fun handleTap(args: JSONObject, longPress: Boolean, doubleTap: Boolean): ToolExecutionResult {
+    private suspend fun handleAccessibilityNodeClick(args: JSONObject): ToolExecutionResult {
         val svc = requireA11y() ?: return missingA11yResult()
-        val target = args.optString("target", "").trim()
-        val duration = if (longPress) args.optLong("duration_ms", 700L) else 80L
+        val (dw, dh) = svc.getDisplayDimensions()
+        val normalized = args.optBoolean("normalized", false)
 
-        val coords: Pair<Float, Float>? = when {
-            target.isNotEmpty() -> svc.resolveNodeCenter(target)?.let { it.first.toFloat() to it.second.toFloat() }
-            args.has("x") && args.has("y") -> args.optDouble("x").toFloat() to args.optDouble("y").toFloat()
-            else -> null
+        val target = args.optString("target", "").trim().ifBlank { null }
+        val text = args.optString("text", "").trim().ifBlank { null }
+        val viewId = args.optString("view_id", "").trim().ifBlank { null }
+        val contentDesc = args.optString("content_desc", "").trim().ifBlank { null }
+        val className = args.optString("class_name", "").trim().ifBlank { null }
+        val occurrenceIndex = args.optInt("index", 0)
+        val exact = args.optBoolean("exact", false)
+        val x = if (args.has("x")) svc.resolveCoordinate(args.optDouble("x").toFloat(), dw, normalized).toInt() else null
+        val y = if (args.has("y")) svc.resolveCoordinate(args.optDouble("y").toFloat(), dh, normalized).toInt() else null
+        val clickType = args.optString("click_type", "click").trim().lowercase()
+        val strategy = args.optString("strategy", "auto").trim().lowercase()
+        val durationMs = if (args.has("duration_ms")) args.optLong("duration_ms") else null
+        val scrollIfNeeded = args.optBoolean("scroll_if_needed", false)
+        val scrollDirection = args.optString("scroll_direction", "down")
+        val maxScrolls = args.optInt("max_scrolls", 5)
+        val returnScreenState = args.optBoolean("return_screen_state", false)
+
+        val clickResult = svc.clickAccessibilityNode(
+            target = target,
+            text = text,
+            viewId = viewId,
+            contentDesc = contentDesc,
+            className = className,
+            occurrenceIndex = occurrenceIndex,
+            exact = exact,
+            x = x,
+            y = y,
+            clickType = clickType,
+            strategy = strategy,
+            durationMs = durationMs,
+            scrollIfNeeded = scrollIfNeeded,
+            scrollDirection = scrollDirection,
+            maxScrolls = maxScrolls
+        )
+
+        val payload = JSONObject().apply {
+            put("success", clickResult.success)
+            put("strategy_used", clickResult.strategyUsed)
+            put("click_type", clickType)
+            put("message", clickResult.message)
+            clickResult.x?.let { put("x", it) }
+            clickResult.y?.let { put("y", it) }
+            put("screen_dimensions", "${clickResult.screenWidth}x${clickResult.screenHeight}")
+            if (clickResult.scrollAttempts > 0) put("scroll_attempts", clickResult.scrollAttempts)
+            clickResult.matchedNode?.let { node ->
+                put(
+                    "matched_node",
+                    JSONObject().apply {
+                        put("ref", node.refId)
+                        put("class", node.className)
+                        if (node.text.isNotEmpty()) put("text", node.text)
+                        if (node.contentDesc.isNotEmpty()) put("content_desc", node.contentDesc)
+                        if (node.viewId.isNotEmpty()) put("view_id", node.viewId)
+                        put("center", JSONArray().put(node.centerX).put(node.centerY))
+                        put("bounds", "${node.bounds.left},${node.bounds.top},${node.bounds.right},${node.bounds.bottom}")
+                        put("clickable", node.clickable)
+                        put("long_clickable", node.longClickable)
+                    }
+                )
+            }
         }
 
-        if (coords == null) {
-            return ToolExecutionResult(
-                success = false,
-                text = if (target.isNotEmpty()) {
-                    "Could not find target '$target'. Call read_screen or find_nodes first to refresh @nodeIds."
-                } else {
-                    "Provide either 'target' (e.g. \"@3\" or label) or numeric 'x' and 'y' coordinates."
+        if (returnScreenState) {
+            appendPostActionScreenState(svc, payload)
+        }
+
+        return ToolExecutionResult(clickResult.success, payload.toString())
+    }
+
+    private suspend fun handleBatchActions(args: JSONObject): ToolExecutionResult {
+        val svc = requireA11y() ?: return missingA11yResult()
+        val stepsArr = args.optJSONArray("steps")
+            ?: return ToolExecutionResult(false, "Parameter 'steps' (non-empty array of actions) is required.")
+        if (stepsArr.length() == 0) {
+            return ToolExecutionResult(false, "Parameter 'steps' must contain at least one action.")
+        }
+
+        val stopOnError = args.optBoolean("stop_on_error", true)
+        val settleMaxMs = args.optLong("settle_ms", 160L).coerceIn(30L, 1200L)
+        val returnScreenState = args.optBoolean("return_screen_state", true)
+        val (dw, dh) = svc.getDisplayDimensions()
+        val batchStartMs = System.currentTimeMillis()
+        val stepLimit = stepsArr.length().coerceAtMost(12)
+        val stepResults = JSONArray()
+        var allSucceeded = true
+
+        for (i in 0 until stepLimit) {
+            val step = stepsArr.optJSONObject(i) ?: continue
+            val action = step.optString("action", "").trim().lowercase()
+            val target = step.optString("target", "").trim().ifBlank { null }
+            val text = step.optString("text", "").trim().ifBlank { null }
+            val viewId = step.optString("view_id", "").trim().ifBlank { null }
+            val normalized = step.optBoolean("normalized", false)
+            val strategy = step.optString("strategy", "auto").trim().lowercase()
+            val x = if (step.has("x")) svc.resolveCoordinate(step.optDouble("x").toFloat(), dw, normalized).toInt() else null
+            val y = if (step.has("y")) svc.resolveCoordinate(step.optDouble("y").toFloat(), dh, normalized).toInt() else null
+            val stepStart = System.currentTimeMillis()
+
+            val (stepOk, stepMsg) = when (action) {
+                "click", "tap", "double_tap", "long_press" -> {
+                    val clickType = when (action) {
+                        "double_tap" -> "double_tap"
+                        "long_press" -> "long_click"
+                        else -> "click"
+                    }
+                    val res = svc.clickAccessibilityNode(
+                        target = target,
+                        text = text,
+                        viewId = viewId,
+                        x = x,
+                        y = y,
+                        clickType = clickType,
+                        strategy = strategy,
+                        durationMs = if (step.has("duration_ms")) step.optLong("duration_ms") else null,
+                        scrollIfNeeded = step.optBoolean("scroll_if_needed", false)
+                    )
+                    res.success to res.message
+                }
+                "swipe", "fling" -> {
+                    val dur = if (step.has("duration_ms")) step.optLong("duration_ms") else if (action == "fling") 120L else 280L
+                    if (step.has("start_x") && step.has("start_y") && step.has("end_x") && step.has("end_y")) {
+                        val sx = svc.resolveCoordinate(step.optDouble("start_x").toFloat(), dw, normalized)
+                        val sy = svc.resolveCoordinate(step.optDouble("start_y").toFloat(), dh, normalized)
+                        val ex = svc.resolveCoordinate(step.optDouble("end_x").toFloat(), dw, normalized)
+                        val ey = svc.resolveCoordinate(step.optDouble("end_y").toFloat(), dh, normalized)
+                        val ok = svc.performSwipe(sx, sy, ex, ey, dur)
+                        ok to (if (ok) "Swiped (${sx.toInt()},${sy.toInt()})->(${ex.toInt()},${ey.toInt()})" else "Swipe failed")
+                    } else {
+                        val res = svc.performElementSwipe(
+                            target = target,
+                            direction = step.optString("direction", "up"),
+                            distanceRatio = step.optDouble("distance_ratio", 0.65).toFloat(),
+                            durationMs = dur
+                        )
+                        res.success to res.message
+                    }
+                }
+                "type" -> {
+                    val rawText = step.optString("text", "")
+                    if (rawText.isEmpty()) {
+                        false to "Step 'type' requires non-empty 'text'"
+                    } else {
+                        val restored = PiiPrivacyEngine.restore(rawText, AppStateRegistry.config.value.privacy)
+                        val ok = svc.performTextInput(
+                            text = restored,
+                            target = target,
+                            clearFirst = step.optBoolean("clear_first", true),
+                            submit = step.optBoolean("submit", false)
+                        )
+                        ok to (if (ok) "Typed text into ${target ?: "focused input"}" else "Failed to type into ${target ?: "focused input"}")
+                    }
+                }
+                "clear_text" -> {
+                    val ok = svc.performClearText(target)
+                    ok to (if (ok) "Cleared text field" else "No editable field found")
+                }
+                "key" -> {
+                    val keyName = step.optString("key", "enter")
+                    val ok = svc.performNodeKeyAction(keyName, target)
+                    ok to (if (ok) "Executed key '$keyName'" else "Key '$keyName' rejected")
+                }
+                "scroll" -> {
+                    val dir = step.optString("direction", "down")
+                    val ok = svc.performScroll(dir)
+                    ok to (if (ok) "Scrolled $dir" else "Scroll $dir failed")
+                }
+                "back" -> {
+                    val ok = svc.triggerGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                    ok to (if (ok) "Pressed Back" else "Back action failed")
+                }
+                "home" -> {
+                    val ok = svc.triggerGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                    ok to (if (ok) "Pressed Home" else "Home action failed")
+                }
+                "launch_app" -> {
+                    val appName = step.optString("app", target.orEmpty())
+                    val r = handleLaunchApp(JSONObject().put("app", appName))
+                    r.success to r.text
+                }
+                "wait" -> {
+                    val ms = step.optLong("duration_ms", 300L).coerceIn(30L, 10_000L)
+                    delay(ms)
+                    true to "Waited ${ms}ms"
+                }
+                "wait_for" -> {
+                    val query = text ?: target.orEmpty()
+                    val timeout = step.optLong("timeout_ms", 4000L)
+                    val found = svc.waitForElement(textQuery = query, viewIdQuery = viewId.orEmpty(), timeoutMs = timeout)
+                    if (found != null) true to "Found ${found.refId} (${found.text.ifBlank { found.contentDesc }})"
+                    else false to "Timed out waiting for '${query.ifBlank { viewId.orEmpty() }}'"
+                }
+                else -> false to "Unknown batch action '$action'"
+            }
+
+            stepResults.put(
+                JSONObject().apply {
+                    put("step", i + 1)
+                    put("action", action)
+                    put("success", stepOk)
+                    put("ms", (System.currentTimeMillis() - stepStart).coerceAtLeast(1L))
+                    put("message", stepMsg)
                 }
             )
+
+            if (!stepOk) {
+                allSucceeded = false
+                if (stopOnError) break
+            } else if (i < stepLimit - 1 && action != "wait" && action != "wait_for") {
+                svc.awaitUiSettle(minWaitMs = 45L, maxWaitMs = settleMaxMs, quietWindowMs = 45L)
+            }
         }
 
-        val ok = when {
-            doubleTap -> svc.performDoubleTap(coords.first, coords.second)
-            else -> svc.performTap(coords.first, coords.second, duration)
+        val payload = JSONObject().apply {
+            put("success", allSucceeded)
+            put("steps_executed", stepResults.length())
+            put("total_ms", (System.currentTimeMillis() - batchStartMs).coerceAtLeast(1L))
+            put("results", stepResults)
         }
-        val label = when {
-            doubleTap -> "Double-tapped"
-            longPress -> "Long-pressed"
-            else -> "Tapped"
+        if (returnScreenState) {
+            appendPostActionScreenState(svc, payload, maxWaitMs = settleMaxMs)
         }
-        return ToolExecutionResult(
-            success = ok,
-            text = if (ok) {
-                "$label at (${coords.first.toInt()}, ${coords.second.toInt()})" +
-                    if (target.isNotEmpty()) " [$target]" else ""
-            } else {
-                "Gesture dispatch failed at (${coords.first.toInt()}, ${coords.second.toInt()})."
+        return ToolExecutionResult(allSucceeded, payload.toString())
+    }
+
+    private suspend fun handleInjectGesture(args: JSONObject): ToolExecutionResult {
+        val svc = requireA11y() ?: return missingA11yResult()
+        val (dw, dh) = svc.getDisplayDimensions()
+        val gestureType = args.optString("gesture_type", "").trim().lowercase()
+        if (gestureType.isEmpty()) {
+            return ToolExecutionResult(
+                false,
+                "Parameter 'gesture_type' is required (tap, double_tap, long_press, swipe, fling, drag, pinch_in, pinch_out, custom_path)."
+            )
+        }
+        val normalized = args.optBoolean("normalized", false)
+        val target = args.optString("target", "").trim().ifBlank { null }
+        val fromTarget = args.optString("from_target", "").trim().ifBlank { null }
+        val toTarget = args.optString("to_target", "").trim().ifBlank { null }
+        val returnScreenState = args.optBoolean("return_screen_state", false)
+
+        fun resolvePoint(targetRef: String?, xKey: String, yKey: String): Pair<Float, Float>? {
+            if (!targetRef.isNullOrBlank()) {
+                return svc.resolveNodeCenter(targetRef)?.let { it.first.toFloat() to it.second.toFloat() }
             }
+            if (args.has(xKey) && args.has(yKey)) {
+                val px = svc.resolveCoordinate(args.optDouble(xKey).toFloat(), dw, normalized)
+                val py = svc.resolveCoordinate(args.optDouble(yKey).toFloat(), dh, normalized)
+                return px to py
+            }
+            return null
+        }
+
+        val payload = JSONObject().apply {
+            put("gesture_type", gestureType)
+            put("normalized_input", normalized)
+            put("screen_dimensions", "${dw}x${dh}")
+        }
+
+        val ok: Boolean = when (gestureType) {
+            "tap", "long_press", "double_tap" -> {
+                val defaultDur = if (gestureType == "long_press") 700L else 85L
+                val dur = if (args.has("duration_ms")) args.optLong("duration_ms") else defaultDur
+                if (target != null) {
+                    val clickType = when (gestureType) {
+                        "double_tap" -> "double_tap"
+                        "long_press" -> "long_click"
+                        else -> "click"
+                    }
+                    val res = svc.clickAccessibilityNode(
+                        target = target,
+                        clickType = clickType,
+                        strategy = "gesture",
+                        durationMs = dur
+                    )
+                    res.x?.let { payload.put("x", it) }
+                    res.y?.let { payload.put("y", it) }
+                    payload.put("duration_ms", dur)
+                    payload.put("target", target)
+                    payload.put("message", res.message)
+                    res.success
+                } else {
+                    val pt = resolvePoint(null, "x", "y")
+                        ?: return ToolExecutionResult(
+                            false,
+                            "Provide 'target' (@nodeId/text/view_id) or numeric 'x' and 'y' for $gestureType."
+                        )
+                    val dispatched = when (gestureType) {
+                        "double_tap" -> svc.performDoubleTap(pt.first, pt.second)
+                        else -> svc.performTap(pt.first, pt.second, dur)
+                    }
+                    payload.put("x", pt.first.toInt())
+                    payload.put("y", pt.second.toInt())
+                    payload.put("duration_ms", dur)
+                    payload.put(
+                        "message",
+                        if (dispatched) "Injected $gestureType at (${pt.first.toInt()}, ${pt.second.toInt()})"
+                        else "Gesture $gestureType failed at (${pt.first.toInt()}, ${pt.second.toInt()})."
+                    )
+                    dispatched
+                }
+            }
+
+            "swipe", "fling" -> {
+                val defaultDur = if (gestureType == "fling") 120L else 320L
+                val dur = if (args.has("duration_ms")) args.optLong("duration_ms") else defaultDur
+                val hasExplicitFromTo = (fromTarget != null || (args.has("start_x") && args.has("start_y"))) &&
+                    (toTarget != null || (args.has("end_x") && args.has("end_y")))
+
+                if (hasExplicitFromTo) {
+                    val startPt = resolvePoint(fromTarget, "start_x", "start_y")
+                        ?: return ToolExecutionResult(false, "Could not resolve start point for $gestureType.")
+                    val endPt = resolvePoint(toTarget, "end_x", "end_y")
+                        ?: return ToolExecutionResult(false, "Could not resolve end point for $gestureType.")
+                    val dispatched = svc.performSwipe(startPt.first, startPt.second, endPt.first, endPt.second, dur)
+                    payload.put("start_x", startPt.first.toInt())
+                    payload.put("start_y", startPt.second.toInt())
+                    payload.put("end_x", endPt.first.toInt())
+                    payload.put("end_y", endPt.second.toInt())
+                    payload.put("duration_ms", dur)
+                    if (fromTarget != null) payload.put("from_target", fromTarget)
+                    if (toTarget != null) payload.put("to_target", toTarget)
+                    payload.put(
+                        "message",
+                        if (dispatched) "Injected $gestureType (${startPt.first.toInt()},${startPt.second.toInt()}) -> (${endPt.first.toInt()},${endPt.second.toInt()}) in ${dur}ms."
+                        else "Gesture $gestureType was cancelled or failed."
+                    )
+                    dispatched
+                } else {
+                    val direction = args.optString("direction", "up").trim().lowercase()
+                    val ratio = args.optDouble("distance_ratio", 0.65).toFloat()
+                    val res = svc.performElementSwipe(
+                        target = target,
+                        direction = direction,
+                        distanceRatio = ratio,
+                        durationMs = dur
+                    )
+                    payload.put("direction", direction)
+                    payload.put("distance_ratio", ratio.toDouble())
+                    res.startX?.let { payload.put("start_x", it) }
+                    res.startY?.let { payload.put("start_y", it) }
+                    res.endX?.let { payload.put("end_x", it) }
+                    res.endY?.let { payload.put("end_y", it) }
+                    payload.put("duration_ms", res.durationMs)
+                    res.resolvedTarget?.let { payload.put("target", it) }
+                    payload.put("message", res.message)
+                    res.success
+                }
+            }
+
+            "drag" -> {
+                val startPt = resolvePoint(fromTarget ?: target, "start_x", "start_y")
+                    ?: return ToolExecutionResult(false, "Provide from_target (or start_x/start_y) for drag gesture.")
+                val endPt = resolvePoint(toTarget, "end_x", "end_y")
+                    ?: return ToolExecutionResult(false, "Provide to_target (or end_x/end_y) for drag gesture.")
+                val totalMs = args.optLong("duration_ms", 900L)
+                val holdMs = args.optLong("hold_ms", (totalMs * 0.4).toLong().coerceIn(150L, 1500L))
+                val dragMs = (totalMs - holdMs).coerceAtLeast(200L)
+                val dispatched = svc.performDragAndDrop(
+                    startPt.first, startPt.second,
+                    endPt.first, endPt.second,
+                    holdMs = holdMs,
+                    dragMs = dragMs
+                )
+                payload.put("start_x", startPt.first.toInt())
+                payload.put("start_y", startPt.second.toInt())
+                payload.put("end_x", endPt.first.toInt())
+                payload.put("end_y", endPt.second.toInt())
+                payload.put("hold_ms", holdMs)
+                payload.put("drag_ms", dragMs)
+                payload.put(
+                    "message",
+                    if (dispatched) "Injected drag (${startPt.first.toInt()},${startPt.second.toInt()}) -> (${endPt.first.toInt()},${endPt.second.toInt()})."
+                    else "Drag gesture failed."
+                )
+                dispatched
+            }
+
+            "pinch_in", "pinch_out" -> {
+                val center = resolvePoint(target, "x", "y") ?: (dw * 0.5f to dh * 0.5f)
+                val zoomIn = gestureType == "pinch_in"
+                val span = args.optDouble("span_px", 260.0).toFloat().coerceIn(80f, 600f)
+                val dur = args.optLong("duration_ms", 420L)
+                val dispatched = svc.performPinchZoom(center.first, center.second, zoomIn, span, dur)
+                payload.put("x", center.first.toInt())
+                payload.put("y", center.second.toInt())
+                payload.put("span_px", span.toDouble())
+                payload.put("duration_ms", dur)
+                payload.put(
+                    "message",
+                    if (dispatched) "Injected $gestureType at (${center.first.toInt()}, ${center.second.toInt()})."
+                    else "Pinch gesture $gestureType failed."
+                )
+                dispatched
+            }
+
+            "custom_path" -> {
+                val strokesJson = args.optJSONArray("strokes")
+                    ?: return ToolExecutionResult(false, "Parameter 'strokes' is required when gesture_type='custom_path'.")
+                val specs = mutableListOf<GestureStrokeSpec>()
+                for (i in 0 until strokesJson.length()) {
+                    val sObj = strokesJson.optJSONObject(i) ?: continue
+                    val ptsArr = sObj.optJSONArray("points") ?: continue
+                    val points = mutableListOf<GesturePoint>()
+                    for (j in 0 until ptsArr.length()) {
+                        val pObj = ptsArr.optJSONObject(j) ?: continue
+                        if (pObj.has("x") && pObj.has("y")) {
+                            val px = svc.resolveCoordinate(pObj.optDouble("x").toFloat(), dw, normalized)
+                            val py = svc.resolveCoordinate(pObj.optDouble("y").toFloat(), dh, normalized)
+                            points.add(GesturePoint(px, py))
+                        }
+                    }
+                    if (points.isNotEmpty()) {
+                        specs.add(
+                            GestureStrokeSpec(
+                                points = points,
+                                startTimeMs = sObj.optLong("start_time_ms", 0L),
+                                durationMs = sObj.optLong("duration_ms", 300L)
+                            )
+                        )
+                    }
+                }
+                if (specs.isEmpty()) {
+                    return ToolExecutionResult(false, "Each stroke in 'strokes' must include at least one {x, y} point.")
+                }
+                val dispatched = svc.performCustomGesture(specs)
+                payload.put("stroke_count", specs.size)
+                payload.put(
+                    "message",
+                    if (dispatched) "Injected custom multi-stroke gesture with ${specs.size} stroke(s)."
+                    else "Custom gesture injection was cancelled or failed."
+                )
+                dispatched
+            }
+
+            else -> return ToolExecutionResult(false, "Unsupported gesture_type '$gestureType'.")
+        }
+
+        payload.put("success", ok)
+        if (returnScreenState) {
+            appendPostActionScreenState(svc, payload)
+        }
+        return ToolExecutionResult(ok, payload.toString())
+    }
+
+    private suspend fun appendPostActionScreenState(
+        svc: RemoteControlAccessibilityService,
+        payload: JSONObject,
+        maxWaitMs: Long = 180L
+    ) {
+        svc.awaitUiSettle(minWaitMs = 45L, maxWaitMs = maxWaitMs, quietWindowMs = 45L)
+        val snapshot = svc.readScreenTree(TokenOptimizationLevel.BALANCED, includeAllWindows = true)
+        payload.put("foreground_app", snapshot.packageName)
+        payload.put("compact_screen_tree", snapshot.compactText)
+    }
+
+    private suspend fun handleTap(args: JSONObject, longPress: Boolean, doubleTap: Boolean): ToolExecutionResult {
+        val svc = requireA11y() ?: return missingA11yResult()
+        val (dw, dh) = svc.getDisplayDimensions()
+        val target = args.optString("target", "").trim().ifBlank { null }
+        val viewId = args.optString("view_id", "").trim().ifBlank { null }
+        val normalized = args.optBoolean("normalized", false)
+        val strategy = args.optString("strategy", "auto").trim().lowercase()
+        val x = if (args.has("x")) svc.resolveCoordinate(args.optDouble("x").toFloat(), dw, normalized).toInt() else null
+        val y = if (args.has("y")) svc.resolveCoordinate(args.optDouble("y").toFloat(), dh, normalized).toInt() else null
+        val duration = if (longPress) args.optLong("duration_ms", 700L) else 85L
+
+        val clickType = when {
+            doubleTap -> "double_tap"
+            longPress -> "long_click"
+            else -> "click"
+        }
+        val res = svc.clickAccessibilityNode(
+            target = target,
+            viewId = viewId,
+            x = x,
+            y = y,
+            clickType = clickType,
+            strategy = strategy,
+            durationMs = duration
+        )
+        return ToolExecutionResult(
+            success = res.success,
+            text = res.message
         )
     }
 
     private suspend fun handleSwipe(args: JSONObject): ToolExecutionResult {
         val svc = requireA11y() ?: return missingA11yResult()
         val (dw, dh) = svc.getDisplayDimensions()
-        val w = dw.toFloat()
-        val h = dh.toFloat()
         val duration = args.optLong("duration_ms", 320L)
+        val normalized = args.optBoolean("normalized", false)
+        val target = args.optString("target", "").trim().ifBlank { null }
+        val fromTarget = args.optString("from_target", "").trim().ifBlank { null }
+        val toTarget = args.optString("to_target", "").trim().ifBlank { null }
 
-        val (sx, sy, ex, ey) = if (args.has("start_x") && args.has("start_y") && args.has("end_x") && args.has("end_y")) {
-            listOf(
-                args.optDouble("start_x").toFloat(),
-                args.optDouble("start_y").toFloat(),
-                args.optDouble("end_x").toFloat(),
-                args.optDouble("end_y").toFloat()
-            )
-        } else {
-            when (args.optString("direction", "up").lowercase()) {
-                "down" -> listOf(w * 0.5f, h * 0.25f, w * 0.5f, h * 0.78f)
-                "left" -> listOf(w * 0.85f, h * 0.5f, w * 0.15f, h * 0.5f)
-                "right" -> listOf(w * 0.15f, h * 0.5f, w * 0.85f, h * 0.5f)
-                else -> listOf(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.25f)
+        val hasExplicitCoords = args.has("start_x") && args.has("start_y") && args.has("end_x") && args.has("end_y")
+        if (hasExplicitCoords || (fromTarget != null && toTarget != null)) {
+            val startPt = if (fromTarget != null) {
+                svc.resolveNodeCenter(fromTarget)?.let { it.first.toFloat() to it.second.toFloat() }
+                    ?: return ToolExecutionResult(false, "Could not resolve from_target '$fromTarget'.")
+            } else {
+                svc.resolveCoordinate(args.optDouble("start_x").toFloat(), dw, normalized) to
+                    svc.resolveCoordinate(args.optDouble("start_y").toFloat(), dh, normalized)
             }
+            val endPt = if (toTarget != null) {
+                svc.resolveNodeCenter(toTarget)?.let { it.first.toFloat() to it.second.toFloat() }
+                    ?: return ToolExecutionResult(false, "Could not resolve to_target '$toTarget'.")
+            } else {
+                svc.resolveCoordinate(args.optDouble("end_x").toFloat(), dw, normalized) to
+                    svc.resolveCoordinate(args.optDouble("end_y").toFloat(), dh, normalized)
+            }
+            val ok = svc.performSwipe(startPt.first, startPt.second, endPt.first, endPt.second, duration)
+            return ToolExecutionResult(
+                success = ok,
+                text = if (ok) "Swiped (${startPt.first.toInt()},${startPt.second.toInt()}) -> (${endPt.first.toInt()},${endPt.second.toInt()}) in ${duration}ms"
+                else "Swipe gesture cancelled or failed."
+            )
         }
 
-        val ok = svc.performSwipe(sx, sy, ex, ey, duration)
+        val direction = args.optString("direction", "up")
+        val distanceRatio = args.optDouble("distance_ratio", 0.65).toFloat()
+        val res = svc.performElementSwipe(
+            target = target,
+            direction = direction,
+            distanceRatio = distanceRatio,
+            durationMs = duration
+        )
         return ToolExecutionResult(
-            success = ok,
-            text = if (ok) "Swiped (${sx.toInt()},${sy.toInt()}) -> (${ex.toInt()},${ey.toInt()}) in ${duration}ms"
-            else "Swipe gesture cancelled or failed."
+            success = res.success,
+            text = res.message
         )
     }
 
@@ -642,42 +1137,36 @@ class McpToolExecutor(private val context: Context) {
         val actionSummary = when (action) {
             "inspect", "read" -> "Inspected live screen tree"
             "tap", "click" -> {
-                val ok = when {
-                    target != null -> {
-                        val coords = svc.resolveNodeCenter(target)
-                        if (coords != null) {
-                            svc.performTap(coords.first.toFloat(), coords.second.toFloat(), 75L)
-                        } else {
-                            svc.performNodeAction("click", target)
-                        }
-                    }
-                    x != null && y != null -> svc.performTap(x, y, 75L)
-                    else -> false
-                }
-                if (ok) "Live tapped ${target ?: "($x, $y)"}" else "Live tap failed on ${target ?: "($x, $y)"}"
+                val res = svc.clickAccessibilityNode(
+                    target = target,
+                    x = x?.toInt(),
+                    y = y?.toInt(),
+                    clickType = "click",
+                    strategy = args.optString("strategy", "auto")
+                )
+                if (res.success) "Live clicked ${target ?: "(${res.x}, ${res.y})"} (${res.strategyUsed})" else res.message
             }
             "double_tap" -> {
-                val ok = when {
-                    target != null -> {
-                        val coords = svc.resolveNodeCenter(target)
-                        if (coords != null) svc.performDoubleTap(coords.first.toFloat(), coords.second.toFloat()) else false
-                    }
-                    x != null && y != null -> svc.performDoubleTap(x, y)
-                    else -> false
-                }
-                if (ok) "Live double-tapped ${target ?: "($x, $y)"}" else "Live double-tap failed"
+                val res = svc.clickAccessibilityNode(
+                    target = target,
+                    x = x?.toInt(),
+                    y = y?.toInt(),
+                    clickType = "double_tap",
+                    strategy = "gesture"
+                )
+                if (res.success) "Live double-tapped ${target ?: "(${res.x}, ${res.y})"}" else res.message
             }
             "long_press" -> {
                 val dur = args.optLong("duration_ms", 700L)
-                val ok = when {
-                    target != null -> {
-                        val coords = svc.resolveNodeCenter(target)
-                        if (coords != null) svc.performTap(coords.first.toFloat(), coords.second.toFloat(), dur) else false
-                    }
-                    x != null && y != null -> svc.performTap(x, y, dur)
-                    else -> false
-                }
-                if (ok) "Live long-pressed ${target ?: "($x, $y)"} for ${dur}ms" else "Live long-press failed"
+                val res = svc.clickAccessibilityNode(
+                    target = target,
+                    x = x?.toInt(),
+                    y = y?.toInt(),
+                    clickType = "long_click",
+                    strategy = args.optString("strategy", "auto"),
+                    durationMs = dur
+                )
+                if (res.success) "Live long-pressed ${target ?: "(${res.x}, ${res.y})"} (${res.strategyUsed})" else res.message
             }
             "type" -> {
                 if (textToType.isEmpty()) {
@@ -703,8 +1192,12 @@ class McpToolExecutor(private val context: Context) {
                 val timeout = args.optLong("timeout_ms", 4000L)
                 val found = svc.waitForElement(textQuery = query, timeoutMs = timeout)
                 if (found != null) {
-                    val ok = svc.performTap(found.centerX.toFloat(), found.centerY.toFloat(), 75L)
-                    if (ok) "Waited and live-tapped '${found.refId}' (${found.text})" else "Found '${found.refId}' but live tap failed"
+                    val res = svc.clickAccessibilityNode(
+                        target = found.refId,
+                        clickType = "click",
+                        strategy = "auto"
+                    )
+                    if (res.success) "Waited and live-clicked '${found.refId}' (${found.text}, ${res.strategyUsed})" else "Found '${found.refId}' but click failed: ${res.message}"
                 } else {
                     "Timed out waiting for '$query'"
                 }
@@ -713,7 +1206,7 @@ class McpToolExecutor(private val context: Context) {
         }
 
         if (action != "inspect" && action != "read") {
-            delay(220L)
+            svc.awaitUiSettle(minWaitMs = 45L, maxWaitMs = 180L, quietWindowMs = 45L)
         }
 
         val snapshot = svc.readScreenTree(TokenOptimizationLevel.BALANCED, includeAllWindows = true)
@@ -746,10 +1239,10 @@ class McpToolExecutor(private val context: Context) {
             put("vision_credits_used", 0)
             put("latency_ms", latencyMs)
             put("mode", "LIVE_ACCESSIBILITY_INTERACTION")
-            put("tip", "To click any element, call live_screen_interact with action='tap' and target='@nodeId' (e.g. '@4'). No screenshots needed!")
+            put("tip", "Use batch_actions to run multiple steps in 1 round-trip, or accessibility_node_click/live_screen_interact with @nodeId.")
         }
 
-        return ToolExecutionResult(true, jsonResult.toString(2))
+        return ToolExecutionResult(true, jsonResult.toString())
     }
 
     private suspend fun handleClickLiveNode(args: JSONObject): ToolExecutionResult {
@@ -757,20 +1250,19 @@ class McpToolExecutor(private val context: Context) {
         val ref = args.optString("ref", args.optString("target", "")).trim()
         if (ref.isEmpty()) return ToolExecutionResult(false, "Parameter 'ref' or 'target' is required (e.g. '@3').")
         val clickType = args.optString("click_type", "tap").lowercase()
-        val coords = svc.resolveNodeCenter(ref)
-        val ok = if (coords != null) {
-            when (clickType) {
-                "double_tap" -> svc.performDoubleTap(coords.first.toFloat(), coords.second.toFloat())
-                "long_press" -> svc.performTap(coords.first.toFloat(), coords.second.toFloat(), 700L)
-                else -> svc.performTap(coords.first.toFloat(), coords.second.toFloat(), 75L)
-            }
-        } else {
-            svc.performNodeAction("click", ref)
-        }
+        val strategy = args.optString("strategy", "auto").lowercase()
+        val res = svc.clickAccessibilityNode(
+            target = ref,
+            clickType = clickType,
+            strategy = strategy
+        )
         return ToolExecutionResult(
-            ok,
-            if (ok) "Live clicked $ref ($clickType) at [${coords?.first ?: "?"}, ${coords?.second ?: "?"}] in real time with 0 vision credits."
-            else "Failed to live click $ref: element not found or not interactable."
+            res.success,
+            if (res.success) {
+                "Live clicked $ref ($clickType, strategy=${res.strategyUsed}) at [${res.x ?: "?"}, ${res.y ?: "?"}] in real time with 0 vision credits."
+            } else {
+                res.message
+            }
         )
     }
 
@@ -806,7 +1298,7 @@ class McpToolExecutor(private val context: Context) {
             put("vision_credits_used", 0)
             put("mode", "LIVE_SCREEN_MAP")
         }
-        return ToolExecutionResult(true, out.toString(2))
+        return ToolExecutionResult(true, out.toString())
     }
 
     private fun handleGlobalAction(action: Int, label: String): ToolExecutionResult {
@@ -976,6 +1468,249 @@ class McpToolExecutor(private val context: Context) {
             timeoutMs = timeoutMs,
             readOnlyMode = cfg.readOnlyMode
         )
+    }
+
+    private fun handleShizukuStatus(): ToolExecutionResult {
+        val st = ShizukuAdbBridge.refreshStatus(context, autoBindIfAuthorized = true)
+        val json = JSONObject().apply {
+            put("shizuku_installed", st.isShizukuInstalled)
+            put("shizuku_running", st.isBinderAlive)
+            put("authorized", st.isPermissionGranted)
+            put("adb_service_bound", st.isServiceBound)
+            put("shizuku_version", st.shizukuVersion)
+            put("privileged_uid", st.privilegedUid)
+            put("privilege_level", st.privilegeLabel)
+            put("ready_for_adb_tools", st.isReadyForAdb)
+            put("message", st.statusMessage)
+        }
+        return ToolExecutionResult(true, json.toString(2))
+    }
+
+    private suspend fun handleShizukuInput(args: JSONObject): ToolExecutionResult {
+        val action = args.optString("action", "").trim().lowercase()
+        val res = when (action) {
+            "tap" -> ShizukuAdbBridge.injectInputTap(args.optInt("x", -1), args.optInt("y", -1))
+            "swipe" -> ShizukuAdbBridge.injectInputSwipe(
+                x1 = args.optInt("start_x", 0),
+                y1 = args.optInt("start_y", 0),
+                x2 = args.optInt("end_x", 0),
+                y2 = args.optInt("end_y", 0),
+                durationMs = args.optInt("duration_ms", 300)
+            )
+            "text" -> ShizukuAdbBridge.injectInputText(args.optString("text", ""))
+            "keyevent" -> ShizukuAdbBridge.injectKeyEvent(
+                rawKey = args.optString("keycode", ""),
+                longPress = args.optBoolean("long_press", false)
+            )
+            else -> return ToolExecutionResult(false, "Unknown shizuku_input action '$action'. Use tap, swipe, text, or keyevent.")
+        }
+        return ToolExecutionResult(res.success, res.formattedOutput())
+    }
+
+    private suspend fun handleShizukuPackageManager(args: JSONObject): ToolExecutionResult {
+        val action = args.optString("action", "list").trim().lowercase()
+        val res = when (action) {
+            "list" -> ShizukuAdbBridge.listPackages(
+                filter = args.optString("filter", "third_party"),
+                query = args.optString("query", "")
+            )
+            "grant_permission" -> ShizukuAdbBridge.grantOrRevokePermission(
+                packageName = args.optString("package_name", ""),
+                permission = args.optString("permission", ""),
+                grant = true
+            )
+            "revoke_permission" -> ShizukuAdbBridge.grantOrRevokePermission(
+                packageName = args.optString("package_name", ""),
+                permission = args.optString("permission", ""),
+                grant = false
+            )
+            "force_stop" -> ShizukuAdbBridge.forceStopPackage(args.optString("package_name", ""))
+            else -> return ToolExecutionResult(false, "Unknown shizuku_package_manager action '$action'.")
+        }
+        return ToolExecutionResult(res.success, res.formattedOutput())
+    }
+
+    private suspend fun handleShizukuSettingsControl(args: JSONObject): ToolExecutionResult {
+        val action = args.optString("action", "get").trim().lowercase()
+        val ns = args.optString("namespace", "global")
+        val key = args.optString("key", "")
+        val res = when (action) {
+            "get" -> ShizukuAdbBridge.getSetting(ns, key)
+            "put" -> ShizukuAdbBridge.putSetting(ns, key, args.optString("value", ""))
+            else -> return ToolExecutionResult(false, "Unknown shizuku_settings_control action '$action'. Use get or put.")
+        }
+        return ToolExecutionResult(res.success, res.formattedOutput())
+    }
+
+    private suspend fun handleShizukuSystemInspect(args: JSONObject): ToolExecutionResult {
+        val target = args.optString("target", "top_activity")
+        val filter = args.optString("filter", "")
+        val res = ShizukuAdbBridge.inspectSystem(target, filter)
+        return ToolExecutionResult(res.success, res.formattedOutput())
+    }
+
+    private suspend fun handleShizukuShell(args: JSONObject): ToolExecutionResult {
+        val command = args.optString("command", "")
+        val timeoutMs = args.optLong("timeout_ms", 12_000L)
+        val res = ShizukuAdbBridge.execValidatedShell(command, timeoutMs)
+        val payload = JSONObject().apply {
+            put("success", res.success)
+            put("exit_code", res.exitCode)
+            put("timed_out", res.timedOut)
+            put("duration_ms", res.durationMs)
+            put("output", res.formattedOutput())
+        }
+        return ToolExecutionResult(res.success, payload.toString(2))
+    }
+
+    // ==================== RECORDED MULTI-TAP GESTURE MACROS ====================
+
+    private suspend fun ensureGestureMacrosLoaded(): List<GestureMacro> {
+        val cached = AppStateRegistry.gestureMacros.value
+        if (cached.isNotEmpty()) return cached
+        val loaded = SettingsRepository(context).loadGestureMacros()
+        if (loaded.isNotEmpty()) AppStateRegistry.setGestureMacros(loaded)
+        return AppStateRegistry.gestureMacros.value
+    }
+
+    private fun resolveGestureMacro(macros: List<GestureMacro>, query: String): GestureMacro? {
+        val clean = query.trim()
+        if (clean.isEmpty()) return null
+        return macros.firstOrNull { it.id.equals(clean, ignoreCase = true) }
+            ?: macros.firstOrNull { it.name.equals(clean, ignoreCase = true) }
+            ?: macros.firstOrNull { it.name.contains(clean, ignoreCase = true) }
+    }
+
+    private suspend fun handleListGestureMacros(args: JSONObject): ToolExecutionResult {
+        val query = args.optString("query", "").trim()
+        val all = ensureGestureMacrosLoaded()
+        val matched = if (query.isBlank()) {
+            all
+        } else {
+            all.filter {
+                it.name.contains(query, ignoreCase = true) ||
+                    it.description.contains(query, ignoreCase = true) ||
+                    it.targetPackage.contains(query, ignoreCase = true)
+            }
+        }
+        val arr = JSONArray()
+        matched.forEach { arr.put(GestureMacroCodec.toMcpJson(it)) }
+        val payload = JSONObject().apply {
+            put("count", matched.size)
+            put("macros", arr)
+            if (matched.isEmpty()) {
+                put("hint", "No saved gesture macros found. Record one in the Gesture Macro Studio on the Control Dashboard or save one using save_gesture_macro.")
+            }
+        }
+        return ToolExecutionResult(true, payload.toString(2))
+    }
+
+    private suspend fun handlePlayGestureMacro(args: JSONObject): ToolExecutionResult {
+        val macroRef = args.optString("macro", "").trim()
+        if (macroRef.isEmpty()) {
+            return ToolExecutionResult(false, "Missing required 'macro' parameter (macro name or ID).")
+        }
+        val macros = ensureGestureMacrosLoaded()
+        val macro = resolveGestureMacro(macros, macroRef)
+            ?: return ToolExecutionResult(
+                false,
+                "Gesture macro '$macroRef' not found. Available macros: ${macros.joinToString { it.name }.ifBlank { "(none saved)" }}"
+            )
+        val repeatOverride = if (args.has("repeat_count")) args.optInt("repeat_count", macro.repeatCount) else null
+        val speedOverride = if (args.has("speed_multiplier")) args.optDouble("speed_multiplier", macro.speedMultiplier.toDouble()).toFloat() else null
+        val launchTarget = args.optBoolean("launch_target_app", false)
+
+        val result = GestureMacroPlayer.play(
+            context = context,
+            macro = macro,
+            repeatOverride = repeatOverride,
+            speedOverride = speedOverride,
+            launchTargetApp = launchTarget
+        )
+        val payload = JSONObject().apply {
+            put("success", result.success)
+            put("macro_id", result.macroId)
+            put("macro_name", result.macroName)
+            put("executed_steps", result.executedSteps)
+            put("total_steps", result.totalSteps)
+            put("repeats_completed", result.repeatsCompleted)
+            put("backend", result.backendUsed)
+            put("duration_ms", result.durationMs)
+            put("message", result.message)
+        }
+        return ToolExecutionResult(result.success, payload.toString(2))
+    }
+
+    private suspend fun handleSaveGestureMacro(args: JSONObject): ToolExecutionResult {
+        val name = args.optString("name", "").trim().take(80)
+        if (name.isEmpty()) {
+            return ToolExecutionResult(false, "Missing required 'name' for gesture macro.")
+        }
+        val stepsArr = args.optJSONArray("steps")
+            ?: return ToolExecutionResult(false, "Missing required 'steps' array.")
+        val parsedSteps = buildList {
+            for (i in 0 until stepsArr.length().coerceAtMost(GestureMacroCodec.MAX_STEPS)) {
+                val obj = stepsArr.optJSONObject(i) ?: continue
+                val sx = obj.optDouble("x", Double.NaN)
+                val sy = obj.optDouble("y", Double.NaN)
+                if (sx.isNaN() || sy.isNaN()) continue
+                val ex = obj.optDouble("end_x", sx).toFloat().coerceIn(0f, 1f)
+                val ey = obj.optDouble("end_y", sy).toFloat().coerceIn(0f, 1f)
+                val type = GestureMacroStepType.fromId(obj.optString("type", "tap"))
+                add(
+                    GestureMacroStep(
+                        index = size + 1,
+                        type = type,
+                        delayBeforeMs = obj.optLong("delay_before_ms", if (size == 0) 0L else 180L).coerceIn(0L, 10_000L),
+                        durationMs = obj.optLong("duration_ms", if (type == GestureMacroStepType.LONG_PRESS) 650L else if (type == GestureMacroStepType.SWIPE) 280L else 85L).coerceIn(40L, 5_000L),
+                        startXNorm = sx.toFloat().coerceIn(0f, 1f),
+                        startYNorm = sy.toFloat().coerceIn(0f, 1f),
+                        endXNorm = ex,
+                        endYNorm = ey,
+                        label = obj.optString("label", "").trim().take(48)
+                    )
+                )
+            }
+        }
+        if (parsedSteps.isEmpty()) {
+            return ToolExecutionResult(false, "No valid gesture steps provided. Each step requires normalized x and y between 0.0 and 1.0.")
+        }
+        val existing = ensureGestureMacrosLoaded().firstOrNull { it.name.equals(name, ignoreCase = true) }
+        val now = System.currentTimeMillis()
+        val macro = GestureMacro(
+            id = existing?.id ?: GestureMacroCodec.sanitizeMacroId(null),
+            name = name,
+            description = args.optString("description", "").trim().take(300),
+            targetPackage = args.optString("target_package", "").trim().take(120),
+            steps = parsedSteps,
+            repeatCount = args.optInt("repeat_count", 1).coerceIn(1, 10),
+            speedMultiplier = args.optDouble("speed_multiplier", 1.0).toFloat().coerceIn(0.25f, 3.0f),
+            syncedToCloud = false,
+            createdAtMs = existing?.createdAtMs ?: now,
+            updatedAtMs = now
+        )
+        val updated = AppStateRegistry.upsertGestureMacro(macro)
+        SettingsRepository(context).saveGestureMacros(updated)
+        return ToolExecutionResult(
+            true,
+            JSONObject().apply {
+                put("saved", true)
+                put("macro", GestureMacroCodec.toMcpJson(macro))
+            }.toString(2)
+        )
+    }
+
+    private suspend fun handleDeleteGestureMacro(args: JSONObject): ToolExecutionResult {
+        val macroRef = args.optString("macro", "").trim()
+        if (macroRef.isEmpty()) {
+            return ToolExecutionResult(false, "Missing required 'macro' parameter (ID or name).")
+        }
+        val macros = ensureGestureMacrosLoaded()
+        val matched = resolveGestureMacro(macros, macroRef)
+            ?: return ToolExecutionResult(false, "Gesture macro '$macroRef' not found.")
+        val updated = AppStateRegistry.removeGestureMacro(matched.id)
+        SettingsRepository(context).saveGestureMacros(updated)
+        return ToolExecutionResult(true, "Deleted gesture macro '${matched.name}' (${matched.id}).")
     }
 
     private fun recordAndReturn(

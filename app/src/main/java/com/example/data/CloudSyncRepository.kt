@@ -78,6 +78,23 @@ class CloudSyncRepository(
         )
     }
 
+    fun observeGestureMacros(userId: String): Flow<List<GestureMacroDoc>> = flow {
+        val uid = requireSignedInUser(userId)
+        val path = "users/$uid/gestureMacros"
+        emitAll(
+            db.collection("users").document(uid).collection("gestureMacros")
+                .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(GestureMacroDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    handleFlowError(error, uid, OperationType.LIST, path)
+                }
+        )
+    }
+
     fun observeAuditLogs(userId: String): Flow<List<CloudAuditLogDoc>> = flow {
         val uid = requireSignedInUser(userId)
         val path = "users/$uid/auditLogs"
@@ -199,6 +216,85 @@ class CloudSyncRepository(
             val uid = requireSignedInUser(userId)
             require(macroId.isNotBlank()) { "Macro ID must not be blank." }
             db.collection("users").document(uid).collection("macros").document(macroId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertGestureMacro(userId: String, macro: GestureMacro): Result<Unit> {
+        val macroId = GestureMacroCodec.sanitizeMacroId(macro.id)
+        val docPath = "users/$userId/gestureMacros/$macroId"
+        return try {
+            val uid = requireSignedInUser(userId)
+            val cleanName = macro.name.trim().take(80)
+            require(cleanName.isNotEmpty()) { "Gesture macro name cannot be empty." }
+            val boundedSteps = macro.steps.take(GestureMacroCodec.MAX_STEPS)
+            require(boundedSteps.isNotEmpty()) { "Gesture macro must contain at least one step." }
+            val encodedSteps = GestureMacroCodec.encodeStepsJson(boundedSteps)
+            require(encodedSteps.length in 2..12_000) { "Gesture macro steps exceed cloud storage size limit." }
+
+            val cleanDesc = macro.description.trim().take(300)
+            val cleanPkg = macro.targetPackage.trim().take(120)
+            val cleanTags = GestureMacroCodec.sanitizeTags(macro.tags)
+            val cleanVoicePhrase = GestureMacroCodec.sanitizeVoicePhrase(macro.voiceTriggerPhrase)
+            val totalDur = macro.totalDurationMs.coerceIn(0L, 300_000L)
+            val repeats = macro.repeatCount.coerceIn(1, 10)
+            val speed = macro.speedMultiplier.toDouble().coerceIn(0.25, 3.0)
+
+            val docRef = db.collection("users").document(uid).collection("gestureMacros").document(macroId)
+            val existingSnap = docRef.get().await()
+            if (existingSnap.exists()) {
+                val updatePayload = mapOf<String, Any>(
+                    "name" to cleanName,
+                    "description" to cleanDesc,
+                    "targetPackage" to cleanPkg,
+                    "tags" to cleanTags,
+                    "voiceTriggerPhrase" to cleanVoicePhrase,
+                    "stepsJson" to encodedSteps,
+                    "stepCount" to boundedSteps.size,
+                    "totalDurationMs" to totalDur,
+                    "repeatCount" to repeats,
+                    "speedMultiplier" to speed,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.update(updatePayload).await()
+            } else {
+                val createPayload = mapOf<String, Any>(
+                    "userId" to uid,
+                    "name" to cleanName,
+                    "description" to cleanDesc,
+                    "targetPackage" to cleanPkg,
+                    "tags" to cleanTags,
+                    "voiceTriggerPhrase" to cleanVoicePhrase,
+                    "stepsJson" to encodedSteps,
+                    "stepCount" to boundedSteps.size,
+                    "totalDurationMs" to totalDur,
+                    "repeatCount" to repeats,
+                    "speedMultiplier" to speed,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(createPayload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteGestureMacro(userId: String, macroId: String): Result<Unit> {
+        val docPath = "users/$userId/gestureMacros/$macroId"
+        return try {
+            val uid = requireSignedInUser(userId)
+            require(macroId.isNotBlank()) { "Gesture macro ID must not be blank." }
+            db.collection("users").document(uid).collection("gestureMacros").document(macroId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

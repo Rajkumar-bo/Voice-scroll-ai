@@ -168,6 +168,80 @@
         "tokensSaved",
         "createdAt"
       ]
+    },
+    "GestureMacro": {
+      "title": "GestureMacro",
+      "description": "Recorded multi-tap and swipe touch gesture sequence saved as a reusable AI agent macro.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID matching parent path."
+        },
+        "name": {
+          "type": "string",
+          "description": "Macro name (1 to 80 characters)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional macro description (0 to 300 characters)."
+        },
+        "targetPackage": {
+          "type": "string",
+          "description": "Optional target Android package ID (0 to 120 characters)."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Optional bounded list (max 8) of custom category tags (1 to 28 characters each)."
+        },
+        "voiceTriggerPhrase": {
+          "type": "string",
+          "description": "Optional custom spoken trigger phrase for hands-free voice macro recognition (0 to 60 characters)."
+        },
+        "stepsJson": {
+          "type": "string",
+          "description": "Compact JSON array of normalized touch gesture steps (2 to 12000 characters)."
+        },
+        "stepCount": {
+          "type": "integer",
+          "description": "Number of recorded gesture steps (1 to 30)."
+        },
+        "totalDurationMs": {
+          "type": "integer",
+          "description": "Total macro playback duration in milliseconds (0 to 300000)."
+        },
+        "repeatCount": {
+          "type": "integer",
+          "description": "Default repeat count (1 to 10)."
+        },
+        "speedMultiplier": {
+          "type": "number",
+          "description": "Default playback speed multiplier (0.25 to 3.0)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "description",
+        "targetPackage",
+        "stepsJson",
+        "stepCount",
+        "totalDurationMs",
+        "repeatCount",
+        "speedMultiplier",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -178,6 +252,10 @@
     "/users/{userId}/macros/{macroId}": {
       "schema": { "$ref": "#/entities/AutomationMacro" },
       "description": "Per-user saved AI/MCP automation macros synced across devices."
+    },
+    "/users/{userId}/gestureMacros/{macroId}": {
+      "schema": { "$ref": "#/entities/GestureMacro" },
+      "description": "Per-user recorded multi-tap touch gesture macros synced across devices."
     },
     "/users/{userId}/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/CloudAuditLog" },

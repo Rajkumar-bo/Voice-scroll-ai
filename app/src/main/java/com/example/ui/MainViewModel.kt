@@ -32,11 +32,20 @@ import com.example.data.CloudUiState
 import com.example.data.DeviceDownloadEntry
 import com.example.data.DeviceReadiness
 import com.example.data.DownloadsRenderer3DConfig
+import com.example.data.GestureMacro
+import com.example.data.GestureMacroCodec
+import com.example.data.GestureMacroPlaybackState
+import com.example.data.GestureMacroRunRecord
+import com.example.data.GestureMacroStep
+import com.example.data.GestureMacroTimelineOps
+import com.example.data.MacroLatencyThresholdDefaults
 import com.example.data.MountedPhoneFile
 import com.example.data.MountedPhoneFolder
 import com.example.data.OAuthClientType
 import com.example.data.OAuthScope
 import com.example.data.OAuthSecurityPolicy
+import com.example.data.OAuthTokenAlert
+import com.example.data.OAuthTokenAlertSeverity
 import com.example.data.PiiCategory
 import com.example.data.ServerConfig
 import com.example.data.SettingsRepository
@@ -63,17 +72,23 @@ import com.example.security.OAuthManager
 import com.example.security.PiiPrivacyEngine
 import com.example.service.AccessibilityNodeInspector
 import com.example.service.GestureFeedbackEngine
+import com.example.service.GestureMacroJsonExporter
+import com.example.service.GestureMacroPlayer
 import com.example.service.GesturePoint
 import com.example.service.GestureStrokeSpec
 import com.example.service.GestureVisualEvent
 import com.example.service.GestureVisualStatus
 import com.example.service.GestureVisualType
 import com.example.service.IndexedUiNode
+import com.example.service.VoiceMacroRecognizer
+import com.example.service.VoiceMacroUiState
 import com.example.service.McpServerService
 import com.example.service.RemoteControlAccessibilityService
 import com.example.service.RemoteNotificationListenerService
 import com.example.service.ScreenSnapshot
 import com.example.service.ServerPersistenceHelper
+import com.example.shizuku.ShizukuAdbBridge
+import com.example.shizuku.ShizukuBridgeState
 import com.example.update.AppUpdateChecker
 import com.example.update.UpdateCheckState
 import com.example.vfs.SandboxedVfsService
@@ -157,6 +172,17 @@ class MainViewModel(
     private val aiOrchestrator = AiAgentOrchestrator(toolExecutor)
     private val vfsService = SandboxedVfsService.getInstance(appContext)
     private val workspaceFileManager = WorkspaceFileManager(appContext)
+    private val voiceMacroRecognizer = VoiceMacroRecognizer(
+        context = appContext,
+        getMacros = { AppStateRegistry.gestureMacros.value },
+        isReadOnlyMode = { config.value.readOnlyMode },
+        isPlaybackActive = { AppStateRegistry.gestureMacroPlayback.value.isPlaying },
+        onTriggerMacro = { macro, repeatOverride, _, _ ->
+            playGestureMacro(macro = macro, repeatOverride = repeatOverride)
+        },
+        onStopPlayback = { stopGestureMacroPlayback() }
+    )
+    val voiceMacroState: StateFlow<VoiceMacroUiState> = voiceMacroRecognizer.state
 
     val config = AppStateRegistry.config
     val runtimeStats = AppStateRegistry.runtimeStats
@@ -164,7 +190,16 @@ class MainViewModel(
     val pendingApprovals = AppStateRegistry.pendingApprovals
     val authorizedClients = AppStateRegistry.authorizedClients
     val registeredOAuthClients = AppStateRegistry.registeredOAuthClients
+    val oauthReauthNotices = AppStateRegistry.oauthReauthNotices
     val accessibilityTelemetry = AppStateRegistry.accessibilityTelemetry
+
+    private val _selectedSecuritySubTab = MutableStateFlow(0)
+    val selectedSecuritySubTab: StateFlow<Int> = _selectedSecuritySubTab.asStateFlow()
+
+    private val _oauthTokenAlerts = MutableStateFlow<List<OAuthTokenAlert>>(emptyList())
+    val oauthTokenAlerts: StateFlow<List<OAuthTokenAlert>> = _oauthTokenAlerts.asStateFlow()
+
+    private val dismissedOAuthAlertKeys = MutableStateFlow<Set<String>>(emptySet())
     val gestureVisualEvents = AppStateRegistry.gestureVisualEvents
     val latestScreenSnapshot = AppStateRegistry.latestScreenSnapshot
     val workflowRuns = AppStateRegistry.workflowRuns
@@ -356,7 +391,26 @@ class MainViewModel(
 
     private val syncedAuditLogIds = mutableSetOf<String>()
 
+    val shizukuState: StateFlow<ShizukuBridgeState> = ShizukuAdbBridge.state
+
+    val gestureMacros: StateFlow<List<GestureMacro>> = AppStateRegistry.gestureMacros
+    val gestureMacroPlayback: StateFlow<GestureMacroPlaybackState> = AppStateRegistry.gestureMacroPlayback
+    val gestureMacroRunHistory: StateFlow<List<GestureMacroRunRecord>> = AppStateRegistry.gestureMacroRunHistory
+
+    private val _showGestureMacroRecorder = MutableStateFlow(false)
+    val showGestureMacroRecorder: StateFlow<Boolean> = _showGestureMacroRecorder.asStateFlow()
+
+    private val _editingTimelineMacro = MutableStateFlow<GestureMacro?>(null)
+    val editingTimelineMacro: StateFlow<GestureMacro?> = _editingTimelineMacro.asStateFlow()
+
+    private val _exportingGestureMacros = MutableStateFlow<List<GestureMacro>?>(null)
+    val exportingGestureMacros: StateFlow<List<GestureMacro>?> = _exportingGestureMacros.asStateFlow()
+
+    private val _macroTransferFeedback = MutableStateFlow<String?>(null)
+    val macroTransferFeedback: StateFlow<String?> = _macroTransferFeedback.asStateFlow()
+
     init {
+        ShizukuAdbBridge.initialize(appContext)
         viewModelScope.launch {
             val loaded = settingsRepo.ensureInitialized()
             val persistedDownloads = withContext(Dispatchers.IO) {
@@ -370,6 +424,18 @@ class MainViewModel(
             }
             if (persistedHistory.isNotEmpty()) {
                 AppStateRegistry.setTermuxCommandHistory(persistedHistory)
+            }
+            val persistedGestureMacros = withContext(Dispatchers.IO) {
+                settingsRepo.loadGestureMacros()
+            }
+            if (persistedGestureMacros.isNotEmpty()) {
+                AppStateRegistry.setGestureMacros(persistedGestureMacros)
+            }
+            val persistedRunHistory = withContext(Dispatchers.IO) {
+                settingsRepo.loadGestureMacroRunHistory()
+            }
+            if (persistedRunHistory.isNotEmpty()) {
+                AppStateRegistry.setGestureMacroRunHistory(persistedRunHistory)
             }
             OAuthManager.loadPersistedClients(settingsRepo.loadOAuthClients())
             AppStateRegistry.updateRuntimeStats { it.copy(localIp = McpServerService.discoverLocalIpv4()) }
@@ -411,6 +477,8 @@ class MainViewModel(
                 runPrivacySandbox(_privacySandbox.value.sampleInput, latest)
             }
         }
+
+        startOAuthTokenExpiryMonitor()
 
         val repo = cloudRepository
         val uid = currentUserId?.takeIf { it.isNotBlank() }
@@ -455,6 +523,32 @@ class MainViewModel(
                         }
                     }
                 }
+            }
+
+            // Sync recorded multi-tap touch gesture macros from Firestore
+            viewModelScope.launch {
+                repo.observeGestureMacros(uid)
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        _cloudSyncError.value = (firestoreError ?: error).message
+                    }
+                    .collect { cloudDocs ->
+                        val cloudMacros = cloudDocs.mapNotNull { GestureMacroCodec.fromFirestoreDoc(it) }
+                        val cloudIds = cloudMacros.map { it.id }.toSet()
+                        val localUnsynced = AppStateRegistry.gestureMacros.value.filter {
+                            !it.syncedToCloud && it.id !in cloudIds
+                        }
+                        val merged = (cloudMacros + localUnsynced)
+                            .sortedByDescending { it.updatedAtMs }
+                            .take(GestureMacroCodec.MAX_MACROS)
+                        AppStateRegistry.setGestureMacros(merged)
+                        withContext(Dispatchers.IO) {
+                            settingsRepo.saveGestureMacros(merged)
+                        }
+                    }
             }
         }
 
@@ -622,6 +716,15 @@ class MainViewModel(
             previousTabDestination = current
         }
         _selectedDestination.value = AppDestination.SECURITY
+    }
+
+    fun selectSecuritySubTab(index: Int) {
+        _selectedSecuritySubTab.value = index.coerceIn(0, 2)
+    }
+
+    fun openSecuritySessionsTab() {
+        _selectedSecuritySubTab.value = 2
+        openSecurityScreen()
     }
 
     fun closeSecurityScreen() {
@@ -804,6 +907,7 @@ class MainViewModel(
             batteryOptimizationIgnored = batteryExempt,
             postNotificationsGranted = postNotifGranted
         )
+        ShizukuAdbBridge.refreshStatus(appContext, autoBindIfAuthorized = true)
     }
 
     fun openAccessibilityInspector() {
@@ -1475,6 +1579,31 @@ class MainViewModel(
         updateDownloadsRenderer3D(DownloadsRenderer3DConfig())
     }
 
+    fun updateMacroLatencyThresholds(
+        enabled: Boolean,
+        warningMs: Long,
+        criticalMs: Long
+    ) {
+        val (safeWarn, safeCrit) = MacroLatencyThresholdDefaults.normalize(warningMs, criticalMs)
+        viewModelScope.launch {
+            settingsRepo.saveConfig { cfg ->
+                cfg.copy(
+                    macroLatencyWarningEnabled = enabled,
+                    macroLatencyWarningMs = safeWarn,
+                    macroLatencyCriticalMs = safeCrit
+                )
+            }
+        }
+    }
+
+    fun resetMacroLatencyThresholds() {
+        updateMacroLatencyThresholds(
+            enabled = true,
+            warningMs = MacroLatencyThresholdDefaults.DEFAULT_WARNING_MS,
+            criticalMs = MacroLatencyThresholdDefaults.DEFAULT_CRITICAL_MS
+        )
+    }
+
     // ==================== WHOLE-PHONE TERMUX & MOUNTED SHELL BRIDGE ====================
 
     fun toggleTermuxBridgeEnabled(enabled: Boolean) {
@@ -1511,6 +1640,377 @@ class MainViewModel(
         if (status.autoMonitorEnabled && config.value.termuxBridge.enabled) {
             checkTermuxBridgeStatus()
         }
+    }
+
+    fun refreshShizukuStatus() {
+        ShizukuAdbBridge.refreshStatus(appContext, autoBindIfAuthorized = true)
+    }
+
+    fun requestShizukuPermission() {
+        val msg = ShizukuAdbBridge.requestPermission(appContext)
+        ShizukuAdbBridge.recordActionOutput(msg)
+    }
+
+    fun openShizukuManager() {
+        val opened = ShizukuAdbBridge.openShizukuManager(appContext)
+        if (!opened) {
+            ShizukuAdbBridge.recordActionOutput("Unable to open Shizuku. Install Shizuku from Play Store or GitHub first.")
+        }
+    }
+
+    fun boostPermissionsWithShizuku() {
+        if (config.value.readOnlyMode) {
+            ShizukuAdbBridge.recordActionOutput("Blocked: Disable Read-Only Mode first to apply ADB-level permission boost.")
+            return
+        }
+        viewModelScope.launch {
+            ShizukuAdbBridge.boostRemoteMcpWithShizuku(appContext)
+            refreshReadiness()
+        }
+    }
+
+    fun runShizukuQuickInspect(target: String) {
+        viewModelScope.launch {
+            ShizukuAdbBridge.setBusy(true)
+            val result = if (target == "apps") {
+                ShizukuAdbBridge.listPackages(filter = "third_party")
+            } else {
+                ShizukuAdbBridge.inspectSystem(target = target)
+            }
+            val header = "[ADB $target • exit=${result.exitCode} • ${result.durationMs}ms]"
+            ShizukuAdbBridge.recordActionOutput("$header\n${result.formattedOutput().take(4000)}")
+        }
+    }
+
+    fun runShizukuAdbShell(command: String) {
+        val trimmed = command.trim()
+        if (trimmed.isEmpty()) return
+        if (config.value.readOnlyMode) {
+            ShizukuAdbBridge.recordActionOutput("Blocked: Disable Read-Only Mode to execute custom ADB shell commands.")
+            return
+        }
+        viewModelScope.launch {
+            ShizukuAdbBridge.setBusy(true)
+            val result = ShizukuAdbBridge.execValidatedShell(trimmed)
+            val header = "$ $trimmed\n[exit=${result.exitCode} • ${result.durationMs}ms]"
+            ShizukuAdbBridge.recordActionOutput("$header\n${result.formattedOutput().take(4000)}")
+        }
+    }
+
+    fun clearShizukuOutput() {
+        ShizukuAdbBridge.clearLastActionOutput()
+    }
+
+    fun openGestureMacroRecorder() {
+        if (RemoteControlAccessibilityService.instance != null) {
+            scanLiveAccessibilityNodes()
+        }
+        _showGestureMacroRecorder.value = true
+    }
+
+    fun closeGestureMacroRecorder() {
+        _showGestureMacroRecorder.value = false
+    }
+
+    fun saveGestureMacro(
+        name: String,
+        description: String,
+        targetPackage: String,
+        tags: List<String> = emptyList(),
+        voiceTriggerPhrase: String = "",
+        steps: List<GestureMacroStep>,
+        repeatCount: Int,
+        speedMultiplier: Float
+    ) {
+        val cleanName = name.trim().take(80)
+        val boundedSteps = steps.take(GestureMacroCodec.MAX_STEPS)
+        if (cleanName.isEmpty() || boundedSteps.isEmpty()) return
+
+        val now = System.currentTimeMillis()
+        val macro = GestureMacro(
+            id = GestureMacroCodec.sanitizeMacroId(null),
+            name = cleanName,
+            description = description.trim().take(300),
+            targetPackage = targetPackage.trim().take(120),
+            tags = GestureMacroCodec.sanitizeTags(tags),
+            voiceTriggerPhrase = GestureMacroCodec.sanitizeVoicePhrase(voiceTriggerPhrase),
+            steps = boundedSteps,
+            repeatCount = repeatCount.coerceIn(1, 10),
+            speedMultiplier = speedMultiplier.coerceIn(0.25f, 3.0f),
+            syncedToCloud = false,
+            createdAtMs = now,
+            updatedAtMs = now
+        )
+        val updated = AppStateRegistry.upsertGestureMacro(macro)
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                settingsRepo.saveGestureMacros(updated)
+            }
+            val repo = cloudRepository
+            val uid = currentUserId?.takeIf { it.isNotBlank() }
+            if (repo != null && uid != null) {
+                repo.upsertGestureMacro(uid, macro)
+                    .onSuccess {
+                        val synced = AppStateRegistry.upsertGestureMacro(macro.copy(syncedToCloud = true))
+                        withContext(Dispatchers.IO) {
+                            settingsRepo.saveGestureMacros(synced)
+                        }
+                    }
+                    .onFailure { err ->
+                        _cloudSyncError.value = err.localizedMessage ?: "Saved locally; cloud sync failed."
+                    }
+            }
+        }
+    }
+
+    fun openGestureTimelineEditor(macro: GestureMacro) {
+        _editingTimelineMacro.value = macro
+    }
+
+    fun closeGestureTimelineEditor() {
+        _editingTimelineMacro.value = null
+    }
+
+    fun updateGestureMacro(updatedMacro: GestureMacro) {
+        val cleanName = updatedMacro.name.trim().take(80)
+        val boundedSteps = updatedMacro.steps.take(GestureMacroCodec.MAX_STEPS)
+        if (cleanName.isEmpty() || boundedSteps.isEmpty()) return
+
+        val normalized = updatedMacro.copy(
+            name = cleanName,
+            description = updatedMacro.description.trim().take(300),
+            targetPackage = updatedMacro.targetPackage.trim().take(120),
+            tags = GestureMacroCodec.sanitizeTags(updatedMacro.tags),
+            voiceTriggerPhrase = GestureMacroCodec.sanitizeVoicePhrase(updatedMacro.voiceTriggerPhrase),
+            steps = boundedSteps.mapIndexed { idx, step -> step.copy(index = idx + 1) },
+            repeatCount = updatedMacro.repeatCount.coerceIn(1, 10),
+            speedMultiplier = updatedMacro.speedMultiplier.coerceIn(0.25f, 3.0f),
+            updatedAtMs = System.currentTimeMillis()
+        )
+        _editingTimelineMacro.value = null
+
+        val updatedList = AppStateRegistry.upsertGestureMacro(normalized)
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                settingsRepo.saveGestureMacros(updatedList)
+            }
+            val repo = cloudRepository
+            val uid = currentUserId?.takeIf { it.isNotBlank() }
+            if (repo != null && uid != null) {
+                repo.upsertGestureMacro(uid, normalized)
+                    .onSuccess {
+                        val synced = AppStateRegistry.upsertGestureMacro(normalized.copy(syncedToCloud = true))
+                        withContext(Dispatchers.IO) {
+                            settingsRepo.saveGestureMacros(synced)
+                        }
+                    }
+                    .onFailure { err ->
+                        _cloudSyncError.value = err.localizedMessage ?: "Timeline saved locally; cloud sync failed."
+                    }
+            }
+        }
+    }
+
+    fun openGestureMacroExport(macros: List<GestureMacro>) {
+        if (macros.isEmpty()) return
+        _exportingGestureMacros.value = macros
+    }
+
+    fun closeGestureMacroExport() {
+        _exportingGestureMacros.value = null
+    }
+
+    fun dismissMacroTransferFeedback() {
+        _macroTransferFeedback.value = null
+    }
+
+    fun notifyGestureJsonCopied(count: Int) {
+        _macroTransferFeedback.value = "Copied $count touch macro${if (count == 1) "" else "s"} as JSON to clipboard."
+        _exportingGestureMacros.value = null
+    }
+
+    fun shareGestureMacrosAsJsonFile(macros: List<GestureMacro>, chooserTitle: String) {
+        if (macros.isEmpty()) return
+        viewModelScope.launch {
+            val prepared = withContext(Dispatchers.IO) {
+                GestureMacroJsonExporter.prepareShareableExportFile(appContext, macros)
+            }
+            prepared.onSuccess { exportFile ->
+                GestureMacroJsonExporter.launchShareSheet(appContext, exportFile, chooserTitle)
+                    .onSuccess {
+                        _exportingGestureMacros.value = null
+                        _macroTransferFeedback.value =
+                            "Ready to share ${exportFile.fileName} (${exportFile.macroCount} macro${if (exportFile.macroCount == 1) "" else "s"})."
+                    }
+                    .onFailure { err ->
+                        _macroTransferFeedback.value = err.localizedMessage ?: "Unable to open Android share sheet."
+                    }
+            }.onFailure { err ->
+                _macroTransferFeedback.value = err.localizedMessage ?: "Failed to create shareable JSON file."
+            }
+        }
+    }
+
+    fun saveGestureMacrosToSafUri(uri: Uri, macros: List<GestureMacro>) {
+        if (macros.isEmpty()) return
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                GestureMacroJsonExporter.writeJsonToSafUri(appContext, uri, macros)
+            }
+            result.onSuccess { count ->
+                _exportingGestureMacros.value = null
+                _macroTransferFeedback.value = "Saved $count touch macro${if (count == 1) "" else "s"} to JSON backup file."
+            }.onFailure { err ->
+                _macroTransferFeedback.value = err.localizedMessage ?: "Failed to save JSON backup file."
+            }
+        }
+    }
+
+    fun importGestureMacrosFromSafUri(uri: Uri) {
+        viewModelScope.launch {
+            val parsed = withContext(Dispatchers.IO) {
+                GestureMacroJsonExporter.readMacrosFromSafUri(appContext, uri)
+            }
+            parsed.onSuccess { importedList ->
+                val existingIds = AppStateRegistry.gestureMacros.value.map { it.id }.toMutableSet()
+                var latestList = AppStateRegistry.gestureMacros.value
+                val savedMacros = mutableListOf<GestureMacro>()
+                importedList.forEach { rawMacro ->
+                    val uniqueId = if (rawMacro.id in existingIds) {
+                        GestureMacroCodec.sanitizeMacroId(null)
+                    } else {
+                        rawMacro.id
+                    }
+                    existingIds.add(uniqueId)
+                    val normalized = rawMacro.copy(
+                        id = uniqueId,
+                        tags = GestureMacroCodec.sanitizeTags(rawMacro.tags),
+                        steps = GestureMacroTimelineOps.reindex(rawMacro.steps),
+                        syncedToCloud = false,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                    latestList = AppStateRegistry.upsertGestureMacro(normalized)
+                    savedMacros.add(normalized)
+                }
+                withContext(Dispatchers.IO) {
+                    settingsRepo.saveGestureMacros(latestList)
+                }
+                _macroTransferFeedback.value =
+                    "Imported ${savedMacros.size} touch macro${if (savedMacros.size == 1) "" else "s"} from JSON."
+
+                val repo = cloudRepository
+                val uid = currentUserId?.takeIf { it.isNotBlank() }
+                if (repo != null && uid != null) {
+                    savedMacros.forEach { macro ->
+                        repo.upsertGestureMacro(uid, macro).onSuccess {
+                            val synced = AppStateRegistry.upsertGestureMacro(macro.copy(syncedToCloud = true))
+                            withContext(Dispatchers.IO) {
+                                settingsRepo.saveGestureMacros(synced)
+                            }
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                _macroTransferFeedback.value = err.localizedMessage ?: "Unable to import gesture macros JSON."
+            }
+        }
+    }
+
+    fun deleteGestureMacro(macro: GestureMacro) {
+        val updated = AppStateRegistry.removeGestureMacro(macro.id)
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                settingsRepo.saveGestureMacros(updated)
+            }
+            val repo = cloudRepository
+            val uid = currentUserId?.takeIf { it.isNotBlank() }
+            if (repo != null && uid != null) {
+                repo.deleteGestureMacro(uid, macro.id).onFailure { err ->
+                    _cloudSyncError.value = err.localizedMessage
+                }
+            }
+        }
+    }
+
+    fun playGestureMacro(macro: GestureMacro, repeatOverride: Int? = null) {
+        if (config.value.readOnlyMode) {
+            AppStateRegistry.updateGestureMacroPlayback {
+                GestureMacroPlaybackState(
+                    isPlaying = false,
+                    activeMacroId = macro.id,
+                    activeMacroName = macro.name,
+                    statusMessage = "Blocked: Disable Read-Only Mode to replay live touch gesture macros.",
+                    lastSuccess = false
+                )
+            }
+            voiceMacroRecognizer.onMacroPlaybackFinished()
+            return
+        }
+        viewModelScope.launch {
+            try {
+                GestureMacroPlayer.play(
+                    context = appContext,
+                    macro = macro,
+                    repeatOverride = repeatOverride,
+                    launchTargetApp = macro.targetPackage.isNotBlank()
+                )
+            } finally {
+                voiceMacroRecognizer.onMacroPlaybackFinished()
+            }
+        }
+    }
+
+    fun hasMicrophonePermission(): Boolean = voiceMacroRecognizer.checkMicPermission()
+
+    fun refreshVoiceRecognitionCapabilities() {
+        voiceMacroRecognizer.refreshCapabilities()
+    }
+
+    fun startVoiceMacroListening() {
+        voiceMacroRecognizer.startListening()
+    }
+
+    fun stopVoiceMacroListening() {
+        voiceMacroRecognizer.stopListening()
+    }
+
+    fun onRecordAudioPermissionResult(granted: Boolean) {
+        voiceMacroRecognizer.onPermissionResult(granted)
+    }
+
+    fun setVoiceContinuousHandsFree(enabled: Boolean) {
+        voiceMacroRecognizer.setContinuousHandsFree(enabled)
+    }
+
+    fun setVoiceConfirmationEnabled(enabled: Boolean) {
+        voiceMacroRecognizer.setVoiceConfirmationEnabled(enabled)
+    }
+
+    fun clearVoiceCommandHistory() {
+        voiceMacroRecognizer.clearRecentCommands()
+    }
+
+    fun stopGestureMacroPlayback() {
+        GestureMacroPlayer.requestStop()
+    }
+
+    fun clearGestureMacroRunHistory() {
+        AppStateRegistry.clearGestureMacroRunHistory()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                settingsRepo.saveGestureMacroRunHistory(emptyList())
+            }
+        }
+    }
+
+    fun runGestureMacroWithAgent(macro: GestureMacro) {
+        selectDestination(AppDestination.AGENT)
+        val appNote = if (macro.targetPackage.isNotBlank()) {
+            " (launch_target_app=true)"
+        } else {
+            ""
+        }
+        sendAgentMessage("Run my saved touch gesture macro \"${macro.name}\" using play_gesture_macro$appNote.")
     }
 
     fun checkTermuxBridgeStatus() {
@@ -1932,7 +2432,10 @@ class MainViewModel(
     fun runLoopbackSelfTest() {
         viewModelScope.launch {
             _isRunningSelfTest.value = true
-            _loopbackTest.value = ClientConfigGenerator.runLoopbackSelfTest(config.value)
+            _loopbackTest.value = ClientConfigGenerator.runLoopbackSelfTest(
+                config = config.value,
+                liveTunnelUrl = runtimeStats.value.liveTunnelUrl
+            )
             _isRunningSelfTest.value = false
         }
     }
@@ -2310,6 +2813,204 @@ class MainViewModel(
         OAuthManager.simulateDemoApprovalRequest()
     }
 
+    fun refreshOAuthSession(sessionId: String) {
+        OAuthManager.refreshSessionById(sessionId).fold(
+            onSuccess = { rotated ->
+                dismissedOAuthAlertKeys.update { keys ->
+                    keys.filterNot { it.startsWith("session_${sessionId}:") || it.startsWith("reauth_${rotated.clientId}:") }.toSet()
+                }
+                _securityFeedback.value = "Refreshed OAuth 2.1 access token (${rotated.tokenFingerprint}) for ${rotated.clientName}."
+                recomputeOAuthTokenAlerts()
+            },
+            onFailure = { err ->
+                _securityFeedback.value = err.localizedMessage ?: "Unable to refresh token; manual re-authentication required."
+                recomputeOAuthTokenAlerts()
+            }
+        )
+    }
+
+    fun reauthenticateOAuthClient(clientId: String, clientName: String) {
+        OAuthManager.startManualReauthentication(clientId, clientName).fold(
+            onSuccess = { msg ->
+                dismissedOAuthAlertKeys.update { keys ->
+                    keys.filterNot { it.startsWith("reauth_${clientId}:") }.toSet()
+                }
+                _securityFeedback.value = msg
+                openSecuritySessionsTab()
+                recomputeOAuthTokenAlerts()
+            },
+            onFailure = { err ->
+                _securityFeedback.value = err.localizedMessage ?: "Manual re-authentication failed."
+                openSecuritySessionsTab()
+            }
+        )
+    }
+
+    fun dismissOAuthTokenAlert(alert: OAuthTokenAlert) {
+        val dismissKey = "${alert.alertId}:${alert.severity.name}"
+        dismissedOAuthAlertKeys.update { it + dismissKey }
+        if (alert.sessionId == null && alert.severity == OAuthTokenAlertSeverity.REAUTH_REQUIRED) {
+            OAuthManager.dismissReauthNotice(alert.clientId)
+        }
+        recomputeOAuthTokenAlerts()
+    }
+
+    fun triggerExpiringTokenPreview() {
+        // Alternate between a refreshable expiring session and a non-refreshable session needing re-auth
+        val hasRefreshableAlert = _oauthTokenAlerts.value.any { it.canRefresh }
+        val allowRefresh = !hasRefreshableAlert
+        val seconds = if (allowRefresh) 90L else 35L
+        val session = OAuthManager.issueShortLivedSessionForPreview(
+            allowRefresh = allowRefresh,
+            remainingSeconds = seconds
+        )
+        dismissedOAuthAlertKeys.update { keys ->
+            keys.filterNot { it.startsWith("reauth_${session.clientId}:") }.toSet()
+        }
+        _securityFeedback.value = if (allowRefresh) {
+            "Minted 90s OAuth 2.1 token (${session.tokenFingerprint}) — expiration banner active."
+        } else {
+            "Minted 35s non-refreshable token (${session.tokenFingerprint}) — transitions to Re-Auth Required at 0s."
+        }
+        recomputeOAuthTokenAlerts()
+    }
+
+    private fun startOAuthTokenExpiryMonitor() {
+        viewModelScope.launch {
+            launch {
+                authorizedClients.collect { recomputeOAuthTokenAlerts() }
+            }
+            launch {
+                oauthReauthNotices.collect { recomputeOAuthTokenAlerts() }
+            }
+            launch {
+                registeredOAuthClients.collect { recomputeOAuthTokenAlerts() }
+            }
+            launch {
+                while (true) {
+                    val hasTrackedTokens = authorizedClients.value.isNotEmpty() || oauthReauthNotices.value.isNotEmpty()
+                    if (hasTrackedTokens) {
+                        OAuthManager.checkExpiredSessions()
+                        recomputeOAuthTokenAlerts()
+                        delay(1000L)
+                    } else {
+                        if (_oauthTokenAlerts.value.isNotEmpty()) {
+                            _oauthTokenAlerts.value = emptyList()
+                        }
+                        delay(2500L)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun recomputeOAuthTokenAlerts(nowMs: Long = System.currentTimeMillis()) {
+        val sessions = authorizedClients.value
+        val notices = oauthReauthNotices.value
+        val registeredById = registeredOAuthClients.value.associateBy { it.clientId }
+        val policy = config.value.oauthSecurity
+        val refreshMaxAgeMs = policy.refreshTokenTtlDays.toLong() * 24L * 60L * 60_000L
+        val dismissed = dismissedOAuthAlertKeys.value
+        val computed = mutableListOf<OAuthTokenAlert>()
+
+        for (session in sessions) {
+            val totalTtlMs = (session.expiresAtMs - session.grantedAtMs).coerceAtLeast(60_000L)
+            val remainingMs = session.expiresAtMs - nowMs
+            val warningWindowMs = minOf(10L * 60_000L, maxOf(2L * 60_000L, (totalTtlMs * 20L) / 100L))
+            val hasValidRefresh = !session.refreshToken.isNullOrBlank() &&
+                (nowMs - session.grantedAtMs) <= refreshMaxAgeMs
+            val canReissue = registeredById[session.clientId]?.enabled == true
+            val alertId = "session_${session.sessionId}"
+
+            when {
+                remainingMs <= 0L -> {
+                    val severity = OAuthTokenAlertSeverity.REAUTH_REQUIRED
+                    if ("$alertId:${severity.name}" !in dismissed) {
+                        val reason = if (hasValidRefresh) {
+                            "Access token expired. Tap Refresh Token to renew immediately or re-authenticate."
+                        } else {
+                            "Access token expired without a valid refresh token. Manual re-authentication required."
+                        }
+                        computed.add(
+                            OAuthTokenAlert(
+                                alertId = alertId,
+                                sessionId = session.sessionId,
+                                clientId = session.clientId,
+                                clientName = session.clientName,
+                                tokenFingerprint = session.tokenFingerprint,
+                                severity = severity,
+                                reason = reason,
+                                expiresAtMs = session.expiresAtMs,
+                                remainingMs = 0L,
+                                totalTtlMs = totalTtlMs,
+                                canRefresh = hasValidRefresh,
+                                canReissueLocally = canReissue
+                            )
+                        )
+                    }
+                }
+
+                remainingMs <= warningWindowMs -> {
+                    val severity = OAuthTokenAlertSeverity.EXPIRING_SOON
+                    if ("$alertId:${severity.name}" !in dismissed) {
+                        val reason = if (hasValidRefresh) {
+                            "OAuth 2.1 access token nearing expiration. Refresh now to keep AI clients connected."
+                        } else {
+                            "Access token nearing expiration (no refresh token). Re-authenticate manually to avoid disconnect."
+                        }
+                        computed.add(
+                            OAuthTokenAlert(
+                                alertId = alertId,
+                                sessionId = session.sessionId,
+                                clientId = session.clientId,
+                                clientName = session.clientName,
+                                tokenFingerprint = session.tokenFingerprint,
+                                severity = severity,
+                                reason = reason,
+                                expiresAtMs = session.expiresAtMs,
+                                remainingMs = remainingMs,
+                                totalTtlMs = totalTtlMs,
+                                canRefresh = hasValidRefresh,
+                                canReissueLocally = canReissue
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        val activeClientIdsWithAlert = computed.map { it.clientId }.toSet()
+        for (notice in notices) {
+            if (notice.clientId in activeClientIdsWithAlert) continue
+            val alertId = "reauth_${notice.clientId}"
+            val severity = OAuthTokenAlertSeverity.REAUTH_REQUIRED
+            if ("$alertId:${severity.name}" !in dismissed) {
+                computed.add(
+                    OAuthTokenAlert(
+                        alertId = alertId,
+                        sessionId = null,
+                        clientId = notice.clientId,
+                        clientName = notice.clientName,
+                        tokenFingerprint = notice.tokenFingerprint,
+                        severity = severity,
+                        reason = notice.reason,
+                        expiresAtMs = notice.expiredAtMs,
+                        remainingMs = 0L,
+                        totalTtlMs = 0L,
+                        canRefresh = false,
+                        canReissueLocally = notice.canReissueLocally
+                    )
+                )
+            }
+        }
+
+        _oauthTokenAlerts.value = computed.sortedWith(
+            compareBy<OAuthTokenAlert> {
+                if (it.severity == OAuthTokenAlertSeverity.REAUTH_REQUIRED) 0 else 1
+            }.thenBy { it.remainingMs }
+        )
+    }
+
     fun updatePort(port: Int) {
         viewModelScope.launch {
             settingsRepo.saveConfig { it.copy(port = port.coerceIn(1024, 65535)) }
@@ -2637,5 +3338,10 @@ class MainViewModel(
             "enabled_notification_listeners"
         ).orEmpty()
         return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
+    }
+
+    override fun onCleared() {
+        voiceMacroRecognizer.release()
+        super.onCleared()
     }
 }

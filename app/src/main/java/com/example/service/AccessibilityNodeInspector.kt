@@ -382,6 +382,7 @@ internal object AccessibilityNodeInspector {
         val entries = mutableListOf<RootEntry>()
         val seenWindowIds = mutableSetOf<Int>()
         for (window in interactiveWindows) {
+            if (window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
             val wRoot = runCatching { window.root }.getOrNull() ?: continue
             if (!seenWindowIds.add(window.id)) continue
             val title = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -425,110 +426,129 @@ internal object AccessibilityNodeInspector {
         collectedNodes: MutableList<IndexedUiNode>,
         targetCache: ConcurrentHashMap<String, IndexedUiNode>
     ) {
-        if (node == null || depth > MAX_TRAVERSAL_DEPTH || !node.isVisibleToUser) return
+        if (node == null || depth > MAX_TRAVERSAL_DEPTH || counter.get() >= maxNodes || !node.isVisibleToUser) return
         rawNodesVisited.incrementAndGet()
 
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        val text = node.text?.toString()?.trim().orEmpty()
-        val desc = node.contentDescription?.toString()?.trim().orEmpty()
-        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString()?.trim().orEmpty() else ""
-        val stateDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) node.stateDescription?.toString()?.trim().orEmpty() else ""
-        val roleDesc = runCatching {
-            node.extras?.getCharSequence("AccessibilityNodeInfo.roleDescription")?.toString()?.trim().orEmpty()
-        }.getOrDefault("")
-        val viewId = node.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
-        val fullClass = node.className?.toString().orEmpty()
-        val shortClass = simplifyClassName(fullClass)
-        val actions = extractActionLabels(node)
+        val hasPositiveBounds = rect.width() > 0 && rect.height() > 0
 
-        val hasActionClick = "click" in actions
-        val hasActionSetText = "set_text" in actions
-        val isInteractive = node.isClickable || node.isLongClickable || node.isEditable ||
-            node.isCheckable || node.isScrollable || hasActionClick || hasActionSetText
-        val hasContent = text.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty()
-        val shouldInclude = when (level) {
-            TokenOptimizationLevel.AGGRESSIVE -> isInteractive || hasContent
-            TokenOptimizationLevel.BALANCED -> isInteractive || hasContent || (viewId.isNotEmpty() && rect.width() > 0)
-            TokenOptimizationLevel.DETAILED -> isInteractive || hasContent || viewId.isNotEmpty() || depth <= 4
-        }
+        if (hasPositiveBounds) {
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString()?.trim().orEmpty() else ""
+            val viewId = node.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
 
-        if (shouldInclude && rect.width() > 0 && rect.height() > 0 && counter.get() < maxNodes) {
-            val idNum = counter.incrementAndGet()
-            val refId = "@$idNum"
-            val cx = rect.centerX()
-            val cy = rect.centerY()
-            val effectiveClickable = node.isClickable || hasActionClick
-            val effectiveEditable = node.isEditable || hasActionSetText
-            val indexed = IndexedUiNode(
-                refId = refId,
-                centerX = cx,
-                centerY = cy,
-                bounds = rect,
-                text = text,
-                contentDesc = desc,
-                viewId = viewId,
-                className = shortClass,
-                fullClassName = fullClass,
-                packageName = node.packageName?.toString().orEmpty(),
-                clickable = effectiveClickable,
-                longClickable = node.isLongClickable,
-                editable = effectiveEditable,
-                scrollable = node.isScrollable,
-                checked = if (node.isCheckable) node.isChecked else null,
-                focused = node.isFocused,
-                enabled = node.isEnabled,
-                selected = node.isSelected,
-                hintText = hint,
-                stateDescription = stateDesc,
-                windowId = windowId,
-                depth = depth,
-                supportedActions = actions,
-                roleDescription = roleDesc
-            )
-            targetCache[refId] = indexed
-            collectedNodes.add(indexed)
+            var hasActionClick = node.isClickable
+            var hasActionSetText = node.isEditable
+            val baseInteractive = hasActionClick || node.isLongClickable || hasActionSetText ||
+                node.isCheckable || node.isScrollable
 
-            val flags = buildList {
-                if (effectiveClickable) add("click")
-                if (node.isLongClickable) add("long")
-                if (effectiveEditable) add("edit")
-                if (node.isScrollable) add("scroll")
-                if (node.isCheckable) add(if (node.isChecked) "checked" else "unchecked")
-                if (node.isFocused) add("focus")
-                if (!node.isEnabled) add("disabled")
-                if (node.isSelected) add("selected")
-            }.joinToString(",")
-
-            val label = when {
-                text.isNotEmpty() && desc.isNotEmpty() && text != desc -> "\"$text\" ($desc)"
-                text.isNotEmpty() -> "\"$text\""
-                desc.isNotEmpty() -> "($desc)"
-                hint.isNotEmpty() -> "<hint:$hint>"
-                else -> ""
-            }
-
-            val indent = if (level == TokenOptimizationLevel.DETAILED) " ".repeat(depth.coerceAtMost(6)) else ""
-            val entry = buildString {
-                append(indent)
-                append(refId).append(" ")
-                append(shortClass)
-                if (roleDesc.isNotEmpty() && !roleDesc.equals(shortClass, ignoreCase = true)) {
-                    append("<").append(roleDesc.lowercase().take(14)).append(">")
-                }
-                if (label.isNotEmpty()) append(" ").append(label)
-                if (stateDesc.isNotEmpty()) append(" [state:$stateDesc]")
-                append(" [").append(cx).append(",").append(cy).append("]")
-                if (flags.isNotEmpty()) append(" {").append(flags).append("}")
-                if (level == TokenOptimizationLevel.DETAILED && viewId.isNotEmpty()) {
-                    append(" #").append(viewId)
+            if (!baseInteractive) {
+                // Fast scan without allocating List<String> for layout wrapper nodes
+                val actionList = node.actionList
+                for (i in 0 until actionList.size) {
+                    val aid = actionList[i].id
+                    if (aid == AccessibilityNodeInfo.ACTION_CLICK) hasActionClick = true
+                    else if (aid == AccessibilityNodeInfo.ACTION_SET_TEXT) hasActionSetText = true
                 }
             }
-            lines.add(entry)
+
+            val isInteractive = baseInteractive || hasActionClick || hasActionSetText
+            val hasContent = text.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty()
+            val shouldInclude = when (level) {
+                TokenOptimizationLevel.AGGRESSIVE -> isInteractive || hasContent
+                TokenOptimizationLevel.BALANCED -> isInteractive || hasContent || viewId.isNotEmpty()
+                TokenOptimizationLevel.DETAILED -> isInteractive || hasContent || viewId.isNotEmpty() || depth <= 4
+            }
+
+            if (shouldInclude && counter.get() < maxNodes) {
+                val idNum = counter.incrementAndGet()
+                val refId = "@$idNum"
+                val cx = rect.centerX()
+                val cy = rect.centerY()
+                val fullClass = node.className?.toString().orEmpty()
+                val shortClass = simplifyClassName(fullClass)
+                val stateDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) node.stateDescription?.toString()?.trim().orEmpty() else ""
+                // Only unparcel extras Bundle and build full action labels for nodes actually included in output
+                val roleDesc = runCatching {
+                    node.extras?.getCharSequence("AccessibilityNodeInfo.roleDescription")?.toString()?.trim().orEmpty()
+                }.getOrDefault("")
+                val actions = extractActionLabels(node)
+                val effectiveClickable = hasActionClick || "click" in actions
+                val effectiveEditable = hasActionSetText || "set_text" in actions
+
+                val indexed = IndexedUiNode(
+                    refId = refId,
+                    centerX = cx,
+                    centerY = cy,
+                    bounds = rect,
+                    text = text,
+                    contentDesc = desc,
+                    viewId = viewId,
+                    className = shortClass,
+                    fullClassName = fullClass,
+                    packageName = node.packageName?.toString().orEmpty(),
+                    clickable = effectiveClickable,
+                    longClickable = node.isLongClickable,
+                    editable = effectiveEditable,
+                    scrollable = node.isScrollable,
+                    checked = if (node.isCheckable) node.isChecked else null,
+                    focused = node.isFocused,
+                    enabled = node.isEnabled,
+                    selected = node.isSelected,
+                    hintText = hint,
+                    stateDescription = stateDesc,
+                    windowId = windowId,
+                    depth = depth,
+                    supportedActions = actions,
+                    roleDescription = roleDesc
+                )
+                targetCache[refId] = indexed
+                collectedNodes.add(indexed)
+
+                val flags = buildList(4) {
+                    if (effectiveClickable) add("click")
+                    if (node.isLongClickable) add("long")
+                    if (effectiveEditable) add("edit")
+                    if (node.isScrollable) add("scroll")
+                    if (node.isCheckable) add(if (node.isChecked) "checked" else "unchecked")
+                    if (node.isFocused) add("focus")
+                    if (!node.isEnabled) add("disabled")
+                    if (node.isSelected) add("selected")
+                }.joinToString(",")
+
+                val label = when {
+                    text.isNotEmpty() && desc.isNotEmpty() && text != desc -> "\"$text\" ($desc)"
+                    text.isNotEmpty() -> "\"$text\""
+                    desc.isNotEmpty() -> "($desc)"
+                    hint.isNotEmpty() -> "<hint:$hint>"
+                    else -> ""
+                }
+
+                val indent = if (level == TokenOptimizationLevel.DETAILED) " ".repeat(depth.coerceAtMost(6)) else ""
+                val entry = buildString(64) {
+                    append(indent)
+                    append(refId).append(' ')
+                    append(shortClass)
+                    if (roleDesc.isNotEmpty() && !roleDesc.equals(shortClass, ignoreCase = true)) {
+                        append('<').append(roleDesc.lowercase().take(14)).append('>')
+                    }
+                    if (label.isNotEmpty()) append(' ').append(label)
+                    if (stateDesc.isNotEmpty()) append(" [state:").append(stateDesc).append(']')
+                    append(" [").append(cx).append(',').append(cy).append(']')
+                    if (flags.isNotEmpty()) append(" {").append(flags).append('}')
+                    if (level == TokenOptimizationLevel.DETAILED && viewId.isNotEmpty()) {
+                        append(" #").append(viewId)
+                    }
+                }
+                lines.add(entry)
+            }
         }
 
         val childCount = node.childCount
         for (i in 0 until childCount) {
+            if (counter.get() >= maxNodes) break
             val child = node.getChild(i) ?: continue
             traverseNode(
                 node = child,

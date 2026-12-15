@@ -246,3 +246,163 @@ test("CloudAuditLogs are append-only per user, reject updates, and support owner
     aliceDb.collection("users").doc(ALICE_UID).collection("auditLogs").doc("log_1").delete()
   );
 });
+
+test("Owner can CRUD GestureMacros; unauthenticated, cross-user, and invalid payloads are denied", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 8000);
+  const validStepsJson = JSON.stringify([
+    { i: 1, t: "tap", d: 0, dur: 80, sx: 0.5, sy: 0.4, ex: 0.5, ey: 0.4 },
+    { i: 2, t: "swipe", d: 240, dur: 320, sx: 0.5, sy: 0.7, ex: 0.5, ey: 0.25 },
+  ]);
+
+  // Unauthenticated read/write denied
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("gestureMacros").get()
+  );
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("gestureMacros").doc("gmacro_1").set({
+      userId: ALICE_UID,
+      name: "Unauth Gesture",
+      description: "",
+      targetPackage: "",
+      stepsJson: validStepsJson,
+      stepCount: 2,
+      totalDurationMs: 640,
+      repeatCount: 1,
+      speedMultiplier: 1.0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Owner create succeeds (with tags and voiceTriggerPhrase)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gestureMacros").doc("gmacro_1").set({
+      userId: ALICE_UID,
+      name: "Refresh & Scroll Combo",
+      description: "Double tap feed and swipe up",
+      targetPackage: "com.android.chrome",
+      tags: ["Social", "Daily"],
+      voiceTriggerPhrase: "morning scroll",
+      stepsJson: validStepsJson,
+      stepCount: 2,
+      totalDurationMs: 640,
+      repeatCount: 2,
+      speedMultiplier: 1.25,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Kotlin-mirrored list query succeeds
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("gestureMacros")
+      .orderBy("updatedAt", "desc")
+      .get()
+  );
+
+  // Partial update preserving createdAt and updating tags + voiceTriggerPhrase succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gestureMacros").doc("gmacro_1").update({
+      name: "Refresh & Scroll v2",
+      tags: ["Social", "Automation", "Favorite"],
+      voiceTriggerPhrase: "refresh feed",
+      repeatCount: 3,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject voiceTriggerPhrase exceeding 60 characters
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gestureMacros").doc("gmacro_long_voice").set({
+      userId: ALICE_UID,
+      name: "Long Voice Phrase",
+      description: "",
+      targetPackage: "",
+      tags: [],
+      voiceTriggerPhrase: "a".repeat(61),
+      stepsJson: validStepsJson,
+      stepCount: 2,
+      totalDurationMs: 640,
+      repeatCount: 1,
+      speedMultiplier: 1.0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Reject exceeding max 8 tags per macro
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gestureMacros").doc("gmacro_too_many_tags").set({
+      userId: ALICE_UID,
+      name: "Too Many Tags",
+      description: "",
+      targetPackage: "",
+      tags: ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"],
+      stepsJson: validStepsJson,
+      stepCount: 2,
+      totalDurationMs: 640,
+      repeatCount: 1,
+      speedMultiplier: 1.0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Reject out-of-bounds speedMultiplier or stepCount
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gestureMacros").doc("gmacro_bad").set({
+      userId: ALICE_UID,
+      name: "Bad Speed",
+      description: "",
+      targetPackage: "",
+      tags: [],
+      stepsJson: validStepsJson,
+      stepCount: 2,
+      totalDurationMs: 640,
+      repeatCount: 1,
+      speedMultiplier: 9.0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Reject storing @DocumentId 'id' field in document body
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gestureMacros").doc("gmacro_bad2").set({
+      id: "gmacro_bad2",
+      userId: ALICE_UID,
+      name: "Has ID Key",
+      description: "",
+      targetPackage: "",
+      stepsJson: validStepsJson,
+      stepCount: 2,
+      totalDurationMs: 640,
+      repeatCount: 1,
+      speedMultiplier: 1.0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Cross-user isolation
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("gestureMacros").doc("gmacro_1").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("gestureMacros").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("gestureMacros").doc("gmacro_1").delete()
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gestureMacros").doc("gmacro_1").delete()
+  );
+});

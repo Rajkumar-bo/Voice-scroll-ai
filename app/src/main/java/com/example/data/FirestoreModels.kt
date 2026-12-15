@@ -56,3 +56,22 @@ data class CloudAuditLogDoc(
     val tokensSaved: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class GestureMacroDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val name: String = "",
+    val description: String = "",
+    val targetPackage: String = "",
+    val tags: List<String> = emptyList(),
+    val voiceTriggerPhrase: String = "",
+    val stepsJson: String = "[]",
+    val stepCount: Int = 0,
+    val totalDurationMs: Long = 0L,
+    val repeatCount: Int = 1,
+    val speedMultiplier: Double = 1.0,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)

@@ -4,13 +4,40 @@ import com.example.data.McpToolDescriptor
 import com.example.data.ToolCategory
 
 /**
- * Complete 84-tool Android Remote Control MCP catalog.
+ * Complete Android Remote Control MCP tool catalog.
  * Exposes standard JSON Schema input definitions for Claude, ChatGPT, Gemini, and Cursor.
  */
 object McpToolRegistry {
 
     val allTools: List<McpToolDescriptor> = listOf(
-        // ==================== SCREEN & LIVE INTERACTION (22 tools) ====================
+        // ==================== SCREEN & LIVE INTERACTION (25 tools) ====================
+        McpToolDescriptor(
+            name = "batch_actions",
+            title = "Batch UI Actions (Multi-Step Single Round-Trip)",
+            description = "FASTEST MULTI-STEP EXECUTION: Executes up to 12 UI actions sequentially on-device in ONE single MCP round-trip with smart event-driven UI settle between steps (eliminating multi-second cloud LLM round-trips between steps). Supported step actions: click, tap, double_tap, long_press, swipe, fling, type, clear_text, key, scroll, back, home, launch_app, wait, wait_for. Returns per-step results plus the final compact live screen state.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"steps":{"type":"array","minItems":1,"maxItems":12,"description":"Ordered list of UI actions to run on-device","items":{"type":"object","properties":{"action":{"type":"string","enum":["click","tap","double_tap","long_press","swipe","fling","type","clear_text","key","scroll","back","home","launch_app","wait","wait_for"]},"target":{"type":"string","description":"@nodeId, visible text, content_desc, or view_id"},"text":{"type":"string","description":"Text to type, query for wait_for, or visible text to click"},"view_id":{"type":"string"},"app":{"type":"string","description":"App name or package for action=launch_app"},"direction":{"type":"string","enum":["up","down","left","right"]},"x":{"type":"number"},"y":{"type":"number"},"start_x":{"type":"number"},"start_y":{"type":"number"},"end_x":{"type":"number"},"end_y":{"type":"number"},"normalized":{"type":"boolean","default":false},"strategy":{"type":"string","enum":["auto","semantic","gesture"],"default":"auto"},"submit":{"type":"boolean","default":false},"clear_first":{"type":"boolean","default":true},"key":{"type":"string","description":"Key action for action=key (enter, search, paste, dismiss_keyboard)"},"duration_ms":{"type":"integer"},"timeout_ms":{"type":"integer","default":4000},"scroll_if_needed":{"type":"boolean","default":false}},"required":["action"]}},"stop_on_error":{"type":"boolean","default":true,"description":"Abort remaining steps if a step fails"},"settle_ms":{"type":"integer","default":160,"description":"Max UI settle wait in ms between steps"},"return_screen_state":{"type":"boolean","default":true,"description":"Include refreshed compact live screen tree at the end of the batch"}},"required":["steps"],"additionalProperties":false}""",
+            sampleArgsJson = """{"steps":[{"action":"click","target":"Search"},{"action":"type","text":"weather","submit":true},{"action":"wait_for","text":"Forecast","timeout_ms":3000}],"return_screen_state":true}"""
+        ),
+        McpToolDescriptor(
+            name = "accessibility_node_click",
+            title = "Accessibility Node Click (Semantic + Gesture Fallback)",
+            description = "Clicks, long-clicks, or double-taps an Android AccessibilityNodeInfo matched by @nodeId, visible text, content description, resource view_id, widget class, occurrence index, or (x, y) coordinates. Uses strategy='auto' by default (invokes semantic AccessibilityNodeInfo.ACTION_CLICK first, then automatically falls back to exact-center coordinate touch gesture injection), supports scroll_if_needed, and returns structured JSON telemetry with matched node metadata and strategy used.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"target":{"type":"string","description":"@nodeId (e.g. '@4'), visible text, content description, or resource view_id"},"text":{"type":"string","description":"Visible text substring or exact match"},"view_id":{"type":"string","description":"Android resource view_id (e.g. 'search_button')"},"content_desc":{"type":"string","description":"Accessibility content description to match"},"class_name":{"type":"string","description":"Optional widget class filter (e.g. 'Button', 'CheckBox')"},"index":{"type":"integer","default":0,"description":"Zero-based occurrence index when multiple nodes match"},"exact":{"type":"boolean","default":false,"description":"Require exact string match for text/view_id/content_desc"},"x":{"type":"number","description":"Optional hit-test X coordinate (pixels, or 0.0-1.0 if normalized=true)"},"y":{"type":"number","description":"Optional hit-test Y coordinate (pixels, or 0.0-1.0 if normalized=true)"},"normalized":{"type":"boolean","default":false,"description":"Interpret x/y as normalized [0.0-1.0] screen fractions"},"click_type":{"type":"string","enum":["click","long_click","double_tap"],"default":"click","description":"Type of click to perform"},"strategy":{"type":"string","enum":["auto","semantic","gesture"],"default":"auto","description":"auto = semantic ACTION_CLICK with coordinate touch fallback; semantic = AccessibilityNodeInfo action only; gesture = direct touch gesture injection"},"duration_ms":{"type":"integer","description":"Optional touch press duration in ms (default 80 for click, 700 for long_click)"},"scroll_if_needed":{"type":"boolean","default":false,"description":"Scroll the screen automatically if the node is not yet visible"},"scroll_direction":{"type":"string","enum":["down","up"],"default":"down"},"max_scrolls":{"type":"integer","default":5,"minimum":1,"maximum":10},"return_screen_state":{"type":"boolean","default":false,"description":"Wait briefly and return refreshed compact live screen elements"}},"additionalProperties":false}""",
+            sampleArgsJson = """{"target":"@1","click_type":"click","strategy":"auto"}"""
+        ),
+        McpToolDescriptor(
+            name = "inject_gesture",
+            title = "Inject Touch Gesture (Tap, Swipe, Fling, Drag, Pinch, Multi-Touch)",
+            description = "Injects real Android touch gestures via AccessibilityService.dispatchGesture. Supports tap, double_tap, long_press, swipe, fling, drag, pinch_in, pinch_out, and custom_path (single or up to 10-finger multi-touch strokes). Accepts @nodeId/text targets (including element-relative swipes inside a target's bounds or from_target->to_target), raw pixel coordinates, or normalized [0.0-1.0] screen coordinates, and returns structured JSON execution telemetry.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"gesture_type":{"type":"string","enum":["tap","double_tap","long_press","swipe","fling","drag","pinch_in","pinch_out","custom_path"],"description":"Gesture primitive to inject"},"target":{"type":"string","description":"@nodeId, visible text, or view_id — taps/presses/pinches at its center, or swipes/flings INSIDE its bounding box"},"from_target":{"type":"string","description":"Source @nodeId or label for swipe/drag"},"to_target":{"type":"string","description":"Destination @nodeId or label for swipe/drag"},"direction":{"type":"string","enum":["up","down","left","right"],"description":"Swipe/fling direction across screen or inside target bounds"},"distance_ratio":{"type":"number","default":0.65,"minimum":0.15,"maximum":0.92,"description":"Fraction of screen or target bounds covered by directional swipe/fling"},"x":{"type":"number","description":"X coordinate for tap, double_tap, long_press, pinch_in, pinch_out"},"y":{"type":"number","description":"Y coordinate for tap, double_tap, long_press, pinch_in, pinch_out"},"start_x":{"type":"number","description":"Start X for swipe/fling/drag"},"start_y":{"type":"number","description":"Start Y for swipe/fling/drag"},"end_x":{"type":"number","description":"End X for swipe/fling/drag"},"end_y":{"type":"number","description":"End Y for swipe/fling/drag"},"normalized":{"type":"boolean","default":false,"description":"When true, all coordinates (x, y, start/end, stroke points) are normalized [0.0-1.0] fractions of screen width/height"},"duration_ms":{"type":"integer","description":"Gesture duration in ms (defaults: tap=80, long_press=700, swipe=320, fling=120, drag=900, pinch=420)"},"hold_ms":{"type":"integer","default":400,"description":"Hold duration in ms before drag movement begins"},"span_px":{"type":"number","default":260,"description":"Finger travel span in pixels for pinch_in/pinch_out"},"strokes":{"type":"array","description":"Multi-stroke path list for gesture_type=custom_path (up to 10 fingers)","items":{"type":"object","properties":{"points":{"type":"array","items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]}},"start_time_ms":{"type":"integer","default":0},"duration_ms":{"type":"integer","default":300}},"required":["points"]}},"return_screen_state":{"type":"boolean","default":false,"description":"Wait briefly and include refreshed compact live screen elements"}},"required":["gesture_type"],"additionalProperties":false}""",
+            sampleArgsJson = """{"gesture_type":"swipe","direction":"up","distance_ratio":0.65,"duration_ms":300}"""
+        ),
         McpToolDescriptor(
             name = "live_screen_interact",
             title = "Live Screen Interact (Zero-Vision, Fast UI Automation)",
@@ -23,11 +50,11 @@ object McpToolRegistry {
         McpToolDescriptor(
             name = "click_live_node",
             title = "Click Live Node by Ref",
-            description = "Instantly clicks a live UI element by its @nodeId reference (e.g. @1, @4) with zero latency, exact coordinate resolution, and live on-screen visual ripple feedback. Zero vision credits used.",
+            description = "Instantly clicks a live UI element by its @nodeId reference (e.g. @1, @4) or visible text using smart accessibility node click with automatic touch fallback and live visual ripple feedback. Zero vision credits used.",
             category = ToolCategory.SCREEN,
             isWriteAction = true,
-            inputSchemaJson = """{"type":"object","properties":{"ref":{"type":"string","description":"Node reference like @1 or @4"},"click_type":{"type":"string","enum":["tap","double_tap","long_press"],"default":"tap"}},"required":["ref"],"additionalProperties":false}""",
-            sampleArgsJson = """{"ref":"@1","click_type":"tap"}"""
+            inputSchemaJson = """{"type":"object","properties":{"ref":{"type":"string","description":"Node reference like @1 or @4"},"target":{"type":"string","description":"Optional alias for ref (@nodeId, visible text, or view_id)"},"click_type":{"type":"string","enum":["tap","click","double_tap","long_press","long_click"],"default":"tap"},"strategy":{"type":"string","enum":["auto","semantic","gesture"],"default":"auto"}},"additionalProperties":false}""",
+            sampleArgsJson = """{"ref":"@1","click_type":"tap","strategy":"auto"}"""
         ),
         McpToolDescriptor(
             name = "get_live_screen_state",
@@ -84,37 +111,37 @@ object McpToolRegistry {
         McpToolDescriptor(
             name = "tap",
             title = "Tap Element or Coordinates",
-            description = "Taps a UI element by @nodeId (e.g. \"@4\"), visible text/label, or exact screen coordinates (x, y).",
+            description = "Taps a UI element by @nodeId (e.g. \"@4\"), visible text/label, resource view_id, or screen coordinates (x, y) — supports normalized [0.0-1.0] coords and automatic semantic/gesture click strategies.",
             category = ToolCategory.SCREEN,
             isWriteAction = true,
-            inputSchemaJson = """{"type":"object","properties":{"target":{"type":"string","description":"Node reference like @4 or visible label/text"},"x":{"type":"number","description":"X pixel coordinate"},"y":{"type":"number","description":"Y pixel coordinate"}},"additionalProperties":false}""",
+            inputSchemaJson = """{"type":"object","properties":{"target":{"type":"string","description":"Node reference like @4 or visible label/text"},"view_id":{"type":"string","description":"Optional Android resource view_id"},"x":{"type":"number","description":"X pixel coordinate (or 0.0-1.0 if normalized=true)"},"y":{"type":"number","description":"Y pixel coordinate (or 0.0-1.0 if normalized=true)"},"normalized":{"type":"boolean","default":false,"description":"Interpret x/y as normalized [0.0-1.0] screen coordinates"},"strategy":{"type":"string","enum":["auto","gesture","semantic"],"default":"auto","description":"Execution strategy: auto (motion-proof semantic ACTION_CLICK with live-tracked touch fallback), gesture (live-tracked touch injection), or semantic"}},"additionalProperties":false}""",
             sampleArgsJson = """{"target":"@1"}"""
         ),
         McpToolDescriptor(
             name = "double_tap",
             title = "Double Tap",
-            description = "Performs a rapid double-tap gesture on a @nodeId, visible label, or (x, y) coordinates.",
+            description = "Performs a rapid double-tap gesture on a @nodeId, visible label, view_id, or (x, y) coordinates (pixel or normalized).",
             category = ToolCategory.SCREEN,
             isWriteAction = true,
-            inputSchemaJson = """{"type":"object","properties":{"target":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"}},"additionalProperties":false}""",
+            inputSchemaJson = """{"type":"object","properties":{"target":{"type":"string"},"view_id":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"normalized":{"type":"boolean","default":false}},"additionalProperties":false}""",
             sampleArgsJson = """{"target":"@1"}"""
         ),
         McpToolDescriptor(
             name = "long_press",
             title = "Long Press",
-            description = "Performs a long press gesture (700ms default) on a @nodeId, text label, or (x, y) coordinates.",
+            description = "Performs a long press gesture (700ms default) on a @nodeId, text label, view_id, or (x, y) coordinates.",
             category = ToolCategory.SCREEN,
             isWriteAction = true,
-            inputSchemaJson = """{"type":"object","properties":{"target":{"type":"string","description":"Node reference or visible text"},"x":{"type":"number"},"y":{"type":"number"},"duration_ms":{"type":"integer","default":700}},"additionalProperties":false}""",
+            inputSchemaJson = """{"type":"object","properties":{"target":{"type":"string","description":"Node reference or visible text"},"view_id":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"normalized":{"type":"boolean","default":false},"duration_ms":{"type":"integer","default":700},"strategy":{"type":"string","enum":["auto","gesture","semantic"],"default":"auto"}},"additionalProperties":false}""",
             sampleArgsJson = """{"target":"@1","duration_ms":700}"""
         ),
         McpToolDescriptor(
             name = "swipe",
             title = "Swipe Gesture",
-            description = "Swipes in a cardinal direction (up, down, left, right) or between explicit start and end coordinates.",
+            description = "Swipes in a cardinal direction (up, down, left, right) across the screen or inside a specific target element's bounds, between from_target/to_target nodes, or between explicit pixel/normalized start and end coordinates.",
             category = ToolCategory.SCREEN,
             isWriteAction = true,
-            inputSchemaJson = """{"type":"object","properties":{"direction":{"type":"string","enum":["up","down","left","right"]},"start_x":{"type":"number"},"start_y":{"type":"number"},"end_x":{"type":"number"},"end_y":{"type":"number"},"duration_ms":{"type":"integer","default":320}},"additionalProperties":false}""",
+            inputSchemaJson = """{"type":"object","properties":{"direction":{"type":"string","enum":["up","down","left","right"]},"target":{"type":"string","description":"Optional @nodeId or label to swipe inside that element's bounds (e.g. carousel, card, slider)"},"from_target":{"type":"string","description":"Optional source @nodeId or label"},"to_target":{"type":"string","description":"Optional destination @nodeId or label"},"distance_ratio":{"type":"number","default":0.65,"minimum":0.15,"maximum":0.92,"description":"Fraction of screen or element bounds to swipe"},"start_x":{"type":"number"},"start_y":{"type":"number"},"end_x":{"type":"number"},"end_y":{"type":"number"},"normalized":{"type":"boolean","default":false,"description":"Interpret start/end coordinates as normalized [0.0-1.0] screen fractions"},"duration_ms":{"type":"integer","default":320}},"additionalProperties":false}""",
             sampleArgsJson = """{"direction":"up"}"""
         ),
         McpToolDescriptor(
@@ -806,6 +833,100 @@ object McpToolRegistry {
             category = ToolCategory.FILES_SHELL,
             isWriteAction = false,
             inputSchemaJson = """{"type":"object","properties":{"content_uri":{"type":"string","description":"SAF content:// URI returned by search_phone_storage"},"entry_query":{"type":"string","description":"Optional entry filter when reading a .apk file"},"max_bytes":{"type":"integer","minimum":1024,"maximum":196608,"default":196608}},"required":["content_uri"],"additionalProperties":false}"""
+        ),
+
+        // ==================== SHIZUKU ADB-LEVEL PRIVILEGED TOOLS (6 tools) ====================
+        McpToolDescriptor(
+            name = "shizuku_status",
+            title = "Shizuku ADB Authorization Status",
+            description = "Checks whether Shizuku is installed, running, authorized in Shizuku -> Authorized apps, and bound to Remote MCP's privileged ADB UserService (uid=2000 shell or uid=0 root).",
+            category = ToolCategory.SYSTEM,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}""",
+            sampleArgsJson = """{}"""
+        ),
+        McpToolDescriptor(
+            name = "shizuku_input",
+            title = "Shizuku ADB Input Injection (Tap, Swipe, Text, KeyEvent)",
+            description = "ADB-level hardware input injection via Shizuku (uid=2000 `input` command). Works even on secure dialogs, games, or moving screens where standard Accessibility gestures are blocked. Supports tap, swipe, text, and keyevent.",
+            category = ToolCategory.SYSTEM,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"action":{"type":"string","enum":["tap","swipe","text","keyevent"],"description":"ADB input action"},"x":{"type":"integer","description":"X coordinate for tap"},"y":{"type":"integer","description":"Y coordinate for tap"},"start_x":{"type":"integer","description":"Start X for swipe"},"start_y":{"type":"integer","description":"Start Y for swipe"},"end_x":{"type":"integer","description":"End X for swipe"},"end_y":{"type":"integer","description":"End Y for swipe"},"duration_ms":{"type":"integer","default":300,"minimum":50,"maximum":5000},"text":{"type":"string","description":"Text string for action=text"},"keycode":{"type":"string","description":"Android keycode for action=keyevent (e.g. KEYCODE_HOME, KEYCODE_BACK, KEYCODE_ENTER, 66)"},"long_press":{"type":"boolean","default":false}},"required":["action"],"additionalProperties":false}""",
+            sampleArgsJson = """{"action":"keyevent","keycode":"KEYCODE_HOME"}"""
+        ),
+        McpToolDescriptor(
+            name = "shizuku_package_manager",
+            title = "Shizuku ADB Package & Permission Manager",
+            description = "ADB-level package operations via Shizuku (uid=2000): list user/system/disabled packages (`pm list packages`), grant or revoke runtime permissions (`pm grant`/`pm revoke`), or force-stop apps (`am force-stop`).",
+            category = ToolCategory.APPS,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"action":{"type":"string","enum":["list","grant_permission","revoke_permission","force_stop"],"default":"list"},"filter":{"type":"string","enum":["third_party","system","enabled","disabled","all"],"default":"third_party"},"query":{"type":"string","description":"Optional substring filter for action=list"},"package_name":{"type":"string","description":"Target Android package ID (e.g. com.android.chrome)"},"permission":{"type":"string","description":"Android permission name for grant_permission/revoke_permission (e.g. android.permission.POST_NOTIFICATIONS)"}},"required":["action"],"additionalProperties":false}""",
+            sampleArgsJson = """{"action":"list","filter":"third_party"}"""
+        ),
+        McpToolDescriptor(
+            name = "shizuku_settings_control",
+            title = "Shizuku ADB System Settings (Get / Put)",
+            description = "Reads or modifies Android system, secure, or global settings via Shizuku (`settings get` / `settings put`) without needing a PC cable (e.g. animation scales, stay_on_while_plugged_in, screen_off_timeout).",
+            category = ToolCategory.SYSTEM,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"action":{"type":"string","enum":["get","put"],"default":"get"},"namespace":{"type":"string","enum":["system","secure","global"],"default":"global"},"key":{"type":"string","description":"Android Settings key (e.g. window_animation_scale, screen_off_timeout)"},"value":{"type":"string","description":"Value to set when action=put"}},"required":["action","namespace","key"],"additionalProperties":false}""",
+            sampleArgsJson = """{"action":"get","namespace":"global","key":"window_animation_scale"}"""
+        ),
+        McpToolDescriptor(
+            name = "shizuku_system_inspect",
+            title = "Shizuku ADB System Diagnostics (dumpsys / logcat / getprop)",
+            description = "Read-only ADB-level diagnostics via Shizuku: inspect top foreground activity, battery health, memory usage, display metrics, filtered logcat, system properties, running processes, accessibility services, or Doze battery whitelist.",
+            category = ToolCategory.SYSTEM,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"target":{"type":"string","enum":["top_activity","battery","meminfo","displays","logcat","props","processes","accessibility","whitelist"],"default":"top_activity"},"filter":{"type":"string","description":"Optional case-insensitive line filter"}},"required":["target"],"additionalProperties":false}""",
+            sampleArgsJson = """{"target":"battery"}"""
+        ),
+        McpToolDescriptor(
+            name = "shizuku_shell",
+            title = "Shizuku ADB Shell Command (uid=2000)",
+            description = "Executes a validated ADB-level shell command inside Shizuku's privileged uid=2000 shell process (requires Shizuku authorization and Read-Only Mode off). Destructive partition/wipe commands are blocked by safety policy.",
+            category = ToolCategory.FILES_SHELL,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"command":{"type":"string","description":"ADB shell command to run via Shizuku (e.g. 'wm size', 'dumpsys battery', 'pm list packages -3')"},"timeout_ms":{"type":"integer","default":12000,"minimum":1000,"maximum":30000}},"required":["command"],"additionalProperties":false}""",
+            sampleArgsJson = """{"command":"id && wm size"}"""
+        ),
+
+        // ==================== RECORDED MULTI-TAP GESTURE MACRO TOOLS (4 tools) ====================
+        McpToolDescriptor(
+            name = "list_gesture_macros",
+            title = "List Saved Touch Gesture Macros",
+            description = "Lists all recorded multi-tap, long-press, and swipe touch gesture macros saved by the user so the AI agent can inspect and replay them by name or ID.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = false,
+            inputSchemaJson = """{"type":"object","properties":{"query":{"type":"string","description":"Optional case-insensitive filter by macro name, description, or target package"}},"additionalProperties":false}""",
+            sampleArgsJson = """{}"""
+        ),
+        McpToolDescriptor(
+            name = "play_gesture_macro",
+            title = "Replay Saved Touch Gesture Macro",
+            description = "Replays a recorded multi-tap/swipe touch gesture macro on the live screen by exact or partial name or macro ID. Supports custom repeat count, speed multiplier, and optional target app launch.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"macro":{"type":"string","description":"Saved gesture macro name or ID (from list_gesture_macros)"},"repeat_count":{"type":"integer","minimum":1,"maximum":10,"description":"Optional override for how many times to repeat the sequence"},"speed_multiplier":{"type":"number","minimum":0.25,"maximum":3.0,"description":"Optional playback speed multiplier (e.g. 1.5 for faster, 0.5 for slower)"},"launch_target_app":{"type":"boolean","default":false,"description":"If true and the macro specifies a target_package, launches that app before replaying"}},"required":["macro"],"additionalProperties":false}""",
+            sampleArgsJson = """{"macro":"Refresh & Scroll","repeat_count":1,"speed_multiplier":1.0}"""
+        ),
+        McpToolDescriptor(
+            name = "save_gesture_macro",
+            title = "Save Reusable Multi-Tap Gesture Macro",
+            description = "Creates or updates a reusable multi-tap/swipe touch gesture macro with normalized [0..1] screen coordinates and inter-step delays so it can be replayed anytime by the AI agent or user.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"name":{"type":"string","description":"Short macro name (1-80 chars)"},"description":{"type":"string","description":"Optional description of what the gesture sequence automates"},"target_package":{"type":"string","description":"Optional Android package name where this macro is intended to run"},"repeat_count":{"type":"integer","minimum":1,"maximum":10,"default":1},"speed_multiplier":{"type":"number","minimum":0.25,"maximum":3.0,"default":1.0},"steps":{"type":"array","minItems":1,"maxItems":30,"items":{"type":"object","properties":{"type":{"type":"string","enum":["tap","double_tap","long_press","swipe"],"default":"tap"},"x":{"type":"number","minimum":0.0,"maximum":1.0,"description":"Normalized start X (0.0 left to 1.0 right)"},"y":{"type":"number","minimum":0.0,"maximum":1.0,"description":"Normalized start Y (0.0 top to 1.0 bottom)"},"end_x":{"type":"number","minimum":0.0,"maximum":1.0},"end_y":{"type":"number","minimum":0.0,"maximum":1.0},"delay_before_ms":{"type":"integer","minimum":0,"maximum":10000,"default":180},"duration_ms":{"type":"integer","minimum":40,"maximum":5000,"default":85},"label":{"type":"string"}},"required":["x","y"]}}},"required":["name","steps"],"additionalProperties":false}""",
+            sampleArgsJson = """{"name":"Double Tap Center & Scroll","steps":[{"type":"double_tap","x":0.5,"y":0.45,"delay_before_ms":0,"duration_ms":85},{"type":"swipe","x":0.5,"y":0.75,"end_x":0.5,"end_y":0.25,"delay_before_ms":250,"duration_ms":300}]}"""
+        ),
+        McpToolDescriptor(
+            name = "delete_gesture_macro",
+            title = "Delete Saved Touch Gesture Macro",
+            description = "Deletes a saved multi-tap gesture macro by ID or exact name.",
+            category = ToolCategory.SCREEN,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{"macro":{"type":"string","description":"Macro ID or exact name to delete"}},"required":["macro"],"additionalProperties":false}""",
+            sampleArgsJson = """{"macro":"Double Tap Center & Scroll"}"""
         )
     )
 

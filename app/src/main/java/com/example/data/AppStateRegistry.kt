@@ -33,6 +33,9 @@ object AppStateRegistry {
     private val _registeredOAuthClients = MutableStateFlow<List<OAuthClientCredential>>(emptyList())
     val registeredOAuthClients: StateFlow<List<OAuthClientCredential>> = _registeredOAuthClients.asStateFlow()
 
+    private val _oauthReauthNotices = MutableStateFlow<List<OAuthReauthNotice>>(emptyList())
+    val oauthReauthNotices: StateFlow<List<OAuthReauthNotice>> = _oauthReauthNotices.asStateFlow()
+
     private val _accessibilityConnected = MutableStateFlow(false)
     val accessibilityConnected: StateFlow<Boolean> = _accessibilityConnected.asStateFlow()
 
@@ -65,6 +68,15 @@ object AppStateRegistry {
 
     private val _termuxCommandHistory = MutableStateFlow<List<TermuxCommandHistoryItem>>(emptyList())
     val termuxCommandHistory: StateFlow<List<TermuxCommandHistoryItem>> = _termuxCommandHistory.asStateFlow()
+
+    private val _gestureMacros = MutableStateFlow<List<GestureMacro>>(emptyList())
+    val gestureMacros: StateFlow<List<GestureMacro>> = _gestureMacros.asStateFlow()
+
+    private val _gestureMacroPlayback = MutableStateFlow(GestureMacroPlaybackState())
+    val gestureMacroPlayback: StateFlow<GestureMacroPlaybackState> = _gestureMacroPlayback.asStateFlow()
+
+    private val _gestureMacroRunHistory = MutableStateFlow<List<GestureMacroRunRecord>>(emptyList())
+    val gestureMacroRunHistory: StateFlow<List<GestureMacroRunRecord>> = _gestureMacroRunHistory.asStateFlow()
 
     fun updateConfig(newConfig: ServerConfig) {
         _config.value = newConfig
@@ -102,6 +114,10 @@ object AppStateRegistry {
 
     fun setRegisteredOAuthClients(list: List<OAuthClientCredential>) {
         _registeredOAuthClients.value = list
+    }
+
+    fun setOAuthReauthNotices(list: List<OAuthReauthNotice>) {
+        _oauthReauthNotices.value = list
     }
 
     fun setAccessibilityConnected(connected: Boolean) {
@@ -273,5 +289,47 @@ object AppStateRegistry {
 
     fun clearTermuxCommandHistory() {
         _termuxCommandHistory.value = emptyList()
+    }
+
+    fun setGestureMacros(macros: List<GestureMacro>) {
+        _gestureMacros.value = macros
+            .sortedByDescending { it.updatedAtMs }
+            .take(GestureMacroCodec.MAX_MACROS)
+    }
+
+    fun upsertGestureMacro(macro: GestureMacro): List<GestureMacro> {
+        _gestureMacros.update { current ->
+            val filtered = current.filterNot { it.id == macro.id }
+            (listOf(macro) + filtered)
+                .sortedByDescending { it.updatedAtMs }
+                .take(GestureMacroCodec.MAX_MACROS)
+        }
+        return _gestureMacros.value
+    }
+
+    fun removeGestureMacro(id: String): List<GestureMacro> {
+        _gestureMacros.update { current -> current.filterNot { it.id == id } }
+        return _gestureMacros.value
+    }
+
+    fun updateGestureMacroPlayback(transform: (GestureMacroPlaybackState) -> GestureMacroPlaybackState) {
+        _gestureMacroPlayback.update(transform)
+    }
+
+    fun setGestureMacroRunHistory(records: List<GestureMacroRunRecord>) {
+        _gestureMacroRunHistory.value = records
+            .sortedByDescending { it.timestampMs }
+            .take(GestureMacroCodec.MAX_RUN_HISTORY)
+    }
+
+    fun recordGestureMacroRun(record: GestureMacroRunRecord): List<GestureMacroRunRecord> {
+        _gestureMacroRunHistory.update { current ->
+            (listOf(record) + current).take(GestureMacroCodec.MAX_RUN_HISTORY)
+        }
+        return _gestureMacroRunHistory.value
+    }
+
+    fun clearGestureMacroRunHistory() {
+        _gestureMacroRunHistory.value = emptyList()
     }
 }
