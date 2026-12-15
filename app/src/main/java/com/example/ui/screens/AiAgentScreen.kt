@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -13,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,11 +35,13 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.AlertDialog
@@ -47,6 +54,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,8 +68,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,6 +82,7 @@ import com.example.data.ChatMessage
 import com.example.data.CloudUiState
 import com.example.data.GestureMacro
 import com.example.data.ServerConfig
+import com.example.data.ServerRuntimeStats
 import com.example.data.ToolCallTrace
 import com.example.ui.components.AiNeural3DSphere
 import com.example.ui.components.card3DDepth
@@ -91,6 +102,7 @@ private val QUICK_PROMPTS = listOf(
 @Composable
 fun AiAgentScreen(
     config: ServerConfig,
+    stats: ServerRuntimeStats = ServerRuntimeStats(),
     messages: List<ChatMessage>,
     savedMacrosState: CloudUiState<List<AutomationMacroDoc>>,
     isSignedIn: Boolean,
@@ -102,11 +114,13 @@ fun AiAgentScreen(
     onSignInWithGoogle: () -> Unit,
     onClearChat: () -> Unit,
     onOpenApiKeys: () -> Unit,
+    onConnectClaudeNoKey: () -> Unit = {},
     gestureMacros: List<GestureMacro> = emptyList(),
     onOpenGestureRecorder: () -> Unit = {},
     onRunGestureMacro: (GestureMacro) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var draft by remember { mutableStateOf("") }
     var showMacroDialog by remember { mutableStateOf(false) }
     var macroTitle by remember { mutableStateOf("") }
@@ -274,12 +288,17 @@ fun AiAgentScreen(
                                 AiProvider.CLAUDE_API -> config.claudeApiKey.isNotBlank()
                                 AiProvider.CHATGPT_API -> config.openAiApiKey.isNotBlank()
                             }
+                            val statusSuffix = when (provider) {
+                                AiProvider.GEMINI_BUILT_IN -> "Built-in"
+                                AiProvider.CLAUDE_API -> if (hasKey) "API Ready" else "No-Key MCP"
+                                AiProvider.CHATGPT_API -> if (hasKey) "API Ready" else "Optional Key"
+                            }
                             FilterChip(
                                 selected = config.activeAiProvider == provider,
                                 onClick = { onSelectProvider(provider) },
                                 label = {
                                     Text(
-                                        text = "${provider.label} • ${if (provider == AiProvider.GEMINI_BUILT_IN) "Built-in" else if (hasKey) "Ready" else "Add Key"}",
+                                        text = "${provider.label} • $statusSuffix",
                                         maxLines = 1
                                     )
                                 },
@@ -383,9 +402,87 @@ fun AiAgentScreen(
                         }
                     }
 
-                    val missingKey = (config.activeAiProvider == AiProvider.CLAUDE_API && config.claudeApiKey.isBlank()) ||
-                        (config.activeAiProvider == AiProvider.CHATGPT_API && config.openAiApiKey.isBlank())
-                    if (missingKey) {
+                    if (config.activeAiProvider == AiProvider.CLAUDE_API && config.claudeApiKey.isBlank()) {
+                        val keylessEndpoint = config.mcpEndpoint(stats.localIp, stats.liveTunnelUrl)
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("agent_claude_nokey_banner"),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Link,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.claude_nokey_banner_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                                Text(
+                                    text = stringResource(R.string.claude_nokey_banner_body),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            onConnectClaudeNoKey()
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("No-Key Claude MCP URL", keylessEndpoint))
+                                            Toast.makeText(
+                                                context,
+                                                "No-Key Claude MCP enabled & URL copied!",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("agent_connect_claude_nokey_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = stringResource(R.string.claude_nokey_copy_btn),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = onOpenApiKeys,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("agent_open_claude_setup_btn")
+                                    ) {
+                                        Text(stringResource(R.string.claude_nokey_setup_btn))
+                                    }
+                                }
+                            }
+                        }
+                    } else if (config.activeAiProvider == AiProvider.CHATGPT_API && config.openAiApiKey.isBlank()) {
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()

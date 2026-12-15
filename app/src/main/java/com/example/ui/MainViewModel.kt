@@ -3718,7 +3718,7 @@ class MainViewModel(
         viewModelScope.launch {
             settingsRepo.saveConfig { current ->
                 current.copy(
-                    authMode = if (useTunnel) AuthMode.BEARER_TOKEN else AuthMode.OPEN_LAN,
+                    authMode = AuthMode.OPEN_LAN,
                     bindAllInterfaces = true
                 )
             }
@@ -3727,6 +3727,20 @@ class MainViewModel(
             }
             if (useTunnel && AppStateRegistry.runtimeStats.value.tunnelStatus != TunnelStatus.CONNECTED) {
                 McpServerService.startTunnel(appContext)
+            }
+        }
+    }
+
+    fun enableKeylessClaudeAccess() {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { current ->
+                current.copy(
+                    authMode = AuthMode.OPEN_LAN,
+                    bindAllInterfaces = true
+                )
+            }
+            if (!AppStateRegistry.runtimeStats.value.isRunning) {
+                McpServerService.start(appContext)
             }
         }
     }

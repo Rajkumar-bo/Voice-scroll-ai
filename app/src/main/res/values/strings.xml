@@ -717,4 +717,16 @@
     <string name="perm_relay_copy_script_btn">Copy Relay Script</string>
     <string name="perm_tunnel_temp_url_warning">Warning: This URL uses a temporary tunnel domain (*.loca.lt or *.trycloudflare.com). Use a permanent custom domain, Cloudflare Named Tunnel, or Tailscale Funnel URL instead.</string>
     <string name="perm_tunnel_verify_btn">Verify Endpoint</string>
+
+    <!-- Keyless Claude MCP Connection (No API Key Required) -->
+    <string name="claude_nokey_banner_title">Claude MCP Ready — No API Key Needed</string>
+    <string name="claude_nokey_banner_body">No Anthropic API key is required. Tap below to enable No-Key Direct mode and copy your MCP URL for Claude.ai, Claude Mobile, or Claude Desktop — or send a message below to run MCP tools with the built-in no-key engine.</string>
+    <string name="claude_nokey_copy_btn">Copy No-Key MCP URL</string>
+    <string name="claude_nokey_setup_btn">Claude Setup</string>
+    <string name="claude_nokey_auth_warn_title">Auth Mode is asking Claude for an API key / token</string>
+    <string name="claude_nokey_auth_warn_body">Current mode is %1$s, which returns HTTP 401 when Claude connects without a key. Switch to No API Key (Direct) so Claude connects immediately.</string>
+    <string name="claude_nokey_enable_btn">Enable No-Key Claude Access</string>
+    <string name="claude_nokey_ready_badge">No API Key (Ready)</string>
+    <string name="claude_nokey_web_hint">Leave API Key and OAuth Client ID/Secret blank in Claude.ai -&gt; Settings -&gt; Connectors -&gt; Add custom connector.</string>
+    <string name="claude_nokey_dashboard_btn">No-Key MCP</string>
 </resources>

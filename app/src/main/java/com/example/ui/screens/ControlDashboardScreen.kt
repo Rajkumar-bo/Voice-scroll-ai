@@ -285,6 +285,7 @@ fun ControlDashboardScreen(
     onReconnectTunnel: () -> Unit = {},
     onOpenTelemetryLogs: (TelemetryLogCategory?) -> Unit = {},
     onOpenMacroRetryConfig: () -> Unit = {},
+    onEnableKeylessClaude: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -335,6 +336,7 @@ fun ControlDashboardScreen(
                         val authUrl = if (config.authMode == AuthMode.OPEN_LAN) endpoint else "$endpoint?token=${config.bearerToken}"
                         copyText(context, "Authenticated MCP URL", authUrl)
                     },
+                    onEnableKeylessClaude = onEnableKeylessClaude,
                     onOpenConnectTab = onOpenConnectTab
                 )
             }
@@ -616,6 +618,7 @@ private fun ServerPowerHeroCard(
     onCopyEndpoint: () -> Unit,
     onCopyBearerToken: () -> Unit,
     onCopyAuthenticatedUrl: () -> Unit,
+    onEnableKeylessClaude: () -> Unit,
     onOpenConnectTab: () -> Unit
 ) {
     val pulseTransition = rememberInfiniteTransition(label = "server_pulse")
@@ -929,6 +932,20 @@ private fun ServerPowerHeroCard(
                                 Spacer(Modifier.width(6.dp))
                                 Text("Copy ?token URL", maxLines = 1, style = MaterialTheme.typography.labelMedium)
                             }
+                        }
+                        Button(
+                            onClick = onEnableKeylessClaude,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .press3D()
+                                .testTag("dashboard_enable_nokey_claude_btn")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.claude_nokey_enable_btn),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }

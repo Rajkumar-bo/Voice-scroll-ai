@@ -3,9 +3,9 @@ package com.example.data
 import java.util.UUID
 
 enum class AuthMode(val label: String, val description: String) {
-    OAUTH_2_1("OAuth 2.1 + PKCE", "2-digit on-device approval for Claude.ai & ChatGPT Connectors"),
-    BEARER_TOKEN("Bearer Token", "Static Authorization header for Gemini CLI, Cursor & scripts"),
-    OPEN_LAN("Open Local (No Auth)", "Fast local testing on trusted Wi-Fi or ADB localhost only")
+    OPEN_LAN("No API Key (Direct)", "Connect Claude.ai, Claude Desktop & MCP clients directly without an API key or OAuth token"),
+    BEARER_TOKEN("Bearer Token", "Static Authorization header or ?token= for CLI, Cursor & scripts"),
+    OAUTH_2_1("OAuth 2.1 + PKCE", "2-digit on-device approval for OAuth-enabled AI Connectors")
 }
 
 enum class OAuthScope(
@@ -240,8 +240,8 @@ enum class ToolCategory(val label: String) {
 
 enum class AiProvider(val id: String, val label: String, val badge: String) {
     GEMINI_BUILT_IN("gemini", "Gemini", "Built-in"),
-    CLAUDE_API("claude", "Claude", "API Key"),
-    CHATGPT_API("chatgpt", "ChatGPT", "API Key")
+    CLAUDE_API("claude", "Claude", "MCP / Optional Key"),
+    CHATGPT_API("chatgpt", "ChatGPT", "Optional Key")
 }
 
 data class PrivacySettings(

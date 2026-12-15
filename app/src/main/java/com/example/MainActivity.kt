@@ -872,11 +872,13 @@ private fun RemoteMcpAppShell(
                             onBurstPingTunnel = vm::runTunnelBurstTest,
                             onReconnectTunnel = vm::reconnectBuiltInTunnel,
                             onOpenTelemetryLogs = vm::openTelemetryLogsScreen,
-                            onOpenMacroRetryConfig = vm::openMacroRetryConfigScreen
+                            onOpenMacroRetryConfig = vm::openMacroRetryConfigScreen,
+                            onEnableKeylessClaude = vm::enableKeylessClaudeAccess
                         )
 
                         AppDestination.AGENT -> AiAgentScreen(
                             config = config,
+                            stats = stats,
                             messages = chatMessages,
                             savedMacrosState = savedMacrosState,
                             isSignedIn = vm.isSignedIn,
@@ -888,6 +890,7 @@ private fun RemoteMcpAppShell(
                             onSignInWithGoogle = ::triggerGoogleSignIn,
                             onClearChat = vm::clearChat,
                             onOpenApiKeys = { vm.selectDestination(AppDestination.CONNECT) },
+                            onConnectClaudeNoKey = vm::enableKeylessClaudeAccess,
                             gestureMacros = gestureMacros,
                             onOpenGestureRecorder = vm::openGestureMacroRecorder,
                             onRunGestureMacro = vm::runGestureMacroWithAgent

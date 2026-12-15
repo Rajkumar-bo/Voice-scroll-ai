@@ -745,16 +745,19 @@ class McpHttpServer(
 
                 (path == "/.well-known/oauth-protected-resource" ||
                     path.startsWith("/.well-known/oauth-protected-resource/") ||
-                    path == "/mcp/.well-known/oauth-protected-resource") && method == "GET" -> {
+                    path == "/mcp/.well-known/oauth-protected-resource" ||
+                    path == "/sse/.well-known/oauth-protected-resource") && (method == "GET" || method == "HEAD") -> {
                     val config = AppStateRegistry.config.value
-                    if (config.authMode == AuthMode.OPEN_LAN) {
-                        // In Open Local mode, return 404 so Claude skips OAuth 2.1 and connects directly.
+                    if (config.authMode != AuthMode.OAUTH_2_1) {
+                        // In No API Key (Direct) or Bearer mode, return 404 so Claude skips OAuth 2.1 prompts
+                        // and connects directly without asking for OAuth credentials or an API key.
                         writeResponse(
-                            output,
-                            404,
-                            "Not Found",
-                            "application/json",
-                            """{"error":"oauth_not_required","auth_mode":"OPEN_LAN"}"""
+                            output = output,
+                            status = 404,
+                            reason = "Not Found",
+                            contentType = "application/json",
+                            respBody = """{"error":"oauth_not_required","auth_mode":"${config.authMode.name}"}""",
+                            headOnly = method == "HEAD"
                         )
                         return
                     }
@@ -766,6 +769,7 @@ class McpHttpServer(
                         path.startsWith("/.well-known/oauth-protected-resource/") ->
                             path.removePrefix("/.well-known/oauth-protected-resource")
                         path == "/mcp/.well-known/oauth-protected-resource" -> "/mcp"
+                        path == "/sse/.well-known/oauth-protected-resource" -> "/sse"
                         else -> ""
                     }
                     val resourceUrl = if (resourceSuffix.isNotBlank()) "$baseUrl$resourceSuffix" else "$baseUrl/mcp"
@@ -775,21 +779,24 @@ class McpHttpServer(
                         put("bearer_methods_supported", JSONArray().put("header").put("query"))
                         put("scopes_supported", scopesArr)
                     }
-                    writeResponse(output, 200, "OK", "application/json", payload.toString())
+                    writeResponse(output, 200, "OK", "application/json", payload.toString(), headOnly = method == "HEAD")
                 }
 
                 (path == "/.well-known/oauth-authorization-server" ||
                     path.startsWith("/.well-known/oauth-authorization-server/") ||
+                    path == "/mcp/.well-known/oauth-authorization-server" ||
+                    path == "/sse/.well-known/oauth-authorization-server" ||
                     path == "/.well-known/openid-configuration" ||
-                    path.startsWith("/.well-known/openid-configuration/")) && method == "GET" -> {
+                    path.startsWith("/.well-known/openid-configuration/")) && (method == "GET" || method == "HEAD") -> {
                     val config = AppStateRegistry.config.value
-                    if (config.authMode == AuthMode.OPEN_LAN) {
+                    if (config.authMode != AuthMode.OAUTH_2_1) {
                         writeResponse(
-                            output,
-                            404,
-                            "Not Found",
-                            "application/json",
-                            """{"error":"oauth_not_required","auth_mode":"OPEN_LAN"}"""
+                            output = output,
+                            status = 404,
+                            reason = "Not Found",
+                            contentType = "application/json",
+                            respBody = """{"error":"oauth_not_required","auth_mode":"${config.authMode.name}"}""",
+                            headOnly = method == "HEAD"
                         )
                         return
                     }
@@ -821,10 +828,21 @@ class McpHttpServer(
                         put("token_endpoint_auth_methods_supported", authMethods)
                         put("scopes_supported", scopesArr)
                     }
-                    writeResponse(output, 200, "OK", "application/json", payload.toString())
+                    writeResponse(output, 200, "OK", "application/json", payload.toString(), headOnly = method == "HEAD")
                 }
 
                 path == "/oauth/register" && method == "POST" -> {
+                    val config = AppStateRegistry.config.value
+                    if (config.authMode == AuthMode.OPEN_LAN) {
+                        writeResponse(
+                            output,
+                            404,
+                            "Not Found",
+                            "application/json",
+                            """{"error":"oauth_not_required","message":"Server is in No API Key (Direct) mode. Connect directly to /mcp or /sse without OAuth or API key."}"""
+                        )
+                        return
+                    }
                     val req = runCatching { JSONObject(body) }.getOrDefault(JSONObject())
                     val name = req.optString("client_name", "External AI Client")
                     val urisArr = req.optJSONArray("redirect_uris")
@@ -1649,25 +1667,28 @@ class McpHttpServer(
         acceptGzip: Boolean,
         corsOrigin: String?
     ) {
-        val authMode = AppStateRegistry.config.value.authMode.name
+        val currentAuthMode = AppStateRegistry.config.value.authMode
         val payload = JSONObject().apply {
             put("error", "unauthorized")
-            put("message", "Provide a valid OAuth 2.1 or Bearer token.")
-            put("auth_mode", authMode)
+            put("message", "Server Auth Mode is ${currentAuthMode.label}. Provide a token or switch to No API Key (Direct) mode.")
+            put("auth_mode", currentAuthMode.name)
             put(
                 "hint",
-                "Send 'Authorization: Bearer <token>' or 'X-API-Key: <token>', append '?token=<token>' to the /mcp URL, complete OAuth 2.1 discovery, or switch Auth Mode to Open in Remote MCP."
+                "To connect Claude without an API key, switch Auth Mode to 'No API Key (Direct)' in Remote MCP -> Connect."
             )
         }.toString()
+        val wwwAuth = if (currentAuthMode == AuthMode.OAUTH_2_1) {
+            """Bearer resource_metadata="$baseUrl/.well-known/oauth-protected-resource/mcp""""
+        } else {
+            """Bearer realm="android-remote-mcp""""
+        }
         writeResponseInternal(
             output = output,
             status = 401,
             reason = "Unauthorized",
             contentType = "application/json",
             body = payload,
-            extraHeaders = mapOf(
-                "WWW-Authenticate" to """Bearer resource_metadata="$baseUrl/.well-known/oauth-protected-resource/mcp""""
-            ),
+            extraHeaders = mapOf("WWW-Authenticate" to wwwAuth),
             keepAlive = keepAlive,
             acceptGzip = acceptGzip,
             corsOrigin = corsOrigin

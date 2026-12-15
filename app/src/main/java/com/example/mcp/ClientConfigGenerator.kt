@@ -138,15 +138,19 @@ object ClientConfigGenerator {
             ),
             ClientGuideSnippet(
                 id = "claude_ai",
-                clientName = "Claude.ai & Claude Mobile (Custom Connector)",
-                subtitle = "Paste HTTPS Tunnel URL into Settings -> Connectors -> Add custom connector",
+                clientName = "Claude.ai & Claude Mobile (No-Key Connector)",
+                subtitle = "Paste HTTPS URL into Settings -> Connectors -> Add custom connector (leave API Key / OAuth blank)",
                 steps = listOf(
                     httpsHint,
                     "In Claude.ai (Web browser or Mobile app), open Settings -> Connectors -> Add custom connector.",
-                    "Paste the URL below into the Connector URL field.",
-                    "If Auth Mode is set to Open or Bearer URL, connection will succeed immediately!"
+                    "Paste the URL below into the Connector URL field and leave OAuth Client ID / Secret and API Key blank.",
+                    if (config.authMode == AuthMode.OPEN_LAN) {
+                        "No API Key (Direct) mode is active — Claude will connect immediately with zero API key!"
+                    } else {
+                        "Tip: Switch Auth Mode to 'No API Key (Direct)' or paste the URL below (token embedded) so Claude never asks for an API key."
+                    }
                 ),
-                snippetLabel = "Claude.ai Connector URL (/mcp)",
+                snippetLabel = if (config.authMode == AuthMode.OPEN_LAN) "Claude.ai No-Key Connector URL (/mcp)" else "Claude.ai Connector URL (/mcp)",
                 snippetContent = mcpUrl
             ),
             ClientGuideSnippet(
@@ -323,6 +327,22 @@ object ClientConfigGenerator {
                 else JSONObject(body).getJSONObject("result").getJSONArray("tools").length()
             }
 
+            // Step 3b: Verify keyless Claude OAuth probe returns 404 when No API Key (Direct) mode is active
+            val keylessProbeNote = if (config.authMode == AuthMode.OPEN_LAN) {
+                val probeReq = Request.Builder()
+                    .url("http://127.0.0.1:${config.port}/.well-known/oauth-protected-resource/mcp")
+                    .get()
+                    .build()
+                runCatching {
+                    testHttp.newCall(probeReq).execute().use { resp ->
+                        if (resp.code == 404) " • No API Key OK"
+                        else " | WARN: OAuth discovery returned HTTP ${resp.code}"
+                    }
+                }.getOrDefault("")
+            } else {
+                ""
+            }
+
             // Step 4: If a public HTTPS tunnel is configured/live, test end-to-end Claude MCP initialize over it
             val publicBase = when {
                 config.tunnelMode == TunnelMode.PERSISTENT_RELAY ->
@@ -372,8 +392,8 @@ object ClientConfigGenerator {
 
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
             LoopbackTestResult(
-                success = !tunnelNote.contains("WARN:"),
-                summary = "Claude Handshake OK ($serverName) • $toolCount tools (${latency}ms)$tunnelNote",
+                success = !tunnelNote.contains("WARN:") && !keylessProbeNote.contains("WARN:"),
+                summary = "Claude Handshake OK ($serverName) • $toolCount tools$keylessProbeNote (${latency}ms)$tunnelNote",
                 latencyMs = latency,
                 toolCount = toolCount
             )

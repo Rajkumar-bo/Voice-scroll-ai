@@ -2011,10 +2011,70 @@ private fun ClaudeQuickConnectCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = if (config.authMode == AuthMode.OPEN_LAN) "Open LAN (Claude Ready)" else config.authMode.label,
+                            text = if (config.authMode == AuthMode.OPEN_LAN) {
+                                stringResource(R.string.claude_nokey_ready_badge)
+                            } else {
+                                config.authMode.label
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (config.authMode == AuthMode.OPEN_LAN) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
+                            color = if (config.authMode == AuthMode.OPEN_LAN) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
                         )
+                    }
+                }
+            }
+
+            if (config.authMode != AuthMode.OPEN_LAN) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("claude_auth_key_warning_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.claude_nokey_auth_warn_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.claude_nokey_auth_warn_body, config.authMode.label),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Button(
+                            onClick = {
+                                onOptimizeForClaude(selectedClaudeTab == 3)
+                                Toast.makeText(
+                                    context,
+                                    "Switched to No API Key (Direct) — Claude can connect without an API key!",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("claude_enable_nokey_button")
+                        ) {
+                            Icon(Icons.Rounded.FlashOn, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.claude_nokey_enable_btn))
+                        }
                     }
                 }
             }
@@ -2025,18 +2085,34 @@ private fun ClaudeQuickConnectCard(
             ) {
                 Button(
                     onClick = {
-                        onOptimizeForClaude(false)
-                        val snippet = """
-                            {
-                              "mcpServers": {
-                                "android-remote": {
-                                  "url": "$sseUrl"
+                        val isWebTab = selectedClaudeTab == 3
+                        onOptimizeForClaude(isWebTab)
+                        val cleanSseUrl = config.sseEndpoint(stats.localIp, stats.liveTunnelUrl)
+                        val cleanMcpUrl = config.mcpEndpoint(stats.localIp, stats.liveTunnelUrl)
+                        if (isWebTab) {
+                            copyText(context, "Claude.ai No-Key Connector URL", cleanMcpUrl)
+                            Toast.makeText(
+                                context,
+                                "No-Key Direct mode enabled & URL copied! Paste into Claude.ai Connectors (leave API Key blank).",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            val snippet = """
+                                {
+                                  "mcpServers": {
+                                    "android-remote": {
+                                      "url": "$cleanSseUrl"
+                                    }
+                                  }
                                 }
-                              }
-                            }
-                        """.trimIndent()
-                        copyText(context, "Claude Desktop Config", snippet)
-                        Toast.makeText(context, "Configured for Claude & JSON copied! Paste into claude_desktop_config.json", Toast.LENGTH_LONG).show()
+                            """.trimIndent()
+                            copyText(context, "Claude Desktop Config", snippet)
+                            Toast.makeText(
+                                context,
+                                "No-Key Direct mode enabled & JSON copied! Paste into claude_desktop_config.json",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -2163,9 +2239,12 @@ private fun ClaudeQuickConnectCard(
                 }
                 3 -> {
                     ClaudeSnippetBox(
-                        title = "Claude.ai Custom Connector URL",
-                        pathHint = if (isTunnelLive) "Public HTTPS tunnel is LIVE — paste this into Settings -> Connectors"
-                        else "Start the Built-in HTTPS Tunnel below so cloud Claude.ai can reach your phone",
+                        title = "Claude.ai No-Key Connector URL",
+                        pathHint = if (isTunnelLive) {
+                            "Public HTTPS tunnel is LIVE — ${stringResource(R.string.claude_nokey_web_hint)}"
+                        } else {
+                            "Start a Permanent Cloud Relay or HTTPS Tunnel below, then paste into Claude.ai Connectors (leave API Key blank)."
+                        },
                         snippet = mcpUrl,
                         testTag = "copy_claude_ai_url_button"
                     )
@@ -2238,8 +2317,8 @@ private fun ClaudeQuickConnectCard(
                     )
                     TroubleshootItem(
                         num = "2",
-                        title = "Use Open LAN Auth",
-                        desc = "Claude Desktop does not support interactive OAuth 2.1 on LAN. Tap 'Fix & Optimize for Claude' to ensure Open LAN is active."
+                        title = "Use No API Key (Direct) Auth",
+                        desc = "If Claude asks for an API key or OAuth credentials, tap 'Fix & Optimize for Claude' to switch Auth Mode to No API Key (Direct) and leave API Key / OAuth fields blank."
                     )
                     TroubleshootItem(
                         num = "3",

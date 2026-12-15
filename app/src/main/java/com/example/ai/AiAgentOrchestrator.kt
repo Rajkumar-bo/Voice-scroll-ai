@@ -296,14 +296,33 @@ class AiAgentOrchestrator(
         userPrompt: String,
         conversationSummary: String,
         callbacks: AgentStepCallbacks
-    ): AgentTurnResult = withContext(Dispatchers.IO) {
+    ): AgentTurnResult {
         val config = AppStateRegistry.config.value
         val apiKey = config.claudeApiKey.trim()
         if (apiKey.isEmpty()) {
-            throw IllegalStateException(
-                "Add your Anthropic API key in Connect -> AI Keys to chat with Claude directly here, or connect Claude.ai over MCP URL, or switch to Built-in Gemini."
-            )
+            // No Anthropic API key configured: seamlessly run MCP tools via the built-in zero-key engine
+            // so users are never blocked by an API key prompt.
+            return try {
+                runGeminiAgentTurn(userPrompt, conversationSummary, callbacks)
+            } catch (e: Exception) {
+                val stats = AppStateRegistry.runtimeStats.value
+                val mcpUrl = config.mcpEndpoint(stats.localIp, stats.liveTunnelUrl)
+                throw IllegalStateException(
+                    "Built-in no-key AI engine is unavailable in this build (${e.localizedMessage ?: "not initialized"}). " +
+                        "You can still connect Claude.ai or Claude Desktop directly to your keyless MCP server at $mcpUrl without any API key (Connect -> Claude Remote Connector)."
+                )
+            }
         }
+        return runClaudeDirectApiTurn(userPrompt, conversationSummary, callbacks, apiKey)
+    }
+
+    private suspend fun runClaudeDirectApiTurn(
+        userPrompt: String,
+        conversationSummary: String,
+        callbacks: AgentStepCallbacks,
+        apiKey: String
+    ): AgentTurnResult = withContext(Dispatchers.IO) {
+        val config = AppStateRegistry.config.value
 
         val traces = mutableListOf<ToolCallTrace>()
         val toolsArray = JSONArray().apply {
