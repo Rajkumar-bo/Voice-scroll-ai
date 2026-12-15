@@ -113,6 +113,13 @@ class SettingsRepository(private val context: Context) {
         val MACRO_BACKOFF_JITTER_PCT = intPreferencesKey("macro_backoff_jitter_pct")
         val MACRO_CUSTOM_BACKOFF_INTERVALS_JSON = stringPreferencesKey("macro_custom_backoff_intervals_json")
         val TELEMETRY_EVENT_LOGS_JSON = stringPreferencesKey("telemetry_event_logs_json")
+        val TUNNEL_TRANSPORT_PROFILE = stringPreferencesKey("tunnel_transport_profile")
+        val TUNNEL_PROXY_TYPE = stringPreferencesKey("tunnel_proxy_type")
+        val TUNNEL_PROXY_HOST = stringPreferencesKey("tunnel_proxy_host")
+        val TUNNEL_PROXY_PORT = intPreferencesKey("tunnel_proxy_port")
+        val TUNNEL_BACKOFF_BASE_MS = longPreferencesKey("tunnel_backoff_base_ms")
+        val TUNNEL_BACKOFF_MAX_MS = longPreferencesKey("tunnel_backoff_max_ms")
+        val TUNNEL_BACKOFF_JITTER_PCT = intPreferencesKey("tunnel_backoff_jitter_pct")
     }
 
     private fun generateTermuxToken(): String {
@@ -263,6 +270,31 @@ class SettingsRepository(private val context: Context) {
                 parseCustomIntervals(prefs[Keys.MACRO_CUSTOM_BACKOFF_INTERVALS_JSON].orEmpty()),
                 prefs[Keys.MACRO_MAX_LATENCY_RETRIES] ?: MacroRetryDefaults.DEFAULT_MAX_RETRIES,
                 prefs[Keys.MACRO_INITIAL_BACKOFF_MS] ?: MacroRetryDefaults.DEFAULT_INITIAL_BACKOFF_MS
+            ),
+            tunnelTransportProfile = prefs[Keys.TUNNEL_TRANSPORT_PROFILE]?.let { raw ->
+                runCatching { TunnelTransportProfile.valueOf(raw) }.getOrNull()
+            } ?: TunnelTransportProfile.AUTO_ADAPTIVE,
+            tunnelProxyType = prefs[Keys.TUNNEL_PROXY_TYPE]?.let { raw ->
+                runCatching { TunnelProxyType.valueOf(raw) }.getOrNull()
+            } ?: TunnelProxyType.SOCKS5,
+            tunnelProxyHost = (prefs[Keys.TUNNEL_PROXY_HOST] ?: "").trim(),
+            tunnelProxyPort = TunnelReconnectDefaults.normalizeProxyPort(
+                raw = prefs[Keys.TUNNEL_PROXY_PORT] ?: TunnelProxyType.SOCKS5.defaultPort,
+                fallbackType = prefs[Keys.TUNNEL_PROXY_TYPE]?.let { raw ->
+                    runCatching { TunnelProxyType.valueOf(raw) }.getOrNull()
+                } ?: TunnelProxyType.SOCKS5
+            ),
+            tunnelBackoffBaseMs = TunnelReconnectDefaults.normalizeBaseMs(
+                prefs[Keys.TUNNEL_BACKOFF_BASE_MS] ?: TunnelReconnectDefaults.DEFAULT_BASE_MS
+            ),
+            tunnelBackoffMaxMs = TunnelReconnectDefaults.normalizeMaxMs(
+                raw = prefs[Keys.TUNNEL_BACKOFF_MAX_MS] ?: TunnelReconnectDefaults.DEFAULT_MAX_MS,
+                baseMs = TunnelReconnectDefaults.normalizeBaseMs(
+                    prefs[Keys.TUNNEL_BACKOFF_BASE_MS] ?: TunnelReconnectDefaults.DEFAULT_BASE_MS
+                )
+            ),
+            tunnelBackoffJitterPct = TunnelReconnectDefaults.normalizeJitterPct(
+                prefs[Keys.TUNNEL_BACKOFF_JITTER_PCT] ?: TunnelReconnectDefaults.DEFAULT_JITTER_PCT
             )
         )
     }
@@ -387,6 +419,20 @@ class SettingsRepository(private val context: Context) {
                     safeRetries,
                     safeBase
                 )
+            )
+            val safeTunnelBase = TunnelReconnectDefaults.normalizeBaseMs(updated.tunnelBackoffBaseMs)
+            val safeTunnelMax = TunnelReconnectDefaults.normalizeMaxMs(updated.tunnelBackoffMaxMs, safeTunnelBase)
+            prefs[Keys.TUNNEL_TRANSPORT_PROFILE] = updated.tunnelTransportProfile.name
+            prefs[Keys.TUNNEL_PROXY_TYPE] = updated.tunnelProxyType.name
+            prefs[Keys.TUNNEL_PROXY_HOST] = updated.tunnelProxyHost.trim()
+            prefs[Keys.TUNNEL_PROXY_PORT] = TunnelReconnectDefaults.normalizeProxyPort(
+                updated.tunnelProxyPort,
+                updated.tunnelProxyType
+            )
+            prefs[Keys.TUNNEL_BACKOFF_BASE_MS] = safeTunnelBase
+            prefs[Keys.TUNNEL_BACKOFF_MAX_MS] = safeTunnelMax
+            prefs[Keys.TUNNEL_BACKOFF_JITTER_PCT] = TunnelReconnectDefaults.normalizeJitterPct(
+                updated.tunnelBackoffJitterPct
             )
         }
         ServerPersistenceHelper.syncPreferences(

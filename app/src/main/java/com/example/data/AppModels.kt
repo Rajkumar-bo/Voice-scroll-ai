@@ -119,6 +119,72 @@ enum class TunnelStatus(val label: String) {
     ERROR("TUNNEL ERROR")
 }
 
+enum class TunnelTransportProfile(
+    val label: String,
+    val badge: String,
+    val summary: String
+) {
+    AUTO_ADAPTIVE(
+        label = "Auto Adaptive",
+        badge = "AUTO",
+        summary = "Automatically cascades HTTPS, loca.lt Alt-SNI, TLS 1.2, Port-80 Lease & DoH IPv4"
+    ),
+    ALT_SNI_LOCA_LT(
+        label = "Alt SNI (loca.lt)",
+        badge = "LOCA.LT",
+        summary = "Prioritizes loca.lt SNI over DoH to bypass localtunnel.me DPI socket resets"
+    ),
+    TLS_1_2_STRICT(
+        label = "TLS 1.2 + DoH",
+        badge = "TLS 1.2",
+        summary = "Forces TLS 1.2 HTTP/1.1 via DoH to bypass TLS 1.3 middlebox resets"
+    ),
+    PORT_80_LEASE(
+        label = "Port-80 Lease",
+        badge = "PORT 80",
+        summary = "Acquires lease over port 80 (zero TLS SNI) while serving public HTTPS URL"
+    ),
+    DIRECT_DOH_IPV4(
+        label = "Direct DoH IPv4",
+        badge = "DIRECT IP",
+        summary = "Connects straight to DoH-verified IPv4 to defeat carrier DNS hijacking"
+    ),
+    UPSTREAM_PROXY(
+        label = "HTTP / SOCKS5 Proxy",
+        badge = "PROXY",
+        summary = "Routes tunnel handshakes and reverse TCP workers through a custom proxy"
+    )
+}
+
+enum class TunnelProxyType(val label: String, val defaultPort: Int) {
+    SOCKS5("SOCKS5", 9050),
+    HTTP_CONNECT("HTTP CONNECT", 7890)
+}
+
+object TunnelReconnectDefaults {
+    const val DEFAULT_BASE_MS: Long = 1_000L
+    const val MIN_BASE_MS: Long = 500L
+    const val MAX_BASE_MS: Long = 10_000L
+
+    const val DEFAULT_MAX_MS: Long = 30_000L
+    const val MIN_MAX_MS: Long = 4_000L
+    const val MAX_MAX_MS: Long = 120_000L
+
+    const val DEFAULT_JITTER_PCT: Int = 25
+    const val MIN_JITTER_PCT: Int = 0
+    const val MAX_JITTER_PCT: Int = 50
+
+    fun normalizeBaseMs(raw: Long): Long = raw.coerceIn(MIN_BASE_MS, MAX_BASE_MS)
+
+    fun normalizeMaxMs(raw: Long, baseMs: Long): Long =
+        raw.coerceIn(maxOf(MIN_MAX_MS, baseMs * 2L), MAX_MAX_MS)
+
+    fun normalizeJitterPct(raw: Int): Int = raw.coerceIn(MIN_JITTER_PCT, MAX_JITTER_PCT)
+
+    fun normalizeProxyPort(raw: Int, fallbackType: TunnelProxyType): Int =
+        if (raw in 1..65535) raw else fallbackType.defaultPort
+}
+
 enum class TokenOptimizationLevel(val label: String, val summary: String) {
     AGGRESSIVE("Ultra Compact", "Interactive & text nodes only (~85% fewer tokens)"),
     BALANCED("Balanced", "Compact tree with hierarchy hints (~70% fewer tokens)"),
@@ -543,7 +609,14 @@ data class ServerConfig(
     val macroBackoffMultiplier: Float = MacroRetryDefaults.DEFAULT_BACKOFF_MULTIPLIER,
     val macroMaxBackoffMs: Long = MacroRetryDefaults.DEFAULT_MAX_BACKOFF_MS,
     val macroBackoffJitterPercent: Int = 0,
-    val macroCustomBackoffIntervalsMs: List<Long> = MacroRetryDefaults.DEFAULT_CUSTOM_INTERVALS_MS
+    val macroCustomBackoffIntervalsMs: List<Long> = MacroRetryDefaults.DEFAULT_CUSTOM_INTERVALS_MS,
+    val tunnelTransportProfile: TunnelTransportProfile = TunnelTransportProfile.AUTO_ADAPTIVE,
+    val tunnelProxyType: TunnelProxyType = TunnelProxyType.SOCKS5,
+    val tunnelProxyHost: String = "",
+    val tunnelProxyPort: Int = TunnelProxyType.SOCKS5.defaultPort,
+    val tunnelBackoffBaseMs: Long = TunnelReconnectDefaults.DEFAULT_BASE_MS,
+    val tunnelBackoffMaxMs: Long = TunnelReconnectDefaults.DEFAULT_MAX_MS,
+    val tunnelBackoffJitterPct: Int = TunnelReconnectDefaults.DEFAULT_JITTER_PCT
 ) {
     fun toMacroRetryPolicy(): MacroRetryPolicyConfig {
         val safeRetries = MacroRetryDefaults.normalizeRetries(macroMaxLatencyRetries)

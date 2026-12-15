@@ -94,7 +94,10 @@ import com.example.data.ServerRuntimeStats
 import com.example.data.ToolCategory
 import com.example.data.TunnelAutoTurboDefaults
 import com.example.data.TunnelMode
+import com.example.data.TunnelProxyType
+import com.example.data.TunnelReconnectDefaults
 import com.example.data.TunnelStatus
+import com.example.data.TunnelTransportProfile
 import com.example.mcp.ClientConfigGenerator
 import com.example.mcp.ClientGuideSnippet
 import com.example.mcp.LoopbackTestResult
@@ -133,6 +136,7 @@ fun ConnectAndToolsScreen(
     onStartTunnel: (String?) -> Unit,
     onStopTunnel: () -> Unit,
     onUpdateTunnel: (TunnelMode, String, String) -> Unit,
+    onUpdateTunnelTransportSettings: (TunnelTransportProfile, TunnelProxyType, String, Int, Long, Long, Int) -> Unit = { _, _, _, _, _, _, _ -> },
     onRevokeClient: (String) -> Unit,
     onTriggerOAuthDemo: () -> Unit,
     onUpdateApiKeys: (String, String, String, String) -> Unit,
@@ -261,6 +265,7 @@ fun ConnectAndToolsScreen(
                         onStartTunnel = onStartTunnel,
                         onStopTunnel = onStopTunnel,
                         onUpdateTunnel = onUpdateTunnel,
+                        onUpdateTunnelTransportSettings = onUpdateTunnelTransportSettings,
                         onRevokeClient = onRevokeClient,
                         onTriggerOAuthDemo = onTriggerOAuthDemo,
                         onOpenSecurityVault = onOpenSecurityVault,
@@ -310,6 +315,7 @@ private fun ClientsAndTunnelTab(
     onStartTunnel: (String?) -> Unit,
     onStopTunnel: () -> Unit,
     onUpdateTunnel: (TunnelMode, String, String) -> Unit,
+    onUpdateTunnelTransportSettings: (TunnelTransportProfile, TunnelProxyType, String, Int, Long, Long, Int) -> Unit,
     onRevokeClient: (String) -> Unit,
     onTriggerOAuthDemo: () -> Unit,
     onOpenSecurityVault: () -> Unit,
@@ -551,6 +557,11 @@ private fun ClientsAndTunnelTab(
                             },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
+                        )
+
+                        TunnelTransportAndBackoffPanel(
+                            config = config,
+                            onSaveSettings = onUpdateTunnelTransportSettings
                         )
 
                         if (stats.tunnelStatus == TunnelStatus.ERROR && !stats.tunnelError.isNullOrBlank()) {

@@ -39,6 +39,10 @@ data class TunnelConnectionMetrics(
     val consecutiveFailures: Int = 0,
     val currentRetryAttempt: Int = 0,
     val nextRetryAtMs: Long? = null,
+    val currentBackoffMs: Long? = null,
+    val backoffJitterPercent: Int = TunnelReconnectDefaults.DEFAULT_JITTER_PCT,
+    val transportProfileLabel: String = TunnelTransportProfile.AUTO_ADAPTIVE.label,
+    val proxyEndpoint: String? = null,
     val lastResetReason: String? = null,
     val lastHandshakeLatencyMs: Long? = null,
     val recentEvents: List<TunnelReconnectEvent> = emptyList()

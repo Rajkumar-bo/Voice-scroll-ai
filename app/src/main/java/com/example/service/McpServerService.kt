@@ -37,7 +37,9 @@ import com.example.data.TunnelReconnectEvent
 import com.example.data.TunnelStatus
 import com.example.data.WorkflowRunStatus
 import com.example.mcp.BuiltInTunnelClient
+import com.example.mcp.TunnelBackoffPolicy
 import com.example.mcp.TunnelClientEvent
+import com.example.mcp.TunnelProxyConfig
 import com.example.mcp.McpHttpServer
 import com.example.mcp.McpJsonRpcHandler
 import com.example.mcp.McpToolExecutor
@@ -763,6 +765,16 @@ class McpServerService : Service() {
         ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 60_000L)
 
         val activeLocalPort = httpServer?.currentBoundPort()?.takeIf { it in 1..65535 } ?: config.port
+        val proxyConfig = TunnelProxyConfig(
+            type = config.tunnelProxyType,
+            host = config.tunnelProxyHost,
+            port = config.tunnelProxyPort
+        )
+        val backoffPolicy = TunnelBackoffPolicy(
+            baseDelayMs = config.tunnelBackoffBaseMs,
+            maxDelayMs = config.tunnelBackoffMaxMs,
+            jitterPercent = config.tunnelBackoffJitterPct
+        )
         var lastNotifiedStatus: TunnelStatus? = null
         var lastNotifiedUrl: String? = null
         tunnelClient.start(
@@ -771,6 +783,9 @@ class McpServerService : Service() {
             strictSubdomain = config.lockServerUrl,
             relayHost = effectiveRelayHost,
             preferredRelayIp = effectiveRelayIp,
+            transportProfile = config.tunnelTransportProfile,
+            proxyConfig = proxyConfig,
+            backoffPolicy = backoffPolicy,
             onMetricsEvent = { event ->
                 val now = System.currentTimeMillis()
                 when (event) {
@@ -782,6 +797,10 @@ class McpServerService : Service() {
                                 isUrlLocked = event.isUrlLocked,
                                 relayHost = event.relayHost,
                                 relayLabel = effectiveRelayLabel,
+                                transportProfileLabel = event.transportProfileLabel,
+                                proxyEndpoint = event.proxyEndpoint,
+                                backoffJitterPercent = event.backoffJitterPercent,
+                                currentBackoffMs = null,
                                 nextRetryAtMs = null
                             )
                         }
@@ -827,6 +846,8 @@ class McpServerService : Service() {
                                 relayLabel = effectiveRelayLabel,
                                 resolvedRelayIp = event.resolvedRelayIp,
                                 transportProtocol = event.transportProtocol,
+                                transportProfileLabel = event.transportProfileLabel,
+                                proxyEndpoint = event.proxyEndpoint,
                                 activeWorkers = event.workerCount,
                                 connectedSinceMs = now,
                                 lastReconnectAtMs = if (isRecovery) now else cur.lastReconnectAtMs,
@@ -834,6 +855,7 @@ class McpServerService : Service() {
                                 consecutiveFailures = 0,
                                 currentRetryAttempt = 0,
                                 nextRetryAtMs = null,
+                                currentBackoffMs = null,
                                 lastResetReason = null,
                                 lastHandshakeLatencyMs = event.handshakeLatencyMs
                             )
@@ -870,6 +892,7 @@ class McpServerService : Service() {
                                 consecutiveFailures = cur.consecutiveFailures + 1,
                                 currentRetryAttempt = event.attempt,
                                 nextRetryAtMs = event.nextRetryAtMs,
+                                currentBackoffMs = event.delayMs,
                                 lastResetReason = event.reason
                             )
                         }
@@ -903,6 +926,7 @@ class McpServerService : Service() {
                                 consecutiveFailures = cur.consecutiveFailures + 1,
                                 currentRetryAttempt = event.attempt,
                                 nextRetryAtMs = null,
+                                currentBackoffMs = null,
                                 lastResetReason = event.reason
                             )
                         }

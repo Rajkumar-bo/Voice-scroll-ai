@@ -182,10 +182,18 @@ fun LiveTunnelStatusCard(
         }
     }
 
-    val retryCountdownText = remember(tunnelMetrics.nextRetryAtMs, nowMs) {
+    val retryCountdownText = remember(
+        tunnelMetrics.nextRetryAtMs,
+        tunnelMetrics.currentBackoffMs,
+        tunnelMetrics.backoffJitterPercent,
+        nowMs
+    ) {
         val nextAt = tunnelMetrics.nextRetryAtMs ?: return@remember null
         val remSec = ((nextAt - nowMs).coerceAtLeast(0L) / 1000.0)
-        "Retry #${tunnelMetrics.currentRetryAttempt} in %.1fs".format(Locale.US, remSec)
+        val schedSec = tunnelMetrics.currentBackoffMs?.let {
+            " • exp %.1fs ±%d%%".format(Locale.US, it / 1000.0, tunnelMetrics.backoffJitterPercent)
+        }.orEmpty()
+        "Retry #${tunnelMetrics.currentRetryAttempt} in %.1fs%s".format(Locale.US, remSec, schedSec)
     }
 
     val displayRttMs = probeState.lastLatencyMs ?: tunnelMetrics.lastHandshakeLatencyMs
@@ -244,7 +252,9 @@ fun LiveTunnelStatusCard(
                         val routeLine = if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
                             buildString {
                                 append(tunnelMetrics.relayLabel.ifBlank { "Standard Relay" })
-                                tunnelMetrics.resolvedRelayIp?.let { append(" • $it") }
+                                tunnelMetrics.proxyEndpoint?.takeIf { it.isNotBlank() }?.let {
+                                    append(" • $it")
+                                } ?: tunnelMetrics.resolvedRelayIp?.let { append(" • $it") }
                                 if (tunnelMetrics.transportProtocol.isNotBlank()) {
                                     append(" • ${tunnelMetrics.transportProtocol}")
                                 }

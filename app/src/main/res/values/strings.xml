@@ -678,4 +678,19 @@
     <string name="a11y_vis_search_placeholder">Filter by @ref, text, view_id, or class…</string>
     <string name="a11y_vis_no_matching_nodes">No visible UI nodes match your current filter or depth layer.</string>
     <string name="a11y_vis_enable_hint">Enable Remote MCP Control in Android Accessibility Settings to stream and interact with live UI nodes.</string>
+
+    <!-- Alternate Proxy Transport & Exponential Backoff Controls -->
+    <string name="tunnel_transport_title">Proxy Transport &amp; Backoff</string>
+    <string name="tunnel_transport_expand_desc">Expand or collapse proxy transport and backoff settings</string>
+    <string name="tunnel_proxy_section_label">UPSTREAM PROXY (SOCKS5 / HTTP CONNECT)</string>
+    <string name="tunnel_proxy_host_label">Proxy Host</string>
+    <string name="tunnel_proxy_host_placeholder">e.g. 127.0.0.1 or proxy.lan</string>
+    <string name="tunnel_proxy_port_label">Port</string>
+    <string name="tunnel_proxy_apply_btn">Apply Proxy &amp; Reconnect</string>
+    <string name="tunnel_proxy_hint">Routes both HTTPS lease handshakes and reverse TCP workers through your local VPN/Tor/SOCKS5 or HTTP CONNECT proxy.</string>
+    <string name="tunnel_backoff_section_label">EXPONENTIAL BACKOFF SCHEDULE</string>
+    <string name="tunnel_backoff_preset_fast">Fast (0.8s–15s)</string>
+    <string name="tunnel_backoff_preset_balanced">Balanced (1s–30s)</string>
+    <string name="tunnel_backoff_preset_patient">Patient (2s–60s)</string>
+    <string name="tunnel_backoff_summary">Doubles retry wait up to cap with ±%1$d%% random jitter and resets after 20s healthy uptime.</string>
 </resources>

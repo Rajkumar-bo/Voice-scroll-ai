@@ -2,7 +2,10 @@ package com.example.mcp
 
 import android.util.Log
 import com.example.data.TunnelEventKind
+import com.example.data.TunnelProxyType
+import com.example.data.TunnelReconnectDefaults
 import com.example.data.TunnelStatus
+import com.example.data.TunnelTransportProfile
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,25 +25,116 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.TlsVersion
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URI
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToLong
+
+data class TunnelProxyConfig(
+    val type: TunnelProxyType = TunnelProxyType.SOCKS5,
+    val host: String = "",
+    val port: Int = TunnelProxyType.SOCKS5.defaultPort
+) {
+    val cleanHost: String
+        get() = host.trim()
+            .removePrefix("http://")
+            .removePrefix("https://")
+            .removePrefix("socks5://")
+            .removePrefix("socks://")
+            .substringBefore('/')
+            .substringBefore(':')
+            .trim()
+
+    val isConfigured: Boolean
+        get() = cleanHost.isNotEmpty() && port in 1..65535
+
+    val endpointLabel: String?
+        get() = if (isConfigured) "${type.label} $cleanHost:$port" else null
+
+    fun toJavaProxy(): Proxy {
+        val javaType = when (type) {
+            TunnelProxyType.SOCKS5 -> Proxy.Type.SOCKS
+            TunnelProxyType.HTTP_CONNECT -> Proxy.Type.HTTP
+        }
+        return Proxy(javaType, InetSocketAddress(cleanHost, port))
+    }
+}
+
+data class TunnelBackoffPolicy(
+    val baseDelayMs: Long = TunnelReconnectDefaults.DEFAULT_BASE_MS,
+    val maxDelayMs: Long = TunnelReconnectDefaults.DEFAULT_MAX_MS,
+    val jitterPercent: Int = TunnelReconnectDefaults.DEFAULT_JITTER_PCT
+) {
+    private val safeBaseMs = TunnelReconnectDefaults.normalizeBaseMs(baseDelayMs)
+    private val safeMaxMs = TunnelReconnectDefaults.normalizeMaxMs(maxDelayMs, safeBaseMs)
+    private val safeJitterPct = TunnelReconnectDefaults.normalizeJitterPct(jitterPercent)
+
+    /**
+     * Exponential backoff with symmetric randomized jitter:
+     * `min(maxDelayMs, baseDelayMs * 2^attempt) * (1 ± jitterPercent%)`.
+     * Randomization breaks carrier/relay lockstep reset waves and thundering-herd retries.
+     */
+    fun nextLeaseDelayMs(attempt: Int): Long {
+        val exponent = attempt.coerceIn(0, 12).toDouble()
+        val rawDelay = min(safeMaxMs.toDouble(), safeBaseMs.toDouble() * 2.0.pow(exponent))
+        return applyJitter(
+            rawDelayMs = rawDelay,
+            minFloorMs = maxOf(350L, safeBaseMs / 2L),
+            maxCapMs = safeMaxMs
+        )
+    }
+
+    /**
+     * Faster jittered exponential backoff for individual reverse TCP worker reconnects so
+     * staggered workers never hammer the relay port simultaneously.
+     */
+    fun nextWorkerDelayMs(workerAttempt: Int): Long {
+        val workerBase = 180.0
+        val workerCap = min(8_000L, safeMaxMs)
+        val exponent = workerAttempt.coerceIn(0, 8).toDouble()
+        val rawDelay = min(workerCap.toDouble(), workerBase * 2.0.pow(exponent))
+        return applyJitter(
+            rawDelayMs = rawDelay,
+            minFloorMs = 120L,
+            maxCapMs = workerCap
+        )
+    }
+
+    private fun applyJitter(rawDelayMs: Double, minFloorMs: Long, maxCapMs: Long): Long {
+        if (safeJitterPct <= 0) {
+            return rawDelayMs.roundToLong().coerceIn(minFloorMs, maxCapMs)
+        }
+        val fraction = safeJitterPct / 100.0
+        val randomUnit = (ThreadLocalRandom.current().nextDouble() * 2.0) - 1.0
+        val jittered = rawDelayMs * (1.0 + (randomUnit * fraction))
+        return jittered.roundToLong().coerceIn(minFloorMs, maxCapMs)
+    }
+}
 
 sealed class TunnelClientEvent {
     data class Connecting(
         val relayHost: String,
         val lockedSubdomain: String,
-        val isUrlLocked: Boolean
+        val isUrlLocked: Boolean,
+        val transportProfileLabel: String = TunnelTransportProfile.AUTO_ADAPTIVE.label,
+        val proxyEndpoint: String? = null,
+        val backoffJitterPercent: Int = TunnelReconnectDefaults.DEFAULT_JITTER_PCT
     ) : TunnelClientEvent()
 
     data class Connected(
@@ -51,7 +145,9 @@ sealed class TunnelClientEvent {
         val handshakeLatencyMs: Long,
         val workerCount: Int,
         val wasReconnect: Boolean,
-        val isTemporaryFallback: Boolean = false
+        val isTemporaryFallback: Boolean = false,
+        val transportProfileLabel: String = TunnelTransportProfile.AUTO_ADAPTIVE.label,
+        val proxyEndpoint: String? = null
     ) : TunnelClientEvent()
 
     data class ResetHealed(
@@ -63,6 +159,7 @@ sealed class TunnelClientEvent {
     data class Reconnecting(
         val attempt: Int,
         val nextRetryAtMs: Long,
+        val delayMs: Long,
         val reason: String,
         val isErrorState: Boolean
     ) : TunnelClientEvent()
@@ -104,6 +201,7 @@ class BuiltInTunnelClient {
         private const val WORKER_IDLE_REFRESH_BASE_MS = 25_000
         private const val WORKER_IDLE_REFRESH_STAGGER_MS = 2_000
         private const val WORKER_READY_TIMEOUT_MS = 8_000L
+        private const val HEALTHY_SESSION_RESET_MS = 20_000L
         private const val MAX_LOCKED_RECLAIM_ATTEMPTS = 3
         private const val MAX_BG_LOCKED_RECLAIM_CHECKS = 5
         private val SUBDOMAIN_REGEX = Regex("^[a-z0-9][a-z0-9-]{2,61}[a-z0-9]$")
@@ -251,6 +349,10 @@ class BuiltInTunnelClient {
     private var lastWakeSignalAtMs: Long = 0L
     @Volatile
     private var temporaryFallbackActive: Boolean = false
+    @Volatile
+    private var activeProxyClient: OkHttpClient? = null
+    @Volatile
+    private var activeProxyConfig: TunnelProxyConfig = TunnelProxyConfig()
     private var scope: CoroutineScope? = null
     private var workerJobs: List<Job> = emptyList()
 
@@ -297,6 +399,9 @@ class BuiltInTunnelClient {
         runCatching { httpClient.connectionPool.evictAll() }
         runCatching { leaseFallbackClient.connectionPool.evictAll() }
         runCatching { tls12FallbackClient.connectionPool.evictAll() }
+        runCatching { activeProxyClient?.connectionPool?.evictAll() }
+        activeProxyClient = null
+        activeProxyConfig = TunnelProxyConfig()
         scope?.cancel()
         scope = null
     }
@@ -307,24 +412,37 @@ class BuiltInTunnelClient {
         strictSubdomain: Boolean = false,
         relayHost: String = DEFAULT_RELAY_HOST,
         preferredRelayIp: String? = null,
+        transportProfile: TunnelTransportProfile = TunnelTransportProfile.AUTO_ADAPTIVE,
+        proxyConfig: TunnelProxyConfig = TunnelProxyConfig(),
+        backoffPolicy: TunnelBackoffPolicy = TunnelBackoffPolicy(),
         onMetricsEvent: (TunnelClientEvent) -> Unit = {},
         onStateChanged: (status: TunnelStatus, publicUrl: String, activeConnections: Int, error: String?) -> Unit
     ) {
         val hadPriorSession = running.get() || openSockets.isNotEmpty()
         stop()
         running.set(true)
+        activeProxyConfig = proxyConfig
+        activeProxyClient = if (proxyConfig.isConfigured) {
+            runCatching { buildProxyHttpClient(proxyConfig) }.getOrNull()
+        } else {
+            null
+        }
         val tunnelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope = tunnelScope
 
         val baseHost = relayHost.trim().trimEnd('/').ifBlank { DEFAULT_RELAY_HOST }
         val initialCleanSub = sanitizeSubdomain(preferredSubdomain)
         val initialEnforce = strictSubdomain && initialCleanSub.isNotEmpty()
+        val effectiveProxyLabel = proxyConfig.endpointLabel
 
         onMetricsEvent(
             TunnelClientEvent.Connecting(
                 relayHost = baseHost,
                 lockedSubdomain = initialCleanSub,
-                isUrlLocked = initialEnforce
+                isUrlLocked = initialEnforce,
+                transportProfileLabel = transportProfile.label,
+                proxyEndpoint = effectiveProxyLabel,
+                backoffJitterPercent = backoffPolicy.jitterPercent
             )
         )
         onStateChanged(TunnelStatus.CONNECTING, "", 0, null)
@@ -356,9 +474,9 @@ class BuiltInTunnelClient {
                 delay(350L)
             }
 
-            val transportRetryDelaysMs = longArrayOf(800L, 1_500L, 2_500L, 4_000L, 5_500L, 7_000L)
             val lockedReclaimDelaysMs = longArrayOf(450L, 850L, 1_300L)
             var attempt = 0
+            var flapStreak = 0
             var lockedReclaimAttempts = 0
             var everConnected = false
             var stickyStrategy: LeaseRouteStrategy? = null
@@ -377,6 +495,8 @@ class BuiltInTunnelClient {
                         cleanSub = activeSub,
                         hasValidSub = hasValidSub,
                         enforceExact = enforceThisAttempt,
+                        transportProfile = transportProfile,
+                        proxyConfig = proxyConfig,
                         stickyStrategy = stickyStrategy,
                         attemptIndex = attempt,
                         onResetHealed = { reason, proto, resolvedIp ->
@@ -391,6 +511,8 @@ class BuiltInTunnelClient {
                     attempt = 0
                     stickyStrategy = outcome.winningStrategy
                     val activeWorkerHost = outcome.workerHostName.ifBlank { remoteHostName }
+                    val preferProxyWorkers = outcome.usedUpstreamProxy ||
+                        (transportProfile == TunnelTransportProfile.UPSTREAM_PROXY && proxyConfig.isConfigured)
 
                     val assignedSub = extractSubdomain(lease.assignedUrl)
                     val onTemporaryFallback = desiredLockedSub.isNotBlank() &&
@@ -440,7 +562,7 @@ class BuiltInTunnelClient {
                     Log.i(
                         TAG,
                         "Tunnel leased: ${lease.assignedUrl} -> $activeWorkerHost(${resolvedIp ?: "auto"}):${lease.remotePort} " +
-                            "(workers=${lease.maxConn}, locked=$enforceExact, tempFallback=$onTemporaryFallback, proto=${outcome.transportProtocol}, rtt=${outcome.handshakeMs}ms)"
+                            "(workers=${lease.maxConn}, locked=$enforceExact, tempFallback=$onTemporaryFallback, proto=${outcome.transportProtocol}, proxy=$preferProxyWorkers, rtt=${outcome.handshakeMs}ms)"
                     )
 
                     val leaseLost = AtomicBoolean(false)
@@ -454,6 +576,9 @@ class BuiltInTunnelClient {
                                 initialRemoteAddr = resolvedRemoteAddr,
                                 remotePort = lease.remotePort,
                                 localPort = localPort,
+                                proxyConfig = proxyConfig,
+                                preferProxyTransport = preferProxyWorkers,
+                                backoffPolicy = backoffPolicy,
                                 leaseLost = leaseLost,
                                 connectedWorkerCount = connectedWorkerCount,
                                 onWorkerConnected = {
@@ -475,10 +600,12 @@ class BuiltInTunnelClient {
                     val workersReady = withTimeoutOrNull(WORKER_READY_TIMEOUT_MS) {
                         firstWorkerReady.await()
                     } == true
+                    var sessionConnectedAtMs = 0L
                     if (!workersReady) {
                         Log.w(TAG, "No tunnel worker connected to $activeWorkerHost:${lease.remotePort} within ${WORKER_READY_TIMEOUT_MS}ms — reclaiming lease")
                         leaseLost.set(true)
                     } else if (running.get() && isActive && !leaseLost.get()) {
+                        sessionConnectedAtMs = System.currentTimeMillis()
                         onMetricsEvent(
                             TunnelClientEvent.Connected(
                                 publicUrl = lease.assignedUrl,
@@ -488,7 +615,9 @@ class BuiltInTunnelClient {
                                 handshakeLatencyMs = outcome.handshakeMs,
                                 workerCount = lease.maxConn,
                                 wasReconnect = wasReconnect,
-                                isTemporaryFallback = onTemporaryFallback
+                                isTemporaryFallback = onTemporaryFallback,
+                                transportProfileLabel = transportProfile.label,
+                                proxyEndpoint = if (preferProxyWorkers) effectiveProxyLabel else null
                             )
                         )
                         onStateChanged(TunnelStatus.CONNECTED, lease.assignedUrl, 0, null)
@@ -569,6 +698,8 @@ class BuiltInTunnelClient {
                                     cleanSub = desiredLockedSub,
                                     hasValidSub = true,
                                     enforceExact = true,
+                                    transportProfile = transportProfile,
+                                    proxyConfig = proxyConfig,
                                     stickyStrategy = stickyStrategy,
                                     attemptIndex = 1,
                                     onResetHealed = { _, _, _ -> }
@@ -650,13 +781,32 @@ class BuiltInTunnelClient {
                     resetTransportPools(remoteHostName, dropPinnedIp = false)
 
                     if (running.get() && isActive && !skipTeardownNotice) {
-                        val settleMs = if (enforceExact) 900L else 400L
+                        val sessionUptimeMs = if (sessionConnectedAtMs > 0L) {
+                            System.currentTimeMillis() - sessionConnectedAtMs
+                        } else {
+                            0L
+                        }
+                        if (sessionUptimeMs >= HEALTHY_SESSION_RESET_MS) {
+                            flapStreak = 0
+                        } else {
+                            flapStreak = (flapStreak + 1).coerceAtMost(8)
+                            if (flapStreak >= 2) {
+                                stickyStrategy = null
+                            }
+                        }
+                        val settleMs = if (flapStreak == 0) {
+                            if (enforceExact) 900L else 450L
+                        } else {
+                            backoffPolicy.nextLeaseDelayMs(flapStreak - 1)
+                        }
                         val nextAt = System.currentTimeMillis() + settleMs
+                        val retryNum = maxOf(1, flapStreak)
                         onMetricsEvent(
                             TunnelClientEvent.Reconnecting(
-                                attempt = 1,
+                                attempt = retryNum,
                                 nextRetryAtMs = nextAt,
-                                reason = "Lease reset — reclaiming ${lease.assignedUrl}",
+                                delayMs = settleMs,
+                                reason = "Lease reset — reclaiming ${lease.assignedUrl} in ${"%.1f".format(Locale.US, settleMs / 1000.0)}s",
                                 isErrorState = false
                             )
                         )
@@ -683,6 +833,7 @@ class BuiltInTunnelClient {
                         TunnelClientEvent.Reconnecting(
                             attempt = attempt,
                             nextRetryAtMs = nextAt,
+                            delayMs = waitMs,
                             reason = msg,
                             isErrorState = false
                         )
@@ -696,7 +847,7 @@ class BuiltInTunnelClient {
 
                     // Evict pooled sockets & stale DNS immediately; drop pinned Turbo IP and
                     // reset sticky route after repeated failures so the full recovery ladder runs fresh.
-                    if (attempt >= 2) {
+                    if (attempt >= 1) {
                         stickyStrategy = null
                     }
                     resetTransportPools(remoteHostName, dropPinnedIp = true)
@@ -707,19 +858,21 @@ class BuiltInTunnelClient {
                         pinnedRelayOverride = null
                     }
 
-                    val waitMs = transportRetryDelaysMs[attempt.coerceAtMost(transportRetryDelaysMs.lastIndex)]
+                    val waitMs = backoffPolicy.nextLeaseDelayMs(attempt)
                     attempt++
                     val nextAt = System.currentTimeMillis() + waitMs
                     val surfaceError = attempt >= 3
+                    val formattedSec = "%.1f".format(Locale.US, waitMs / 1000.0)
                     val statusLabel = if (enforceExact && activeSub.isNotBlank()) {
-                        "$rawReason — recovering https://$activeSub.loca.lt in ${(waitMs / 1000.0).let { "%.1f".format(it) }}s (attempt #$attempt)"
+                        "$rawReason — backoff ${formattedSec}s (±${backoffPolicy.jitterPercent}% jitter) for https://$activeSub.loca.lt (attempt #$attempt)"
                     } else {
-                        "$rawReason — retrying in ${(waitMs / 1000.0).let { "%.1f".format(it) }}s (attempt #$attempt)"
+                        "$rawReason — exponential backoff ${formattedSec}s (attempt #$attempt)"
                     }
                     onMetricsEvent(
                         TunnelClientEvent.Reconnecting(
                             attempt = attempt,
                             nextRetryAtMs = nextAt,
+                            delayMs = waitMs,
                             reason = statusLabel,
                             isErrorState = surfaceError
                         )
@@ -755,7 +908,9 @@ class BuiltInTunnelClient {
         TLS12_PRIMARY_DOH("TLS 1.2 (localtunnel.me DoH)", "TLS 1.2 DoH"),
         PORT80_LOCA_LT_DOH("Port 80 Lease (loca.lt DoH)", "HTTP/80 -> HTTPS loca.lt"),
         PORT80_PRIMARY_DOH("Port 80 Lease (localtunnel.me DoH)", "HTTP/80 -> HTTPS"),
-        PORT80_DIRECT_IP_DOH("Direct DoH IPv4 Port 80", "Direct IPv4 -> HTTPS")
+        PORT80_DIRECT_IP_DOH("Direct DoH IPv4 Port 80", "Direct IPv4 -> HTTPS"),
+        UPSTREAM_PROXY_HTTPS("Upstream Proxy HTTPS", "Proxy HTTPS"),
+        UPSTREAM_PROXY_PORT80("Upstream Proxy Port 80", "Proxy HTTP/80 -> HTTPS")
     }
 
     private data class LeaseAttemptOutcome(
@@ -764,16 +919,18 @@ class BuiltInTunnelClient {
         val resolvedAddress: InetAddress?,
         val workerHostName: String,
         val transportProtocol: String,
-        val winningStrategy: LeaseRouteStrategy
+        val winningStrategy: LeaseRouteStrategy,
+        val usedUpstreamProxy: Boolean = false
     )
 
     private class SubdomainBusyException(val returnedUrl: String) :
         IllegalStateException("Relay assigned '$returnedUrl' instead of locked subdomain")
 
     /**
-     * Multi-strategy self-healing lease negotiator designed to completely defeat ISP/carrier
-     * TLS SNI resets (`SocketException: Connection reset`), TLSv1.3 middlebox resets, and
-     * carrier DNS sinkholing without stalling in a retry loop.
+     * Multi-strategy self-healing lease negotiator that respects the user's preferred
+     * [TunnelTransportProfile] (including optional SOCKS5 / HTTP CONNECT upstream proxy) and
+     * cascades cleanly across DoH, Alternate SNI, TLS 1.2, and Port-80 Lease routes to defeat
+     * carrier socket resets without stalling.
      */
     private suspend fun requestLeaseWithRecovery(
         baseHost: String,
@@ -781,32 +938,84 @@ class BuiltInTunnelClient {
         cleanSub: String,
         hasValidSub: Boolean,
         enforceExact: Boolean,
+        transportProfile: TunnelTransportProfile,
+        proxyConfig: TunnelProxyConfig,
         stickyStrategy: LeaseRouteStrategy?,
         attemptIndex: Int,
         onResetHealed: (reason: String, protocol: String, resolvedIp: String?) -> Unit
     ): LeaseAttemptOutcome {
         val isCustomRelay = !baseHost.equals(DEFAULT_RELAY_HOST, ignoreCase = true) &&
             !baseHost.equals(ALT_HTTPS_RELAY_HOST, ignoreCase = true)
+        val hasProxy = proxyConfig.isConfigured && activeProxyClient != null
 
         val ladder = buildList {
             if (stickyStrategy != null) {
                 add(stickyStrategy)
             }
-            if (attemptIndex == 0 && stickyStrategy == null) {
-                add(LeaseRouteStrategy.PRIMARY_HTTPS)
-            }
-            if (!isCustomRelay) {
-                add(LeaseRouteStrategy.ALT_SNI_HTTPS_DOH)
-                add(LeaseRouteStrategy.TLS12_LOCA_LT_DOH)
-                add(LeaseRouteStrategy.PORT80_LOCA_LT_DOH)
-                add(LeaseRouteStrategy.PORT80_PRIMARY_DOH)
-                add(LeaseRouteStrategy.TLS12_PRIMARY_DOH)
-                add(LeaseRouteStrategy.PORT80_DIRECT_IP_DOH)
-            } else {
-                add(LeaseRouteStrategy.TLS12_PRIMARY_DOH)
-                add(LeaseRouteStrategy.PORT80_PRIMARY_DOH)
-                add(LeaseRouteStrategy.ALT_SNI_HTTPS_DOH)
-                add(LeaseRouteStrategy.PORT80_LOCA_LT_DOH)
+            when (transportProfile) {
+                TunnelTransportProfile.UPSTREAM_PROXY -> {
+                    if (hasProxy) {
+                        add(LeaseRouteStrategy.UPSTREAM_PROXY_HTTPS)
+                        add(LeaseRouteStrategy.UPSTREAM_PROXY_PORT80)
+                    }
+                    add(LeaseRouteStrategy.ALT_SNI_HTTPS_DOH)
+                    add(LeaseRouteStrategy.PORT80_LOCA_LT_DOH)
+                    add(LeaseRouteStrategy.TLS12_LOCA_LT_DOH)
+                    add(LeaseRouteStrategy.PORT80_DIRECT_IP_DOH)
+                }
+                TunnelTransportProfile.ALT_SNI_LOCA_LT -> {
+                    add(LeaseRouteStrategy.ALT_SNI_HTTPS_DOH)
+                    add(LeaseRouteStrategy.TLS12_LOCA_LT_DOH)
+                    add(LeaseRouteStrategy.PORT80_LOCA_LT_DOH)
+                    add(LeaseRouteStrategy.PORT80_DIRECT_IP_DOH)
+                    add(LeaseRouteStrategy.PRIMARY_HTTPS)
+                    if (hasProxy) add(LeaseRouteStrategy.UPSTREAM_PROXY_HTTPS)
+                }
+                TunnelTransportProfile.TLS_1_2_STRICT -> {
+                    add(LeaseRouteStrategy.TLS12_LOCA_LT_DOH)
+                    add(LeaseRouteStrategy.TLS12_PRIMARY_DOH)
+                    add(LeaseRouteStrategy.PORT80_LOCA_LT_DOH)
+                    add(LeaseRouteStrategy.ALT_SNI_HTTPS_DOH)
+                    add(LeaseRouteStrategy.PORT80_DIRECT_IP_DOH)
+                    if (hasProxy) add(LeaseRouteStrategy.UPSTREAM_PROXY_HTTPS)
+                }
+                TunnelTransportProfile.PORT_80_LEASE -> {
+                    add(LeaseRouteStrategy.PORT80_LOCA_LT_DOH)
+                    add(LeaseRouteStrategy.PORT80_PRIMARY_DOH)
+                    add(LeaseRouteStrategy.PORT80_DIRECT_IP_DOH)
+                    add(LeaseRouteStrategy.ALT_SNI_HTTPS_DOH)
+                    add(LeaseRouteStrategy.TLS12_LOCA_LT_DOH)
+                    if (hasProxy) add(LeaseRouteStrategy.UPSTREAM_PROXY_PORT80)
+                }
+                TunnelTransportProfile.DIRECT_DOH_IPV4 -> {
+                    add(LeaseRouteStrategy.PORT80_DIRECT_IP_DOH)
+                    add(LeaseRouteStrategy.PORT80_LOCA_LT_DOH)
+                    add(LeaseRouteStrategy.ALT_SNI_HTTPS_DOH)
+                    add(LeaseRouteStrategy.TLS12_LOCA_LT_DOH)
+                    if (hasProxy) add(LeaseRouteStrategy.UPSTREAM_PROXY_HTTPS)
+                }
+                TunnelTransportProfile.AUTO_ADAPTIVE -> {
+                    if (attemptIndex == 0 && stickyStrategy == null) {
+                        add(LeaseRouteStrategy.PRIMARY_HTTPS)
+                    }
+                    if (!isCustomRelay) {
+                        add(LeaseRouteStrategy.ALT_SNI_HTTPS_DOH)
+                        add(LeaseRouteStrategy.TLS12_LOCA_LT_DOH)
+                        add(LeaseRouteStrategy.PORT80_LOCA_LT_DOH)
+                        add(LeaseRouteStrategy.PORT80_PRIMARY_DOH)
+                        add(LeaseRouteStrategy.TLS12_PRIMARY_DOH)
+                        add(LeaseRouteStrategy.PORT80_DIRECT_IP_DOH)
+                    } else {
+                        add(LeaseRouteStrategy.TLS12_PRIMARY_DOH)
+                        add(LeaseRouteStrategy.PORT80_PRIMARY_DOH)
+                        add(LeaseRouteStrategy.ALT_SNI_HTTPS_DOH)
+                        add(LeaseRouteStrategy.PORT80_LOCA_LT_DOH)
+                    }
+                    if (hasProxy) {
+                        add(LeaseRouteStrategy.UPSTREAM_PROXY_HTTPS)
+                        add(LeaseRouteStrategy.UPSTREAM_PROXY_PORT80)
+                    }
+                }
             }
         }.distinct()
 
@@ -824,7 +1033,8 @@ class BuiltInTunnelClient {
                     remoteHostName = remoteHostName,
                     cleanSub = cleanSub,
                     hasValidSub = hasValidSub,
-                    enforceExact = enforceExact
+                    enforceExact = enforceExact,
+                    proxyConfig = proxyConfig
                 )
                 if (firstFailureReason != null) {
                     onResetHealed(
@@ -864,7 +1074,8 @@ class BuiltInTunnelClient {
         remoteHostName: String,
         cleanSub: String,
         hasValidSub: Boolean,
-        enforceExact: Boolean
+        enforceExact: Boolean,
+        proxyConfig: TunnelProxyConfig
     ): LeaseAttemptOutcome {
         val t0 = System.nanoTime()
         return when (strategy) {
@@ -1025,6 +1236,50 @@ class BuiltInTunnelClient {
                     winningStrategy = strategy
                 )
             }
+
+            LeaseRouteStrategy.UPSTREAM_PROXY_HTTPS -> {
+                val client = activeProxyClient ?: throw IOException("Upstream proxy is not configured")
+                val lease = executeLeaseRequest(
+                    client = client,
+                    baseHost = ALT_HTTPS_RELAY_HOST,
+                    cleanSub = cleanSub,
+                    hasValidSub = hasValidSub,
+                    enforceExact = enforceExact,
+                    forceConnectionClose = true
+                )
+                val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                LeaseAttemptOutcome(
+                    lease = lease,
+                    handshakeMs = ms,
+                    resolvedAddress = null,
+                    workerHostName = "loca.lt",
+                    transportProtocol = "${proxyConfig.type.label} HTTPS",
+                    winningStrategy = strategy,
+                    usedUpstreamProxy = true
+                )
+            }
+
+            LeaseRouteStrategy.UPSTREAM_PROXY_PORT80 -> {
+                val client = activeProxyClient ?: throw IOException("Upstream proxy is not configured")
+                val lease = executeLeaseRequest(
+                    client = client,
+                    baseHost = ALT_HTTP_LOCA_RELAY_HOST,
+                    cleanSub = cleanSub,
+                    hasValidSub = hasValidSub,
+                    enforceExact = enforceExact,
+                    forceConnectionClose = true
+                )
+                val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                LeaseAttemptOutcome(
+                    lease = lease,
+                    handshakeMs = ms,
+                    resolvedAddress = null,
+                    workerHostName = "loca.lt",
+                    transportProtocol = "${proxyConfig.type.label} HTTP/80",
+                    winningStrategy = strategy,
+                    usedUpstreamProxy = true
+                )
+            }
         }
     }
 
@@ -1092,6 +1347,18 @@ class BuiltInTunnelClient {
         )
     }
 
+    private fun buildProxyHttpClient(proxyConfig: TunnelProxyConfig): OkHttpClient {
+        return OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .proxy(proxyConfig.toJavaProxy())
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+            .build()
+    }
+
     private fun resetTransportPools(remoteHostName: String, dropPinnedIp: Boolean) {
         if (dropPinnedIp) {
             pinnedRelayOverride = null
@@ -1102,6 +1369,7 @@ class BuiltInTunnelClient {
         runCatching { httpClient.connectionPool.evictAll() }
         runCatching { leaseFallbackClient.connectionPool.evictAll() }
         runCatching { tls12FallbackClient.connectionPool.evictAll() }
+        runCatching { activeProxyClient?.connectionPool?.evictAll() }
     }
 
     private fun resolveIpv4ViaDoh(hostname: String): List<InetAddress> {
@@ -1256,7 +1524,116 @@ class BuiltInTunnelClient {
             if (httpFallbackOk) return LivenessProbeResult.HEALTHY
         }
 
+        activeProxyClient?.let { proxyClient ->
+            val proxyProbeOk = runCatching {
+                proxyClient.newCall(fallbackReq).execute().use { resp ->
+                    if (resp.code in setOf(502, 503, 504)) fallbackGatewayError = true
+                    if (!resp.isSuccessful) return@use false
+                    val text = resp.body?.string().orEmpty()
+                    text.contains("\"status\"") && text.contains("ok")
+                }
+            }.getOrDefault(false)
+            if (proxyProbeOk) return LivenessProbeResult.HEALTHY
+        }
+
         return if (fallbackGatewayError) LivenessProbeResult.BAD_GATEWAY else LivenessProbeResult.UNREACHABLE
+    }
+
+    private fun openRemoteWorkerSocket(
+        remoteHost: String,
+        cachedRemoteAddr: InetAddress?,
+        remotePort: Int,
+        proxyConfig: TunnelProxyConfig,
+        useProxy: Boolean
+    ): Pair<Socket, InetAddress?> {
+        if (useProxy && proxyConfig.isConfigured) {
+            return when (proxyConfig.type) {
+                TunnelProxyType.SOCKS5 -> {
+                    val sock = Socket(proxyConfig.toJavaProxy())
+                    openSockets.add(sock)
+                    configureFastSocket(sock, isRemote = true)
+                    sock.connect(InetSocketAddress.createUnresolved(remoteHost, remotePort), 10_000)
+                    sock to cachedRemoteAddr
+                }
+                TunnelProxyType.HTTP_CONNECT -> {
+                    val sock = openHttpConnectSocket(
+                        proxyHost = proxyConfig.cleanHost,
+                        proxyPort = proxyConfig.port,
+                        targetHost = remoteHost,
+                        targetPort = remotePort
+                    )
+                    openSockets.add(sock)
+                    configureFastSocket(sock, isRemote = true)
+                    sock to cachedRemoteAddr
+                }
+            }
+        }
+
+        val resolvedAddr = cachedRemoteAddr
+            ?: fallbackIpv4Dns.lookup(remoteHost).firstOrNull()
+            ?: InetAddress.getByName(remoteHost)
+        val sock = Socket()
+        openSockets.add(sock)
+        configureFastSocket(sock, isRemote = true)
+        sock.connect(InetSocketAddress(resolvedAddr, remotePort), 8_000)
+        return sock to resolvedAddr
+    }
+
+    /**
+     * Establishes a real RFC 7231 HTTP CONNECT TCP tunnel through an upstream HTTP proxy so
+     * reverse TCP tunnel workers can traverse restrictive corporate/carrier firewalls.
+     */
+    private fun openHttpConnectSocket(
+        proxyHost: String,
+        proxyPort: Int,
+        targetHost: String,
+        targetPort: Int
+    ): Socket {
+        val sock = Socket()
+        try {
+            sock.tcpNoDelay = true
+            sock.connect(InetSocketAddress(proxyHost, proxyPort), 8_000)
+            sock.soTimeout = 8_000
+            val out = sock.getOutputStream()
+            val req = "CONNECT $targetHost:$targetPort HTTP/1.1\r\n" +
+                "Host: $targetHost:$targetPort\r\n" +
+                "Proxy-Connection: keep-alive\r\n" +
+                "User-Agent: RemoteMCP-Android/2.0\r\n\r\n"
+            out.write(req.toByteArray(Charsets.US_ASCII))
+            out.flush()
+
+            val input = sock.getInputStream()
+            val headerBytes = ByteArray(4096)
+            var len = 0
+            var headerDone = false
+            while (len < headerBytes.size) {
+                val b = input.read()
+                if (b == -1) break
+                headerBytes[len++] = b.toByte()
+                if (len >= 4 &&
+                    headerBytes[len - 4] == '\r'.code.toByte() &&
+                    headerBytes[len - 3] == '\n'.code.toByte() &&
+                    headerBytes[len - 2] == '\r'.code.toByte() &&
+                    headerBytes[len - 1] == '\n'.code.toByte()
+                ) {
+                    headerDone = true
+                    break
+                }
+            }
+            if (!headerDone) {
+                throw IOException("HTTP CONNECT proxy closed connection during handshake")
+            }
+            val headerText = String(headerBytes, 0, len, Charsets.US_ASCII)
+            val statusLine = headerText.lineSequence().firstOrNull().orEmpty()
+            val statusCode = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
+            if (statusCode !in 200..299) {
+                throw IOException("HTTP CONNECT proxy rejected tunnel: ${statusLine.take(96)}")
+            }
+            return sock
+        } catch (e: Exception) {
+            runCatching { sock.close() }
+            throw e
+        }
     }
 
     private suspend fun runWorkerLoop(
@@ -1265,12 +1642,16 @@ class BuiltInTunnelClient {
         initialRemoteAddr: InetAddress?,
         remotePort: Int,
         localPort: Int,
+        proxyConfig: TunnelProxyConfig,
+        preferProxyTransport: Boolean,
+        backoffPolicy: TunnelBackoffPolicy,
         leaseLost: AtomicBoolean,
         connectedWorkerCount: AtomicInteger,
         onWorkerConnected: () -> Unit,
         onBridgeCountChanged: (Int) -> Unit
     ) {
-        var backoffMs = 100L
+        var workerRetryAttempt = 0
+        var useProxyNow = preferProxyTransport && proxyConfig.isConfigured
         var cachedRemoteAddr = initialRemoteAddr
         val upBuf = ByteArray(RELAY_BUFFER_BYTES)
         val downBuf = ByteArray(RELAY_BUFFER_BYTES)
@@ -1283,17 +1664,18 @@ class BuiltInTunnelClient {
             var localSocket: Socket? = null
             var countedConnected = false
             try {
-                val remoteAddr = cachedRemoteAddr ?: fallbackIpv4Dns.lookup(remoteHost).firstOrNull()
-                    ?.also { cachedRemoteAddr = it }
-                    ?: InetAddress.getByName(remoteHost).also { cachedRemoteAddr = it }
-                val rSock = Socket()
+                val (rSock, resolvedAddr) = openRemoteWorkerSocket(
+                    remoteHost = remoteHost,
+                    cachedRemoteAddr = cachedRemoteAddr,
+                    remotePort = remotePort,
+                    proxyConfig = proxyConfig,
+                    useProxy = useProxyNow
+                )
+                cachedRemoteAddr = resolvedAddr
                 remoteSocket = rSock
-                openSockets.add(rSock)
-                configureFastSocket(rSock, isRemote = true)
-                rSock.connect(InetSocketAddress(remoteAddr, remotePort), 8_000)
                 rSock.soTimeout = idleRefreshTimeoutMs
 
-                backoffMs = 100L
+                workerRetryAttempt = 0
                 consecutiveFailures.set(0)
                 connectedWorkerCount.incrementAndGet()
                 countedConnected = true
@@ -1354,14 +1736,22 @@ class BuiltInTunnelClient {
             } catch (e: Exception) {
                 if (running.get() && !leaseLost.get()) {
                     cachedRemoteAddr = null
+                    // Alternate between direct DoH and configured upstream proxy if one transport resets.
+                    if (proxyConfig.isConfigured && workerRetryAttempt >= 1) {
+                        useProxyNow = !useProxyNow
+                    }
                     // Only count failures toward lease teardown when NO worker sockets are alive
                     // so a single transient worker drop never tears down an active tunnel.
                     if (connectedWorkerCount.get() <= 0) {
                         consecutiveFailures.incrementAndGet()
                     }
-                    Log.d(TAG, "Tunnel worker #$workerIndex reconnect: ${e.localizedMessage}")
-                    delay(backoffMs)
-                    backoffMs = (backoffMs * 2).coerceAtMost(2_500L)
+                    val delayMs = backoffPolicy.nextWorkerDelayMs(workerRetryAttempt)
+                    workerRetryAttempt++
+                    Log.d(
+                        TAG,
+                        "Tunnel worker #$workerIndex reconnect in ${delayMs}ms (attempt=$workerRetryAttempt, proxy=$useProxyNow): ${e.localizedMessage}"
+                    )
+                    delay(delayMs)
                 }
             } finally {
                 if (countedConnected) {

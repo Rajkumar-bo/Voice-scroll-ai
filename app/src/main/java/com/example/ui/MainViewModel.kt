@@ -3809,6 +3809,37 @@ class MainViewModel(
         }
     }
 
+    fun updateTunnelTransportSettings(
+        profile: com.example.data.TunnelTransportProfile,
+        proxyType: com.example.data.TunnelProxyType,
+        proxyHost: String,
+        proxyPort: Int,
+        backoffBaseMs: Long,
+        backoffMaxMs: Long,
+        backoffJitterPct: Int
+    ) {
+        viewModelScope.launch {
+            val safeBase = com.example.data.TunnelReconnectDefaults.normalizeBaseMs(backoffBaseMs)
+            val safeMax = com.example.data.TunnelReconnectDefaults.normalizeMaxMs(backoffMaxMs, safeBase)
+            val safeJitter = com.example.data.TunnelReconnectDefaults.normalizeJitterPct(backoffJitterPct)
+            val safePort = com.example.data.TunnelReconnectDefaults.normalizeProxyPort(proxyPort, proxyType)
+            settingsRepo.saveConfig { current ->
+                current.copy(
+                    tunnelTransportProfile = profile,
+                    tunnelProxyType = proxyType,
+                    tunnelProxyHost = proxyHost.trim(),
+                    tunnelProxyPort = safePort,
+                    tunnelBackoffBaseMs = safeBase,
+                    tunnelBackoffMaxMs = safeMax,
+                    tunnelBackoffJitterPct = safeJitter
+                )
+            }
+            if (runtimeStats.value.isRunning && config.value.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                McpServerService.reconnectTunnel(appContext)
+            }
+        }
+    }
+
     fun updateTokenOptimization(level: TokenOptimizationLevel) {
         viewModelScope.launch {
             settingsRepo.saveConfig { it.copy(tokenOptimization = level) }
