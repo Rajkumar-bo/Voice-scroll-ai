@@ -5,14 +5,21 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
@@ -64,6 +71,7 @@ class McpServerService : Service() {
         const val ACTION_RUN_WORKFLOW = "com.example.action.RUN_AUTONOMOUS_WORKFLOW"
         const val ACTION_CANCEL_WORKFLOW = "com.example.action.CANCEL_AUTONOMOUS_WORKFLOW"
         const val ACTION_SYNC_CONTINUOUS = "com.example.action.SYNC_CONTINUOUS_MODE"
+        const val ACTION_SLEEP_HEARTBEAT = "com.example.action.TUNNEL_SLEEP_HEARTBEAT"
 
         const val EXTRA_GOAL = "extra_workflow_goal"
         const val EXTRA_MAX_STEPS = "extra_workflow_max_steps"
@@ -131,6 +139,15 @@ class McpServerService : Service() {
             }
         }
 
+        fun triggerSleepHeartbeat(context: Context) {
+            val intent = Intent(context, McpServerService::class.java).setAction(ACTION_SLEEP_HEARTBEAT)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
         fun runAutonomousWorkflow(
             context: Context,
             goal: String,
@@ -185,8 +202,19 @@ class McpServerService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var accessibilityWatchdogJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var sleepWakeReceiver: BroadcastReceiver? = null
+    @Volatile
+    private var networkCallbackArmed: Boolean = false
+    @Volatile
+    private var lastNetworkRecoveryAtMs: Long = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        registerSleepAndNetworkMonitors()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -201,12 +229,45 @@ class McpServerService : Service() {
                 }
                 return START_NOT_STICKY
             }
+            ACTION_SLEEP_HEARTBEAT -> {
+                ensureForegroundStarted()
+                serviceScope.launch {
+                    serverMutex.withLock {
+                        val repo = SettingsRepository(applicationContext)
+                        val config = repo.ensureInitialized()
+                        val currentIp = discoverLocalIpv4()
+                        if (httpServer == null || !AppStateRegistry.runtimeStats.value.isRunning) {
+                            startHttpServerAndOptionalTunnelLocked(
+                                repo = repo,
+                                config = config,
+                                currentIp = currentIp,
+                                forceStartTunnel = config.tunnelMode == TunnelMode.BUILT_IN_HTTPS
+                            )
+                        } else if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                            AppStateRegistry.updateRuntimeStats { it.copy(localIp = currentIp) }
+                            syncWakeLocks(cpuWakeLock = true, lowLatencyWifi = true)
+                            if (!tunnelClient.isRunning() ||
+                                AppStateRegistry.runtimeStats.value.tunnelStatus == TunnelStatus.IDLE ||
+                                AppStateRegistry.runtimeStats.value.tunnelStatus == TunnelStatus.ERROR
+                            ) {
+                                launchBuiltInTunnel(config, currentIp)
+                            } else {
+                                tunnelClient.notifyNetworkOrWakeEvent("Periodic sleep heartbeat")
+                            }
+                            ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 60_000L)
+                        }
+                    }
+                }
+                return START_STICKY
+            }
             ACTION_SYNC_CONTINUOUS -> {
                 serviceScope.launch {
                     serverMutex.withLock {
                         val cfg = SettingsRepository(applicationContext).ensureInitialized()
                         val isServerRunning = AppStateRegistry.runtimeStats.value.isRunning
-                        val keepAlive = cfg.continuousServerEnabled || cfg.continuousAccessibilityEnabled
+                        val keepAlive = cfg.continuousServerEnabled ||
+                            cfg.continuousAccessibilityEnabled ||
+                            (cfg.tunnelMode == TunnelMode.BUILT_IN_HTTPS && tunnelClient.isRunning())
                         syncWakeLocks(
                             cpuWakeLock = keepAlive && isServerRunning,
                             lowLatencyWifi = isServerRunning
@@ -330,11 +391,132 @@ class McpServerService : Service() {
     override fun onDestroy() {
         val shouldRecover = ServerPersistenceHelper.shouldKeepAlive(applicationContext) &&
             AppStateRegistry.runtimeStats.value.isRunning
+        unregisterSleepAndNetworkMonitors()
         super.onDestroy()
         shutdownServerLocked()
         serviceScope.cancel()
         if (shouldRecover) {
-            ServerPersistenceHelper.scheduleWatchdogRestart(applicationContext, delayMs = 2_500L)
+            ServerPersistenceHelper.scheduleWatchdogRestart(applicationContext, delayMs = 2_000L)
+        }
+    }
+
+    private fun registerSleepAndNetworkMonitors() {
+        if (networkCallback == null) {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            if (cm != null) {
+                networkCallbackArmed = false
+                val callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        if (!networkCallbackArmed) {
+                            networkCallbackArmed = true
+                            return
+                        }
+                        handleNetworkOrSleepWake("Network available")
+                    }
+
+                    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                        if (!networkCallbackArmed) return
+                        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                            handleNetworkOrSleepWake("Network route updated")
+                        }
+                    }
+
+                    override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                        if (!networkCallbackArmed) return
+                        handleNetworkOrSleepWake("IP/link changed")
+                    }
+
+                    override fun onLost(network: Network) {
+                        if (!networkCallbackArmed) return
+                        handleNetworkOrSleepWake("Network link lost")
+                    }
+                }
+                runCatching {
+                    cm.registerDefaultNetworkCallback(callback)
+                    networkCallback = callback
+                }.onFailure { err ->
+                    Log.w(TAG, "Unable to register default network callback", err)
+                }
+            }
+        }
+
+        if (sleepWakeReceiver == null) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    val action = intent?.action ?: return
+                    when (action) {
+                        PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
+                            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                            val inDoze = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                pm?.isDeviceIdleMode == true
+                            } else false
+                            if (!inDoze) {
+                                handleNetworkOrSleepWake("Exited Doze mode")
+                            }
+                        }
+                        Intent.ACTION_SCREEN_ON -> handleNetworkOrSleepWake("Screen woke")
+                        Intent.ACTION_USER_PRESENT -> handleNetworkOrSleepWake("Device unlocked")
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+                }
+            }
+            runCatching {
+                ContextCompat.registerReceiver(
+                    this,
+                    receiver,
+                    filter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                sleepWakeReceiver = receiver
+            }.onFailure { err ->
+                Log.w(TAG, "Unable to register sleep/wake receiver", err)
+            }
+        }
+    }
+
+    private fun unregisterSleepAndNetworkMonitors() {
+        networkCallback?.let { cb ->
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            runCatching { cm?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
+        networkCallbackArmed = false
+
+        sleepWakeReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        }
+        sleepWakeReceiver = null
+    }
+
+    private fun handleNetworkOrSleepWake(reason: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastNetworkRecoveryAtMs < 2_000L) return
+        lastNetworkRecoveryAtMs = now
+        serviceScope.launch {
+            val stats = AppStateRegistry.runtimeStats.value
+            if (!stats.isRunning) return@launch
+            val currentIp = discoverLocalIpv4()
+            if (currentIp != stats.localIp) {
+                AppStateRegistry.updateRuntimeStats { it.copy(localIp = currentIp) }
+            }
+            val cfg = AppStateRegistry.config.value
+            if (cfg.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                if (tunnelClient.isRunning()) {
+                    tunnelClient.notifyNetworkOrWakeEvent(reason)
+                } else {
+                    serverMutex.withLock {
+                        if (AppStateRegistry.runtimeStats.value.isRunning && !tunnelClient.isRunning()) {
+                            launchBuiltInTunnel(cfg, currentIp)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -460,9 +642,14 @@ class McpServerService : Service() {
         ) {
             AppStateRegistry.updateRuntimeStats { it.copy(localIp = currentIp, lastError = null) }
             updateNotification(config.mcpEndpoint(currentIp, AppStateRegistry.runtimeStats.value.liveTunnelUrl))
-            if (forceStartTunnel && AppStateRegistry.runtimeStats.value.tunnelStatus == TunnelStatus.IDLE) {
-                launchBuiltInTunnel(config, currentIp)
-            } else if (!forceStartTunnel) {
+            if (forceStartTunnel) {
+                val tStatus = AppStateRegistry.runtimeStats.value.tunnelStatus
+                if (!tunnelClient.isRunning() || tStatus == TunnelStatus.IDLE || tStatus == TunnelStatus.ERROR) {
+                    launchBuiltInTunnel(config, currentIp)
+                } else {
+                    tunnelClient.notifyNetworkOrWakeEvent("Service check")
+                }
+            } else {
                 stopBuiltInTunnel()
             }
             return
@@ -497,8 +684,14 @@ class McpServerService : Service() {
                         lastError = null
                     )
                 }
+                ServerPersistenceHelper.setTunnelSessionActive(applicationContext, forceStartTunnel)
+                // Always hold CPU WakeLock + low-latency Wi-Fi lock while built-in HTTPS tunnel is active
+                // so Android sleep/Doze cannot freeze reverse worker sockets and drop the loca.lt URL.
+                val needsCpuWakeLock = forceStartTunnel ||
+                    effectiveConfig.continuousServerEnabled ||
+                    effectiveConfig.continuousAccessibilityEnabled
                 syncWakeLocks(
-                    cpuWakeLock = effectiveConfig.continuousServerEnabled || effectiveConfig.continuousAccessibilityEnabled,
+                    cpuWakeLock = needsCpuWakeLock,
                     lowLatencyWifi = true
                 )
                 syncAccessibilityWatchdog(effectiveConfig.continuousAccessibilityEnabled)
@@ -565,6 +758,10 @@ class McpServerService : Service() {
             "Standard Relay"
         }
 
+        ServerPersistenceHelper.setTunnelSessionActive(applicationContext, true)
+        syncWakeLocks(cpuWakeLock = true, lowLatencyWifi = true)
+        ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 60_000L)
+
         val activeLocalPort = httpServer?.currentBoundPort()?.takeIf { it in 1..65535 } ?: config.port
         var lastNotifiedStatus: TunnelStatus? = null
         var lastNotifiedUrl: String? = null
@@ -624,7 +821,7 @@ class McpServerService : Service() {
                             cur.copy(
                                 status = TunnelStatus.CONNECTED,
                                 activeUrl = event.publicUrl,
-                                lockedSubdomain = connectedSub,
+                                lockedSubdomain = if (event.isTemporaryFallback) pinnedSub else connectedSub,
                                 isUrlLocked = config.lockServerUrl,
                                 relayHost = event.relayHost,
                                 relayLabel = effectiveRelayLabel,
@@ -738,7 +935,10 @@ class McpServerService : Service() {
                 if (status == TunnelStatus.CONNECTED && publicUrl.startsWith("https://")) {
                     val assignedSub = BuiltInTunnelClient.extractSubdomain(publicUrl)
                     val curCfg = AppStateRegistry.config.value
-                    val shouldPersistSub = assignedSub.isNotBlank() && (
+                    // Never overwrite the user's permanent locked subdomain while we're only on a
+                    // temporary fallback waiting for localtunnel.me to release the ghost session.
+                    val isTempFallback = tunnelClient.isOnTemporaryFallback()
+                    val shouldPersistSub = assignedSub.isNotBlank() && !isTempFallback && (
                         curCfg.tunnelSubdomain.isBlank() ||
                             (curCfg.lockServerUrl && !assignedSub.equals(curCfg.tunnelSubdomain, ignoreCase = true))
                         )
@@ -770,7 +970,15 @@ class McpServerService : Service() {
     }
 
     private fun stopBuiltInTunnel() {
+        ServerPersistenceHelper.setTunnelSessionActive(applicationContext, false)
         tunnelClient.stop()
+        val cfg = AppStateRegistry.config.value
+        val keepCpuLock = (cfg.continuousServerEnabled || cfg.continuousAccessibilityEnabled) &&
+            AppStateRegistry.runtimeStats.value.isRunning
+        syncWakeLocks(
+            cpuWakeLock = keepCpuLock,
+            lowLatencyWifi = AppStateRegistry.runtimeStats.value.isRunning
+        )
         AppStateRegistry.updateRuntimeStats {
             it.copy(
                 liveTunnelUrl = "",

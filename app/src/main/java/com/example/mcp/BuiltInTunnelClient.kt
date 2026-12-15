@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -47,7 +48,8 @@ sealed class TunnelClientEvent {
         val transportProtocol: String,
         val handshakeLatencyMs: Long,
         val workerCount: Int,
-        val wasReconnect: Boolean
+        val wasReconnect: Boolean,
+        val isTemporaryFallback: Boolean = false
     ) : TunnelClientEvent()
 
     data class ResetHealed(
@@ -93,10 +95,11 @@ class BuiltInTunnelClient {
         private const val MAX_WORKERS = 10
         private const val RELAY_BUFFER_BYTES = 64 * 1024
         private const val DNS_CACHE_TTL_MS = 120_000L
-        private const val WORKER_IDLE_REFRESH_BASE_MS = 40_000
-        private const val WORKER_IDLE_REFRESH_STAGGER_MS = 3_500
+        private const val WORKER_IDLE_REFRESH_BASE_MS = 25_000
+        private const val WORKER_IDLE_REFRESH_STAGGER_MS = 2_000
         private const val WORKER_READY_TIMEOUT_MS = 8_000L
-        private const val MAX_LOCKED_RECLAIM_ATTEMPTS = 2
+        private const val MAX_LOCKED_RECLAIM_ATTEMPTS = 3
+        private const val MAX_BG_LOCKED_RECLAIM_CHECKS = 5
         private val SUBDOMAIN_REGEX = Regex("^[a-z0-9][a-z0-9-]{2,61}[a-z0-9]$")
         private val LOOPBACK_IPV4: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
         private val LOOPBACK_FALLBACK: InetAddress = InetAddress.getLoopbackAddress()
@@ -203,18 +206,52 @@ class BuiltInTunnelClient {
     private val activeBridges = AtomicInteger(0)
     private val consecutiveFailures = AtomicInteger(0)
     private val openSockets = ConcurrentHashMap.newKeySet<Socket>()
+    private val wakeSignals = Channel<String>(Channel.CONFLATED)
+    @Volatile
+    private var lastWakeSignalAtMs: Long = 0L
+    @Volatile
+    private var temporaryFallbackActive: Boolean = false
     private var scope: CoroutineScope? = null
     private var workerJobs: List<Job> = emptyList()
 
     fun isRunning(): Boolean = running.get()
 
+    fun isOnTemporaryFallback(): Boolean = temporaryFallbackActive
+
+    /**
+     * Called by [com.example.service.McpServerService] when the device wakes from sleep/Doze,
+     * switches networks (Wi-Fi <-> cellular), or fires a periodic Doze-safe heartbeat.
+     * Immediately wakes the tunnel watchdog to verify end-to-end reachability and reclaim the
+     * locked `loca.lt` URL if Android froze or broke the underlying sockets during sleep.
+     */
+    fun notifyNetworkOrWakeEvent(reason: String) {
+        if (!running.get()) return
+        val now = System.currentTimeMillis()
+        if (now - lastWakeSignalAtMs < 1_500L) return
+        lastWakeSignalAtMs = now
+        Log.i(TAG, "Wake/network event received: $reason — verifying tunnel lease")
+        wakeSignals.trySend(reason)
+    }
+
+    private fun forceCloseAllSockets() {
+        openSockets.forEach { sock ->
+            runCatching {
+                // Immediate TCP RST on teardown tells localtunnel-server to free the locked subdomain
+                // in milliseconds instead of waiting 15-30s for FIN/idle timeout.
+                sock.setSoLinger(true, 0)
+            }
+            runCatching { sock.close() }
+        }
+        openSockets.clear()
+    }
+
     fun stop() {
         running.set(false)
+        temporaryFallbackActive = false
         pinnedRelayOverride = null
         workerJobs.forEach { it.cancel() }
         workerJobs = emptyList()
-        openSockets.forEach { sock -> runCatching { sock.close() } }
-        openSockets.clear()
+        forceCloseAllSockets()
         activeBridges.set(0)
         consecutiveFailures.set(0)
         runCatching { httpClient.connectionPool.evictAll() }
@@ -264,28 +301,36 @@ class BuiltInTunnelClient {
                 null
             }
 
+            val desiredLockedSub = if (strictSubdomain) initialCleanSub else ""
             var activeSub = initialCleanSub
             var hasValidSub = activeSub.isNotEmpty()
             var enforceExact = strictSubdomain && hasValidSub
 
+            // Drain any stale wake signals from a previous run
+            while (wakeSignals.tryReceive().isSuccess) { /* discard */ }
+
             // If we just closed an active session on this device, give localtunnel-server a brief window
-            // to process our worker TCP FINs and release the locked subdomain before requesting it again.
+            // to process our immediate RST teardown and release the locked subdomain before re-leasing.
             if (hadPriorSession && enforceExact) {
-                delay(450L)
+                delay(350L)
             }
 
             val transportRetryDelaysMs = longArrayOf(800L, 1_500L, 2_500L, 4_000L, 5_500L, 7_000L)
-            val lockedReclaimDelaysMs = longArrayOf(650L, 1_100L)
+            val lockedReclaimDelaysMs = longArrayOf(450L, 850L, 1_300L)
             var attempt = 0
             var lockedReclaimAttempts = 0
             var everConnected = false
             var preferCleanHttp1 = false
+            var preAcquiredOutcome: LeaseAttemptOutcome? = null
 
             while (running.get() && isActive) {
                 try {
                     val enforceThisAttempt = enforceExact && lockedReclaimAttempts < MAX_LOCKED_RECLAIM_ATTEMPTS
                     val previousLockedSub = activeSub
-                    val outcome = requestLeaseWithRecovery(
+                    val hotSwappedOutcome = preAcquiredOutcome
+                    preAcquiredOutcome = null
+
+                    val outcome = hotSwappedOutcome ?: requestLeaseWithRecovery(
                         baseHost = activeRelayBase,
                         remoteHostName = remoteHostName,
                         cleanSub = activeSub,
@@ -306,21 +351,32 @@ class BuiltInTunnelClient {
                     preferCleanHttp1 = outcome.usedFallbackClient
 
                     val assignedSub = extractSubdomain(lease.assignedUrl)
-                    val rotatedLockedSub = enforceExact &&
-                        !enforceThisAttempt &&
+                    val onTemporaryFallback = desiredLockedSub.isNotBlank() &&
                         assignedSub.isNotBlank() &&
-                        !assignedSub.equals(previousLockedSub, ignoreCase = true)
-                    if (rotatedLockedSub) {
-                        activeSub = assignedSub
+                        !assignedSub.equals(desiredLockedSub, ignoreCase = true)
+                    temporaryFallbackActive = onTemporaryFallback
+
+                    if (hotSwappedOutcome != null && assignedSub.equals(desiredLockedSub, ignoreCase = true)) {
+                        activeSub = desiredLockedSub
                         hasValidSub = true
                         enforceExact = strictSubdomain
+                        Log.i(TAG, "Hot-swapped back onto permanent locked URL ${lease.assignedUrl}")
+                        onMetricsEvent(
+                            TunnelClientEvent.ResetHealed(
+                                reason = "Restored permanent locked URL ${lease.assignedUrl}",
+                                transportProtocol = outcome.transportProtocol,
+                                resolvedRelayIp = outcome.resolvedAddress?.hostAddress
+                            )
+                        )
+                    } else if (onTemporaryFallback) {
+                        // Keep desiredLockedSub intact so background hot-swap can reclaim it once the ghost session expires.
                         Log.w(
                             TAG,
-                            "Locked subdomain '$previousLockedSub' remained held by relay after $MAX_LOCKED_RECLAIM_ATTEMPTS attempts — rotated & locked to ${lease.assignedUrl}"
+                            "Permanent subdomain '$previousLockedSub' still expiring on relay — connected immediately on ${lease.assignedUrl} while awaiting reclaim"
                         )
                         onMetricsEvent(
                             TunnelClientEvent.ResetHealed(
-                                reason = "Previous locked URL '$previousLockedSub' was held by relay — locked onto fresh URL ${lease.assignedUrl}",
+                                reason = "Connected on ${lease.assignedUrl} while waiting for relay to release '$desiredLockedSub'",
                                 transportProtocol = outcome.transportProtocol,
                                 resolvedRelayIp = outcome.resolvedAddress?.hostAddress
                             )
@@ -342,7 +398,7 @@ class BuiltInTunnelClient {
                     Log.i(
                         TAG,
                         "Tunnel leased: ${lease.assignedUrl} -> $remoteHostName(${resolvedIp ?: "auto"}):${lease.remotePort} " +
-                            "(workers=${lease.maxConn}, locked=$enforceExact, proto=${outcome.transportProtocol}, rtt=${outcome.handshakeMs}ms)"
+                            "(workers=${lease.maxConn}, locked=$enforceExact, tempFallback=$onTemporaryFallback, proto=${outcome.transportProtocol}, rtt=${outcome.handshakeMs}ms)"
                     )
 
                     val leaseLost = AtomicBoolean(false)
@@ -389,32 +445,114 @@ class BuiltInTunnelClient {
                                 transportProtocol = outcome.transportProtocol,
                                 handshakeLatencyMs = outcome.handshakeMs,
                                 workerCount = lease.maxConn,
-                                wasReconnect = wasReconnect
+                                wasReconnect = wasReconnect,
+                                isTemporaryFallback = onTemporaryFallback
                             )
                         )
                         onStateChanged(TunnelStatus.CONNECTED, lease.assignedUrl, 0, null)
                     }
 
-                    // Monitor lease health gently: keep the connection rock-solid CONNECTED while TCP
-                    // worker sockets are healthy, only reclaiming on real socket drops or confirmed 502/503s.
+                    // Monitor lease health with sleep/wake awareness, active keepalive heartbeats,
+                    // and background hot-swap back to desiredLockedSub if we temporarily used a fallback.
                     var missedHealthProbes = 0
+                    var bgLockedReclaimChecks = 0
                     var tick = 0
+                    var skipTeardownNotice = false
                     while (running.get() && isActive && !leaseLost.get()) {
-                        delay(2_000L)
+                        val wakeReason = withTimeoutOrNull(2_000L) {
+                            wakeSignals.receive()
+                        }
                         tick++
+
                         if (consecutiveFailures.get() >= lease.maxConn * 3) {
                             Log.w(TAG, "Tunnel lease dropped after repeated socket failures — reclaiming ($activeSub)")
                             leaseLost.set(true)
                             break
                         }
-                        if (tick == 10 || (tick > 10 && tick % 15 == 0)) {
+
+                        // Immediate sleep/wake or network-change verification
+                        if (wakeReason != null) {
+                            resetTransportPools(remoteHostName, dropPinnedIp = false)
+                            val wakeProbe = probeTunnelLiveness(lease.assignedUrl, localPort)
+                            if (wakeProbe == LivenessProbeResult.HEALTHY) {
+                                missedHealthProbes = 0
+                                Log.i(TAG, "Tunnel verified healthy after $wakeReason (${lease.assignedUrl})")
+                            } else {
+                                Log.w(TAG, "Tunnel unhealthy ($wakeProbe) after $wakeReason — confirming recovery...")
+                                delay(1_200L)
+                                resetTransportPools(remoteHostName, dropPinnedIp = true)
+                                val confirmProbe = probeTunnelLiveness(lease.assignedUrl, localPort)
+                                if (confirmProbe != LivenessProbeResult.HEALTHY) {
+                                    Log.w(TAG, "Tunnel dead after $wakeReason — immediately reclaiming ${lease.assignedUrl}")
+                                    onMetricsEvent(
+                                        TunnelClientEvent.ResetHealed(
+                                            reason = "Auto-recovered tunnel after $wakeReason",
+                                            transportProtocol = outcome.transportProtocol,
+                                            resolvedRelayIp = resolvedIp
+                                        )
+                                    )
+                                    leaseLost.set(true)
+                                    break
+                                } else {
+                                    missedHealthProbes = 0
+                                }
+                            }
+                            continue
+                        }
+
+                        // If we temporarily connected on a fallback lease after a dirty crash/sleep,
+                        // quietly reclaim the exact permanent locked subdomain once localtunnel.me releases it.
+                        if (onTemporaryFallback &&
+                            desiredLockedSub.isNotBlank() &&
+                            bgLockedReclaimChecks < MAX_BG_LOCKED_RECLAIM_CHECKS &&
+                            tick % 7 == 0 &&
+                            activeBridges.get() == 0
+                        ) {
+                            bgLockedReclaimChecks++
+                            val reclaimed = runCatching {
+                                val t0 = System.nanoTime()
+                                val freshLease = executeLeaseRequest(
+                                    client = leaseFallbackClient,
+                                    baseHost = activeRelayBase,
+                                    cleanSub = desiredLockedSub,
+                                    hasValidSub = true,
+                                    enforceExact = true,
+                                    forceConnectionClose = true
+                                )
+                                val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                                val resolved = runCatching { fallbackIpv4Dns.lookup(remoteHostName).firstOrNull() }.getOrNull()
+                                LeaseAttemptOutcome(
+                                    lease = freshLease,
+                                    handshakeMs = ms,
+                                    resolvedAddress = resolved,
+                                    transportProtocol = "HTTP/1.1 IPv4",
+                                    usedFallbackClient = true
+                                )
+                            }.getOrNull()
+
+                            if (reclaimed != null) {
+                                Log.i(TAG, "Permanent locked subdomain '$desiredLockedSub' is free again — hot-swapping!")
+                                preAcquiredOutcome = reclaimed
+                                skipTeardownNotice = true
+                                leaseLost.set(true)
+                                break
+                            } else if (bgLockedReclaimChecks >= MAX_BG_LOCKED_RECLAIM_CHECKS) {
+                                // After ~70s, desiredLockedSub is genuinely owned externally; promote current working URL.
+                                temporaryFallbackActive = false
+                                activeSub = assignedSub
+                                hasValidSub = activeSub.isNotEmpty()
+                                onStateChanged(TunnelStatus.CONNECTED, lease.assignedUrl, activeBridges.get(), null)
+                            }
+                        }
+
+                        // Active 24s sleep-safe keepalive heartbeat keeps localtunnel.me proxy warm & detects silent drops
+                        if (tick == 10 || (tick > 10 && tick % 12 == 0)) {
                             when (probeTunnelLiveness(lease.assignedUrl, localPort)) {
                                 LivenessProbeResult.HEALTHY -> {
                                     missedHealthProbes = 0
                                 }
                                 LivenessProbeResult.BAD_GATEWAY -> {
                                     if (activeBridges.get() > 0) {
-                                        // Active traffic is flowing; do not interrupt live client requests.
                                         missedHealthProbes = 0
                                     } else {
                                         Log.w(TAG, "502/503/504 detected on ${lease.assignedUrl} — verifying (1/3)...")
@@ -443,8 +581,6 @@ class BuiltInTunnelClient {
                                     }
                                 }
                                 LivenessProbeResult.UNREACHABLE -> {
-                                    // If TCP worker sockets are still connected and error-free, do NOT tear down
-                                    // the live tunnel on a hairpin/interstitial probe miss.
                                     if (connectedWorkerCount.get() > 0 && consecutiveFailures.get() == 0) {
                                         missedHealthProbes = 0
                                         Log.d(TAG, "Hairpin probe skipped teardown — ${connectedWorkerCount.get()} worker sockets healthy")
@@ -461,17 +597,15 @@ class BuiltInTunnelClient {
                         }
                     }
 
-                    // Clean up workers & evict stale HTTP connections before re-leasing
+                    // Clean up workers with immediate TCP RST so localtunnel-server frees activeSub right away
                     jobs.forEach { it.cancel() }
                     workerJobs = emptyList()
-                    openSockets.forEach { sock -> runCatching { sock.close() } }
-                    openSockets.clear()
+                    forceCloseAllSockets()
                     activeBridges.set(0)
                     resetTransportPools(remoteHostName, dropPinnedIp = false)
 
-                    if (running.get() && isActive) {
-                        // Brief settle so localtunnel-server notices closed sockets before reclaiming activeSub.
-                        val settleMs = if (enforceExact) 1_200L else 500L
+                    if (running.get() && isActive && !skipTeardownNotice) {
+                        val settleMs = if (enforceExact) 900L else 400L
                         val nextAt = System.currentTimeMillis() + settleMs
                         onMetricsEvent(
                             TunnelClientEvent.Reconnecting(
@@ -493,7 +627,7 @@ class BuiltInTunnelClient {
                     val msg = if (lockedReclaimAttempts < MAX_LOCKED_RECLAIM_ATTEMPTS) {
                         "Reclaiming locked URL https://$activeSub.loca.lt ($lockedReclaimAttempts/$MAX_LOCKED_RECLAIM_ATTEMPTS)..."
                     } else {
-                        "Acquiring fresh locked URL..."
+                        "Connecting via temporary URL while relay releases https://$activeSub.loca.lt..."
                     }
                     Log.w(
                         TAG,

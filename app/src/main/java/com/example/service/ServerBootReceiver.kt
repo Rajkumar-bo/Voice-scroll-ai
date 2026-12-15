@@ -29,6 +29,17 @@ class ServerBootReceiver : BroadcastReceiver() {
         val appCtx = context.applicationContext
         Log.i(TAG, "Received system event: $action")
 
+        if (action == ServerPersistenceHelper.ACTION_SLEEP_HEARTBEAT) {
+            if (ServerPersistenceHelper.shouldKeepAlive(appCtx)) {
+                runCatching { McpServerService.triggerSleepHeartbeat(appCtx) }
+                    .onFailure { err ->
+                        Log.w(TAG, "Sleep heartbeat dispatch failed: ${err.localizedMessage}")
+                        ServerPersistenceHelper.scheduleSleepHeartbeat(appCtx, delayMs = 60_000L)
+                    }
+            }
+            return
+        }
+
         val shouldStart = when (action) {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_LOCKED_BOOT_COMPLETED,

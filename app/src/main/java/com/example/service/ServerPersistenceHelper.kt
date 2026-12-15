@@ -28,10 +28,13 @@ object ServerPersistenceHelper {
     private const val KEY_START_ON_BOOT = "start_on_boot_enabled"
     private const val KEY_CONTINUOUS_ACCESSIBILITY = "continuous_accessibility_enabled"
     private const val KEY_USER_EXPLICITLY_STOPPED = "user_explicitly_stopped"
+    private const val KEY_TUNNEL_SESSION_ACTIVE = "active_tunnel_session"
     private const val KEY_LAST_BOOT_START_MS = "last_boot_start_ms"
 
     const val ACTION_WATCHDOG_RESTART = "com.example.action.WATCHDOG_RESTART_MCP_SERVER"
+    const val ACTION_SLEEP_HEARTBEAT = "com.example.action.TUNNEL_SLEEP_HEARTBEAT"
     private const val WATCHDOG_REQUEST_CODE = 4209
+    private const val SLEEP_HEARTBEAT_REQUEST_CODE = 4212
     private const val A11Y_ALERT_CHANNEL_ID = "remote_mcp_a11y_guard_channel"
     private const val A11Y_ALERT_NOTIFICATION_ID = 4210
 
@@ -62,9 +65,23 @@ object ServerPersistenceHelper {
             .putBoolean(KEY_USER_EXPLICITLY_STOPPED, stopped)
             .apply()
         if (stopped) {
+            setTunnelSessionActive(context, false)
             cancelWatchdog(context)
+            cancelSleepHeartbeat(context)
         }
     }
+
+    fun setTunnelSessionActive(context: Context, active: Boolean) {
+        prefs(context).edit()
+            .putBoolean(KEY_TUNNEL_SESSION_ACTIVE, active)
+            .apply()
+        if (!active) {
+            cancelSleepHeartbeat(context)
+        }
+    }
+
+    fun isTunnelSessionActive(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_TUNNEL_SESSION_ACTIVE, false)
 
     fun isContinuousEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_CONTINUOUS_ENABLED, false)
@@ -86,7 +103,8 @@ object ServerPersistenceHelper {
     fun shouldKeepAlive(context: Context): Boolean {
         val p = prefs(context)
         val keepAliveRequested = p.getBoolean(KEY_CONTINUOUS_ENABLED, false) ||
-            p.getBoolean(KEY_CONTINUOUS_ACCESSIBILITY, false)
+            p.getBoolean(KEY_CONTINUOUS_ACCESSIBILITY, false) ||
+            p.getBoolean(KEY_TUNNEL_SESSION_ACTIVE, false)
         return keepAliveRequested && !p.getBoolean(KEY_USER_EXPLICITLY_STOPPED, false)
     }
 
@@ -205,6 +223,53 @@ object ServerPersistenceHelper {
         val pi = PendingIntent.getBroadcast(
             appCtx,
             WATCHDOG_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pi != null) {
+            am.cancel(pi)
+            pi.cancel()
+        }
+    }
+
+    /**
+     * Schedules a Doze-safe [AlarmManager.setAndAllowWhileIdle] heartbeat so an active
+     * built-in `loca.lt` tunnel stays alive and auto-recovers even when the phone sleeps.
+     */
+    fun scheduleSleepHeartbeat(context: Context, delayMs: Long = 60_000L) {
+        if (!shouldKeepAlive(context)) return
+        val appCtx = context.applicationContext
+        val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val intent = Intent(appCtx, ServerBootReceiver::class.java).apply {
+            action = ACTION_SLEEP_HEARTBEAT
+        }
+        val pi = PendingIntent.getBroadcast(
+            appCtx,
+            SLEEP_HEARTBEAT_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val triggerAt = SystemClock.elapsedRealtime() + delayMs.coerceAtLeast(15_000L)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            } else {
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to schedule sleep heartbeat", err)
+        }
+    }
+
+    fun cancelSleepHeartbeat(context: Context) {
+        val appCtx = context.applicationContext
+        val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val intent = Intent(appCtx, ServerBootReceiver::class.java).apply {
+            action = ACTION_SLEEP_HEARTBEAT
+        }
+        val pi = PendingIntent.getBroadcast(
+            appCtx,
+            SLEEP_HEARTBEAT_REQUEST_CODE,
             intent,
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         )
