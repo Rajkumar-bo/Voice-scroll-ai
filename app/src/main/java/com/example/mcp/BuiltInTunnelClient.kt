@@ -95,9 +95,33 @@ class BuiltInTunnelClient {
         private const val DNS_CACHE_TTL_MS = 120_000L
         private const val WORKER_IDLE_REFRESH_BASE_MS = 40_000
         private const val WORKER_IDLE_REFRESH_STAGGER_MS = 3_500
-        private const val WORKER_READY_TIMEOUT_MS = 3_500L
-        private val SUBDOMAIN_REGEX = Regex("^[a-z0-9][a-z0-9-]{2,31}$")
-        private val LOOPBACK_ADDR: InetAddress = InetAddress.getLoopbackAddress()
+        private const val WORKER_READY_TIMEOUT_MS = 4_000L
+        private const val MAX_LOCKED_RECLAIM_ATTEMPTS = 5
+        private val SUBDOMAIN_REGEX = Regex("^[a-z0-9][a-z0-9-]{2,61}[a-z0-9]$")
+        private val LOOPBACK_IPV4: InetAddress = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        private val LOOPBACK_FALLBACK: InetAddress = InetAddress.getLoopbackAddress()
+
+        fun sanitizeSubdomain(raw: String): String {
+            val trimmed = raw.trim().lowercase()
+            if (trimmed.isEmpty()) return ""
+            val hostOrLabel = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                runCatching { URI(trimmed).host }.getOrNull().orEmpty().lowercase()
+            } else {
+                trimmed.substringBefore('/').substringBefore(':')
+            }
+            val firstLabel = if (hostOrLabel.contains('.')) {
+                hostOrLabel.substringBefore('.')
+            } else {
+                hostOrLabel
+            }
+            val cleaned = firstLabel
+                .replace(Regex("[^a-z0-9-]"), "-")
+                .replace(Regex("-{2,}"), "-")
+                .trim('-')
+                .take(63)
+                .trim('-')
+            return if (SUBDOMAIN_REGEX.matches(cleaned)) cleaned else ""
+        }
 
         fun extractSubdomain(url: String): String {
             val host = runCatching { URI(url.trim()).host }.getOrNull().orEmpty().lowercase()
@@ -207,21 +231,21 @@ class BuiltInTunnelClient {
         onMetricsEvent: (TunnelClientEvent) -> Unit = {},
         onStateChanged: (status: TunnelStatus, publicUrl: String, activeConnections: Int, error: String?) -> Unit
     ) {
+        val hadPriorSession = running.get() || openSockets.isNotEmpty()
         stop()
         running.set(true)
         val tunnelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope = tunnelScope
 
         val baseHost = relayHost.trim().trimEnd('/').ifBlank { DEFAULT_RELAY_HOST }
-        val cleanSub = preferredSubdomain.trim().lowercase()
-        val hasValidSub = cleanSub.isNotEmpty() && SUBDOMAIN_REGEX.matches(cleanSub)
-        val enforceExact = strictSubdomain && hasValidSub
+        val initialCleanSub = sanitizeSubdomain(preferredSubdomain)
+        val initialEnforce = strictSubdomain && initialCleanSub.isNotEmpty()
 
         onMetricsEvent(
             TunnelClientEvent.Connecting(
                 relayHost = baseHost,
-                lockedSubdomain = cleanSub,
-                isUrlLocked = enforceExact
+                lockedSubdomain = initialCleanSub,
+                isUrlLocked = initialEnforce
             )
         )
         onStateChanged(TunnelStatus.CONNECTING, "", 0, null)
@@ -239,19 +263,33 @@ class BuiltInTunnelClient {
                 null
             }
 
-            val retryDelaysMs = longArrayOf(350L, 750L, 1_400L, 2_200L, 3_200L, 4_500L)
+            var activeSub = initialCleanSub
+            var hasValidSub = activeSub.isNotEmpty()
+            var enforceExact = strictSubdomain && hasValidSub
+
+            // If we just closed an active session on this device, give localtunnel-server a brief window
+            // to process our worker TCP FINs and release the locked subdomain before requesting it again.
+            if (hadPriorSession && enforceExact) {
+                delay(1_200L)
+            }
+
+            val transportRetryDelaysMs = longArrayOf(1_200L, 2_200L, 3_500L, 5_000L, 6_500L, 8_000L)
+            val lockedReclaimDelaysMs = longArrayOf(2_500L, 3_500L, 4_500L, 5_500L, 6_500L)
             var attempt = 0
+            var lockedReclaimAttempts = 0
             var everConnected = false
             var preferCleanHttp1 = false
 
             while (running.get() && isActive) {
                 try {
+                    val enforceThisAttempt = enforceExact && lockedReclaimAttempts < MAX_LOCKED_RECLAIM_ATTEMPTS
+                    val previousLockedSub = activeSub
                     val outcome = requestLeaseWithRecovery(
                         baseHost = activeRelayBase,
                         remoteHostName = remoteHostName,
-                        cleanSub = cleanSub,
+                        cleanSub = activeSub,
                         hasValidSub = hasValidSub,
-                        enforceExact = enforceExact,
+                        enforceExact = enforceThisAttempt,
                         preferFallbackFirst = preferCleanHttp1,
                         attemptIndex = attempt,
                         onResetHealed = { reason, proto, resolvedIp ->
@@ -265,6 +303,33 @@ class BuiltInTunnelClient {
                     consecutiveFailures.set(0)
                     attempt = 0
                     preferCleanHttp1 = outcome.usedFallbackClient
+
+                    val assignedSub = extractSubdomain(lease.assignedUrl)
+                    val rotatedLockedSub = enforceExact &&
+                        !enforceThisAttempt &&
+                        assignedSub.isNotBlank() &&
+                        !assignedSub.equals(previousLockedSub, ignoreCase = true)
+                    if (rotatedLockedSub) {
+                        activeSub = assignedSub
+                        hasValidSub = true
+                        enforceExact = strictSubdomain
+                        Log.w(
+                            TAG,
+                            "Locked subdomain '$previousLockedSub' remained held by relay after $MAX_LOCKED_RECLAIM_ATTEMPTS attempts — rotated & locked to ${lease.assignedUrl}"
+                        )
+                        onMetricsEvent(
+                            TunnelClientEvent.ResetHealed(
+                                reason = "Previous locked URL '$previousLockedSub' was held by relay — locked onto fresh URL ${lease.assignedUrl}",
+                                transportProtocol = outcome.transportProtocol,
+                                resolvedRelayIp = outcome.resolvedAddress?.hostAddress
+                            )
+                        )
+                    } else if (strictSubdomain && activeSub.isBlank() && assignedSub.isNotBlank()) {
+                        activeSub = assignedSub
+                        hasValidSub = true
+                        enforceExact = true
+                    }
+                    lockedReclaimAttempts = 0
 
                     val resolvedRemoteAddr = outcome.resolvedAddress
                         ?: pinnedRelayOverride?.second
@@ -305,7 +370,7 @@ class BuiltInTunnelClient {
                     workerJobs = jobs
 
                     // Wait until at least one reverse TCP worker is registered with the relay
-                    // before broadcasting CONNECTED so Claude / probes never hit an empty pool (502).
+                    // before broadcasting CONNECTED so Claude / probes never hit an empty pool (502/503).
                     val workersReady = withTimeoutOrNull(WORKER_READY_TIMEOUT_MS) {
                         firstWorkerReady.await()
                     } == true
@@ -327,40 +392,47 @@ class BuiltInTunnelClient {
                         onStateChanged(TunnelStatus.CONNECTED, lease.assignedUrl, 0, null)
                     }
 
-                    // Monitor lease health with lightweight end-to-end /health probes so silent NAT drops
-                    // or LocalTunnel 502 Bad Gateway states auto-heal quickly without flapping.
+                    // Monitor lease health with lightweight end-to-end /health probes after a 12s warmup
+                    // grace period so fresh leases never self-destruct during LocalTunnel edge propagation.
                     var missedHealthProbes = 0
                     var tick = 0
                     while (running.get() && isActive && !leaseLost.get()) {
                         delay(2_000L)
                         tick++
                         if (consecutiveFailures.get() >= lease.maxConn * 3) {
-                            Log.w(TAG, "Tunnel lease dropped after repeated socket failures — reclaiming ($cleanSub)")
+                            Log.w(TAG, "Tunnel lease dropped after repeated socket failures — reclaiming ($activeSub)")
                             leaseLost.set(true)
                             break
                         }
-                        if (tick == 2 || (tick > 2 && tick % 8 == 0)) {
-                            when (probeTunnelLiveness(lease.assignedUrl)) {
+                        if (tick == 6 || (tick > 6 && tick % 12 == 0)) {
+                            when (probeTunnelLiveness(lease.assignedUrl, localPort)) {
                                 LivenessProbeResult.HEALTHY -> {
                                     missedHealthProbes = 0
                                 }
                                 LivenessProbeResult.BAD_GATEWAY -> {
-                                    // Confirm once after a short pause, then immediately reclaim to clear 502s.
-                                    Log.w(TAG, "502/503/504 Bad Gateway detected on ${lease.assignedUrl} — verifying...")
-                                    delay(1_500L)
-                                    val recheck = probeTunnelLiveness(lease.assignedUrl)
-                                    if (recheck != LivenessProbeResult.HEALTHY) {
-                                        Log.w(TAG, "Confirmed Bad Gateway on ${lease.assignedUrl} — auto-reclaiming tunnel immediately")
-                                        onMetricsEvent(
-                                            TunnelClientEvent.ResetHealed(
-                                                reason = "502 Bad Gateway detected — auto-reclaiming tunnel",
-                                                transportProtocol = outcome.transportProtocol,
-                                                resolvedRelayIp = resolvedIp
-                                            )
-                                        )
-                                        leaseLost.set(true)
-                                    } else {
+                                    // Verify twice over 6s before reclaiming so transient edge 503 blips don't kill a healthy lease.
+                                    Log.w(TAG, "502/503/504 detected on ${lease.assignedUrl} — verifying (1/3)...")
+                                    delay(3_000L)
+                                    val recheck1 = probeTunnelLiveness(lease.assignedUrl, localPort)
+                                    if (recheck1 == LivenessProbeResult.HEALTHY) {
                                         missedHealthProbes = 0
+                                    } else {
+                                        Log.w(TAG, "502/503/504 persists on ${lease.assignedUrl} — verifying (2/3)...")
+                                        delay(3_000L)
+                                        val recheck2 = probeTunnelLiveness(lease.assignedUrl, localPort)
+                                        if (recheck2 != LivenessProbeResult.HEALTHY) {
+                                            Log.w(TAG, "Confirmed 502/503 on ${lease.assignedUrl} — auto-reclaiming tunnel")
+                                            onMetricsEvent(
+                                                TunnelClientEvent.ResetHealed(
+                                                    reason = "502/503 gateway error confirmed — auto-reclaiming tunnel",
+                                                    transportProtocol = outcome.transportProtocol,
+                                                    resolvedRelayIp = resolvedIp
+                                                )
+                                            )
+                                            leaseLost.set(true)
+                                        } else {
+                                            missedHealthProbes = 0
+                                        }
                                     }
                                 }
                                 LivenessProbeResult.UNREACHABLE -> {
@@ -384,7 +456,9 @@ class BuiltInTunnelClient {
                     resetTransportPools(remoteHostName, dropPinnedIp = false)
 
                     if (running.get() && isActive) {
-                        val nextAt = System.currentTimeMillis() + 450L
+                        // Give localtunnel-server enough time to notice all closed worker sockets and release activeSub.
+                        val settleMs = if (enforceExact) 2_500L else 900L
+                        val nextAt = System.currentTimeMillis() + settleMs
                         onMetricsEvent(
                             TunnelClientEvent.Reconnecting(
                                 attempt = 1,
@@ -394,15 +468,24 @@ class BuiltInTunnelClient {
                             )
                         )
                         onStateChanged(TunnelStatus.CONNECTING, "", 0, null)
-                        delay(450L)
+                        delay(settleMs)
                     }
                 } catch (e: SubdomainBusyException) {
                     if (!running.get() || !isActive) return@launch
-                    val waitMs = retryDelaysMs[attempt.coerceAtMost(retryDelaysMs.lastIndex)]
+                    val waitMs = lockedReclaimDelaysMs[lockedReclaimAttempts.coerceAtMost(lockedReclaimDelaysMs.lastIndex)]
+                    lockedReclaimAttempts++
                     attempt++
                     val nextAt = System.currentTimeMillis() + waitMs
-                    val msg = "Reclaiming locked URL https://$cleanSub.loca.lt (waiting for prior session release)..."
-                    Log.w(TAG, "Pinned subdomain '$cleanSub' releasing previous session (got '${e.returnedUrl}'); retry #$attempt in ${waitMs}ms")
+                    val msg = if (lockedReclaimAttempts < MAX_LOCKED_RECLAIM_ATTEMPTS) {
+                        "Reclaiming locked URL https://$activeSub.loca.lt ($lockedReclaimAttempts/$MAX_LOCKED_RECLAIM_ATTEMPTS)..."
+                    } else {
+                        "Locked URL https://$activeSub.loca.lt is still held by relay — acquiring a fresh locked URL..."
+                    }
+                    Log.w(
+                        TAG,
+                        "Pinned subdomain '$activeSub' held by prior session (got '${e.returnedUrl}'); " +
+                            "reclaim #$lockedReclaimAttempts/$MAX_LOCKED_RECLAIM_ATTEMPTS in ${waitMs}ms"
+                    )
                     onMetricsEvent(
                         TunnelClientEvent.Reconnecting(
                             attempt = attempt,
@@ -418,54 +501,43 @@ class BuiltInTunnelClient {
                     val rawReason = simplifyResetMessage(e)
                     Log.w(TAG, "Built-in HTTPS tunnel lease attempt=${attempt + 1} failed: $rawReason", e)
 
-                    // Evict pooled sockets & stale DNS immediately; drop custom/pinned relay override after 2 failures
+                    // Evict pooled sockets & stale DNS immediately; drop pinned Turbo IP immediately and
+                    // fall back to default localtunnel.me if a custom relay is returning 503/errors.
                     preferCleanHttp1 = true
-                    resetTransportPools(remoteHostName, dropPinnedIp = attempt >= 1)
-                    if (attempt >= 2 && !activeRelayBase.equals(DEFAULT_RELAY_HOST, ignoreCase = true)) {
+                    resetTransportPools(remoteHostName, dropPinnedIp = true)
+                    if (attempt >= 1 && !activeRelayBase.equals(DEFAULT_RELAY_HOST, ignoreCase = true)) {
                         Log.w(TAG, "Switching from unresponsive relay $activeRelayBase back to $DEFAULT_RELAY_HOST")
                         activeRelayBase = DEFAULT_RELAY_HOST
                         remoteHostName = "localtunnel.me"
                         pinnedRelayOverride = null
                     }
 
-                    if (enforceExact || attempt < 2) {
-                        val waitMs = retryDelaysMs[attempt.coerceAtMost(retryDelaysMs.lastIndex)]
-                        attempt++
-                        val nextAt = System.currentTimeMillis() + waitMs
-                        val surfaceError = attempt >= 3
-                        val statusLabel = if (enforceExact) {
-                            "$rawReason — recovering locked URL in ${(waitMs / 1000.0).let { "%.1f".format(it) }}s (attempt #$attempt)"
-                        } else {
-                            "$rawReason — retrying with IPv4 HTTP/1.1 fallback in ${(waitMs / 1000.0).let { "%.1f".format(it) }}s..."
-                        }
-                        onMetricsEvent(
-                            TunnelClientEvent.Reconnecting(
-                                attempt = attempt,
-                                nextRetryAtMs = nextAt,
-                                reason = statusLabel,
-                                isErrorState = surfaceError
-                            )
-                        )
-                        onStateChanged(
-                            if (surfaceError) TunnelStatus.ERROR else TunnelStatus.CONNECTING,
-                            "",
-                            0,
-                            statusLabel
-                        )
-                        delay(waitMs)
-                        if (running.get() && isActive) {
-                            onStateChanged(TunnelStatus.CONNECTING, "", 0, null)
-                        }
+                    val waitMs = transportRetryDelaysMs[attempt.coerceAtMost(transportRetryDelaysMs.lastIndex)]
+                    attempt++
+                    val nextAt = System.currentTimeMillis() + waitMs
+                    val surfaceError = attempt >= 3
+                    val statusLabel = if (enforceExact && activeSub.isNotBlank()) {
+                        "$rawReason — recovering https://$activeSub.loca.lt in ${(waitMs / 1000.0).let { "%.1f".format(it) }}s (attempt #$attempt)"
                     } else {
-                        running.set(false)
-                        onMetricsEvent(TunnelClientEvent.Failed(rawReason, attempt + 1))
-                        onStateChanged(
-                            TunnelStatus.ERROR,
-                            "",
-                            0,
-                            rawReason
+                        "$rawReason — retrying in ${(waitMs / 1000.0).let { "%.1f".format(it) }}s (attempt #$attempt)"
+                    }
+                    onMetricsEvent(
+                        TunnelClientEvent.Reconnecting(
+                            attempt = attempt,
+                            nextRetryAtMs = nextAt,
+                            reason = statusLabel,
+                            isErrorState = surfaceError
                         )
-                        return@launch
+                    )
+                    onStateChanged(
+                        if (surfaceError) TunnelStatus.ERROR else TunnelStatus.CONNECTING,
+                        "",
+                        0,
+                        statusLabel
+                    )
+                    delay(waitMs)
+                    if (running.get() && isActive) {
+                        onStateChanged(TunnelStatus.CONNECTING, "", 0, null)
                     }
                 }
             }
@@ -489,7 +561,7 @@ class BuiltInTunnelClient {
     private class SubdomainBusyException(val returnedUrl: String) :
         IllegalStateException("Relay assigned '$returnedUrl' instead of locked subdomain")
 
-    private fun requestLeaseWithRecovery(
+    private suspend fun requestLeaseWithRecovery(
         baseHost: String,
         remoteHostName: String,
         cleanSub: String,
@@ -522,10 +594,15 @@ class BuiltInTunnelClient {
                     usedFallbackClient = false
                 )
             } catch (e: IOException) {
-                // Immediate in-attempt recovery for Connection reset / EOF / SSL / socket timeout
+                // Immediate in-attempt recovery for Connection reset / EOF / SSL / HTTP 503 on pinned or pooled socket
                 val reason = simplifyResetMessage(e)
                 Log.w(TAG, "Primary lease request hit '$reason' — evicting pool & recovering over HTTP/1.1 IPv4", e)
                 resetTransportPools(remoteHostName, dropPinnedIp = true)
+                if (e.message?.contains("Relay HTTP 5", ignoreCase = true) == true ||
+                    e.message?.contains("Relay HTTP 429", ignoreCase = true) == true
+                ) {
+                    delay(450L)
+                }
 
                 val t1 = System.nanoTime()
                 val lease = executeLeaseRequest(
@@ -550,7 +627,7 @@ class BuiltInTunnelClient {
         }
 
         // Subsequent attempts or recovery pass: force clean HTTP/1.1 + IPv4/DoH DNS
-        resetTransportPools(remoteHostName, dropPinnedIp = attemptIndex >= 1)
+        resetTransportPools(remoteHostName, dropPinnedIp = true)
         val t0 = System.nanoTime()
         val lease = executeLeaseRequest(
             client = leaseFallbackClient,
@@ -676,6 +753,12 @@ class BuiltInTunnelClient {
     private fun simplifyResetMessage(error: Throwable): String {
         val msg = error.localizedMessage.orEmpty()
         return when {
+            msg.contains("Relay HTTP 503", ignoreCase = true) ->
+                "Tunnel relay temporarily unavailable (HTTP 503)"
+            msg.contains("Relay HTTP 502", ignoreCase = true) || msg.contains("Relay HTTP 504", ignoreCase = true) ->
+                "Tunnel relay gateway timeout (${msg.substringAfter("Relay ").substringBefore(':')})"
+            msg.contains("Relay HTTP 429", ignoreCase = true) ->
+                "Tunnel relay rate limited (HTTP 429)"
             msg.contains("Connection reset", ignoreCase = true) ->
                 "Relay reset socket (switching to IPv4 HTTP/1.1)"
             msg.contains("ECONNRESET", ignoreCase = true) ->
@@ -693,9 +776,29 @@ class BuiltInTunnelClient {
         UNREACHABLE
     }
 
-    private fun probeTunnelLiveness(assignedUrl: String): LivenessProbeResult {
+    private fun isLocalServerReachable(localPort: Int): Boolean {
+        return runCatching {
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(LOOPBACK_IPV4, localPort), 1_500)
+                true
+            }
+        }.getOrElse {
+            runCatching {
+                Socket().use { sock ->
+                    sock.connect(InetSocketAddress(LOOPBACK_FALLBACK, localPort), 1_500)
+                    true
+                }
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun probeTunnelLiveness(assignedUrl: String, localPort: Int): LivenessProbeResult {
+        if (!isLocalServerReachable(localPort)) {
+            Log.w(TAG, "Local MCP server on port $localPort is momentarily busy — skipping remote tunnel teardown")
+            return LivenessProbeResult.HEALTHY
+        }
+
         val probeUrl = "${assignedUrl.trimEnd('/')}/health"
-        var sawGatewayError = false
         val headReq = Request.Builder()
             .url(probeUrl)
             .head()
@@ -705,7 +808,6 @@ class BuiltInTunnelClient {
             .build()
         val headOk = runCatching {
             httpClient.newCall(headReq).execute().use { resp ->
-                if (resp.code in setOf(502, 503, 504)) sawGatewayError = true
                 resp.isSuccessful && !resp.header("MCP-Protocol-Version").isNullOrBlank()
             }
         }.getOrDefault(false)
@@ -720,7 +822,6 @@ class BuiltInTunnelClient {
             .build()
         val primaryGetOk = runCatching {
             httpClient.newCall(req).execute().use { resp ->
-                if (resp.code in setOf(502, 503, 504)) sawGatewayError = true
                 if (!resp.isSuccessful) return@use false
                 val text = resp.body?.string().orEmpty()
                 text.contains("\"status\"") && text.contains("ok")
@@ -728,19 +829,20 @@ class BuiltInTunnelClient {
         }.getOrDefault(false)
         if (primaryGetOk) return LivenessProbeResult.HEALTHY
 
-        // Verify once with clean HTTP/1.1 before declaring lease lost or Bad Gateway
+        // Verify once with clean HTTP/1.1 IPv4 before declaring lease lost or 502/503 gateway error
         runCatching { httpClient.connectionPool.evictAll() }
+        var fallbackGatewayError = false
         val fallbackReq = req.newBuilder().header("Connection", "close").build()
         val fallbackOk = runCatching {
             leaseFallbackClient.newCall(fallbackReq).execute().use { resp ->
-                if (resp.code in setOf(502, 503, 504)) sawGatewayError = true
+                if (resp.code in setOf(502, 503, 504)) fallbackGatewayError = true
                 if (!resp.isSuccessful) return@use false
                 val text = resp.body?.string().orEmpty()
                 text.contains("\"status\"") && text.contains("ok")
             }
         }.getOrDefault(false)
         if (fallbackOk) return LivenessProbeResult.HEALTHY
-        return if (sawGatewayError) LivenessProbeResult.BAD_GATEWAY else LivenessProbeResult.UNREACHABLE
+        return if (fallbackGatewayError) LivenessProbeResult.BAD_GATEWAY else LivenessProbeResult.UNREACHABLE
     }
 
     private suspend fun runWorkerLoop(
@@ -757,7 +859,6 @@ class BuiltInTunnelClient {
         var cachedRemoteAddr = initialRemoteAddr
         val upBuf = ByteArray(RELAY_BUFFER_BYTES)
         val downBuf = ByteArray(RELAY_BUFFER_BYTES)
-        val localEndpoint = InetSocketAddress(LOOPBACK_ADDR, localPort)
         // Stagger per-worker idle refresh so mobile NATs never drop half-open sockets into 502s
         // and workers never recycle simultaneously.
         val idleRefreshTimeoutMs = WORKER_IDLE_REFRESH_BASE_MS + (workerIndex * WORKER_IDLE_REFRESH_STAGGER_MS)
@@ -796,7 +897,7 @@ class BuiltInTunnelClient {
                 // Clear idle timeout once an actual HTTP/SSE request arrives so long MCP tools never drop
                 rSock.soTimeout = 0
 
-                val lSock = connectLocalWithRetry(localEndpoint)
+                val lSock = connectLocalWithRetry(localPort)
                 if (lSock == null) {
                     writeLocalUnavailableResponse(rSock, localPort)
                     closeQuietly(rSock)
@@ -847,20 +948,25 @@ class BuiltInTunnelClient {
         }
     }
 
-    private suspend fun connectLocalWithRetry(localEndpoint: InetSocketAddress): Socket? {
-        for (attempt in 0..1) {
+    private suspend fun connectLocalWithRetry(localPort: Int): Socket? {
+        val candidates = listOf(
+            InetSocketAddress(LOOPBACK_IPV4, localPort),
+            InetSocketAddress(LOOPBACK_IPV4, localPort),
+            InetSocketAddress(LOOPBACK_FALLBACK, localPort)
+        )
+        for ((index, endpoint) in candidates.withIndex()) {
             val sock = Socket()
             try {
                 configureFastSocket(sock, isRemote = false)
-                sock.connect(localEndpoint, 3_000)
+                sock.connect(endpoint, 3_000)
                 sock.soTimeout = 0
                 return sock
             } catch (e: IOException) {
                 runCatching { sock.close() }
-                if (attempt == 0) {
-                    delay(150L)
+                if (index < candidates.lastIndex) {
+                    delay(120L)
                 } else {
-                    Log.w(TAG, "Local MCP server unreachable on ${localEndpoint.port}: ${e.localizedMessage}")
+                    Log.w(TAG, "Local MCP server unreachable on 127.0.0.1:$localPort: ${e.localizedMessage}")
                 }
             }
         }

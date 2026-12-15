@@ -1229,8 +1229,9 @@ class MainViewModel(
     ) {
         val markedCandidates = candidates.map { it.copy(isSelected = it.id == winner.id) }
         settingsRepo.saveConfig { current ->
+            val stored = BuiltInTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
             val effectiveSub = when {
-                current.tunnelSubdomain.isNotBlank() -> current.tunnelSubdomain
+                stored.isNotBlank() -> stored
                 current.lockServerUrl -> settingsRepo.generateStableSubdomain()
                 else -> ""
             }
@@ -2846,17 +2847,31 @@ class MainViewModel(
 
     fun updateLockServerUrl(enabled: Boolean) {
         viewModelScope.launch {
+            var resolvedSub = ""
             settingsRepo.saveConfig { current ->
-                val ensuredSub = if (enabled && current.tunnelSubdomain.isBlank()) {
+                val sanitizedCurrent = BuiltInTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
+                val ensuredSub = if (enabled && sanitizedCurrent.isBlank()) {
                     val liveSub = BuiltInTunnelClient.extractSubdomain(runtimeStats.value.liveTunnelUrl)
                     liveSub.ifBlank { settingsRepo.generateStableSubdomain() }
                 } else {
-                    current.tunnelSubdomain
+                    sanitizedCurrent
                 }
+                resolvedSub = ensuredSub
                 current.copy(
                     lockServerUrl = enabled,
                     tunnelSubdomain = ensuredSub
                 )
+            }
+            val stats = runtimeStats.value
+            val latestCfg = config.value
+            if (enabled && stats.isRunning && latestCfg.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                val liveSub = BuiltInTunnelClient.extractSubdomain(stats.liveTunnelUrl)
+                val alreadyBound = stats.tunnelStatus == TunnelStatus.CONNECTED &&
+                    liveSub.isNotBlank() &&
+                    liveSub.equals(resolvedSub, ignoreCase = true)
+                if (!alreadyBound) {
+                    McpServerService.reconnectTunnel(appContext)
+                }
             }
         }
     }
@@ -3694,10 +3709,11 @@ class MainViewModel(
             )
             TunnelLatencyTester.invalidateEndpoint(currentBase)
             settingsRepo.saveConfig { current ->
-                val requested = subdomain?.trim()?.lowercase().orEmpty()
+                val requested = BuiltInTunnelClient.sanitizeSubdomain(subdomain.orEmpty())
+                val stored = BuiltInTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
                 val effectiveSub = when {
                     requested.isNotBlank() -> requested
-                    current.tunnelSubdomain.isNotBlank() -> current.tunnelSubdomain
+                    stored.isNotBlank() -> stored
                     current.lockServerUrl -> settingsRepo.generateStableSubdomain()
                     else -> ""
                 }
@@ -3732,11 +3748,12 @@ class MainViewModel(
     fun updateTunnelConfig(mode: TunnelMode, publicUrl: String, subdomain: String = config.value.tunnelSubdomain) {
         viewModelScope.launch {
             val cleanUrl = publicUrl.trim()
-            val requestedSub = subdomain.trim().lowercase()
+            val requestedSub = BuiltInTunnelClient.sanitizeSubdomain(subdomain)
             settingsRepo.saveConfig { current ->
+                val stored = BuiltInTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
                 val effectiveSub = when {
                     requestedSub.isNotBlank() -> requestedSub
-                    current.lockServerUrl && current.tunnelSubdomain.isNotBlank() -> current.tunnelSubdomain
+                    current.lockServerUrl && stored.isNotBlank() -> stored
                     current.lockServerUrl -> settingsRepo.generateStableSubdomain()
                     else -> ""
                 }

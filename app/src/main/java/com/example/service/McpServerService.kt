@@ -531,14 +531,22 @@ class McpServerService : Service() {
 
     private fun launchBuiltInTunnel(config: ServerConfig, currentIp: String) {
         val repo = SettingsRepository(applicationContext)
-        val pinnedSub = if (config.lockServerUrl && config.tunnelSubdomain.isBlank()) {
-            val generated = repo.generateStableSubdomain()
-            serviceScope.launch {
-                runCatching { repo.saveConfig { it.copy(tunnelSubdomain = generated, lockServerUrl = true) } }
+        val sanitizedExisting = BuiltInTunnelClient.sanitizeSubdomain(config.tunnelSubdomain)
+        val pinnedSub = when {
+            config.lockServerUrl && sanitizedExisting.isBlank() -> {
+                val generated = repo.generateStableSubdomain()
+                serviceScope.launch {
+                    runCatching { repo.saveConfig { it.copy(tunnelSubdomain = generated, lockServerUrl = true) } }
+                }
+                generated
             }
-            generated
-        } else {
-            config.tunnelSubdomain.trim().lowercase()
+            sanitizedExisting.isNotBlank() && sanitizedExisting != config.tunnelSubdomain -> {
+                serviceScope.launch {
+                    runCatching { repo.saveConfig { it.copy(tunnelSubdomain = sanitizedExisting) } }
+                }
+                sanitizedExisting
+            }
+            else -> sanitizedExisting
         }
 
         val effectiveRelayHost = if (config.turboTunnelEnabled) {
@@ -610,11 +618,13 @@ class McpServerService : Service() {
                     }
                     is TunnelClientEvent.Connected -> {
                         val isRecovery = event.wasReconnect || AppStateRegistry.tunnelMetrics.value.reconnectCount > 0
+                        val connectedSub = BuiltInTunnelClient.extractSubdomain(event.publicUrl)
+                            .ifBlank { pinnedSub }
                         AppStateRegistry.updateTunnelMetrics { cur ->
                             cur.copy(
                                 status = TunnelStatus.CONNECTED,
                                 activeUrl = event.publicUrl,
-                                lockedSubdomain = pinnedSub,
+                                lockedSubdomain = connectedSub,
                                 isUrlLocked = config.lockServerUrl,
                                 relayHost = event.relayHost,
                                 relayLabel = effectiveRelayLabel,
@@ -728,7 +738,11 @@ class McpServerService : Service() {
                 if (status == TunnelStatus.CONNECTED && publicUrl.startsWith("https://")) {
                     val assignedSub = BuiltInTunnelClient.extractSubdomain(publicUrl)
                     val curCfg = AppStateRegistry.config.value
-                    if (assignedSub.isNotBlank() && curCfg.tunnelSubdomain.isBlank()) {
+                    val shouldPersistSub = assignedSub.isNotBlank() && (
+                        curCfg.tunnelSubdomain.isBlank() ||
+                            (curCfg.lockServerUrl && !assignedSub.equals(curCfg.tunnelSubdomain, ignoreCase = true))
+                        )
+                    if (shouldPersistSub) {
                         serviceScope.launch {
                             runCatching { repo.saveConfig { it.copy(tunnelSubdomain = assignedSub) } }
                         }
