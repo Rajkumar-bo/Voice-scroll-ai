@@ -933,6 +933,9 @@ private fun RemoteMcpAppShell(
                             onStopTunnel = vm::stopBuiltInTunnel,
                             onUpdateTunnel = vm::updateTunnelConfig,
                             onUpdateTunnelTransportSettings = vm::updateTunnelTransportSettings,
+                            onUpdatePersistentRelayConfig = vm::updatePersistentRelayConfig,
+                            onRegeneratePersistentRelaySecret = vm::regeneratePersistentRelaySecret,
+                            onEnableAlwaysOnHosting = vm::enableAlwaysOnHosting,
                             onRevokeClient = vm::revokeAuthorizedClient,
                             onTriggerOAuthDemo = {
                                 vm.triggerOAuthApprovalPreview()

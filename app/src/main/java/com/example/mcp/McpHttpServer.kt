@@ -1624,11 +1624,17 @@ class McpHttpServer(
             val proto = headers["x-forwarded-proto"]?.trim().orEmpty().ifBlank { "http" }
             return "$proto://$rawHost"
         }
+        if (config.tunnelMode == TunnelMode.PERSISTENT_RELAY) {
+            val activeRelay = stats.liveTunnelUrl.trim().trimEnd('/')
+            if (activeRelay.startsWith("http")) return activeRelay
+            val configuredRelay = config.normalizedPersistentRelayBase()
+            if (configuredRelay.startsWith("http")) return configuredRelay
+        }
         if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS && stats.liveTunnelUrl.startsWith("http")) {
             return stats.liveTunnelUrl.trimEnd('/')
         }
         val configured = config.customPublicUrl.trim().trimEnd('/')
-        if (config.tunnelMode != TunnelMode.LOCAL_LAN && config.tunnelMode != TunnelMode.BUILT_IN_HTTPS && configured.startsWith("http")) {
+        if (config.tunnelMode != TunnelMode.LOCAL_LAN && !config.isManagedOnDeviceTunnel() && configured.startsWith("http")) {
             return configured
         }
         val proto = headers["x-forwarded-proto"] ?: "http"

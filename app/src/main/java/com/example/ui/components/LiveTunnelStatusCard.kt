@@ -112,10 +112,13 @@ fun LiveTunnelStatusCard(
     var showEvents by rememberSaveable { mutableStateOf(false) }
 
     val effectiveStatus = when {
-        config.tunnelMode == TunnelMode.BUILT_IN_HTTPS -> stats.tunnelStatus
+        config.isManagedOnDeviceTunnel() -> stats.tunnelStatus
         stats.isRunning && config.hasPublicHttpsUrl(stats.liveTunnelUrl) -> TunnelStatus.CONNECTED
         stats.isRunning -> TunnelStatus.CONNECTED
         else -> TunnelStatus.IDLE
+    }
+    val durability = remember(config, stats.liveTunnelUrl) {
+        config.endpointDurability(stats.liveTunnelUrl)
     }
 
     val statusColor by animateColorAsState(
@@ -249,7 +252,7 @@ fun LiveTunnelStatusCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val routeLine = if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                        val routeLine = if (config.isManagedOnDeviceTunnel()) {
                             buildString {
                                 append(tunnelMetrics.relayLabel.ifBlank { "Standard Relay" })
                                 tunnelMetrics.proxyEndpoint?.takeIf { it.isNotBlank() }?.let {
@@ -260,7 +263,7 @@ fun LiveTunnelStatusCard(
                                 }
                             }
                         } else {
-                            stringResource(R.string.live_tunnel_card_subtitle_idle)
+                            "${config.tunnelMode.label} • ${durability.badge}"
                         }
                         Text(
                             text = routeLine,
@@ -317,31 +320,38 @@ fun LiveTunnelStatusCard(
                             )
                         }
                     }
-                    if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS && config.lockServerUrl) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                    val badgeBg = when {
+                        durability.isTemporary -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
+                        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                    }
+                    val badgeFg = when {
+                        durability.isTemporary -> MaterialTheme.colorScheme.onTertiaryContainer
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = badgeBg,
+                        modifier = Modifier.testTag("live_tunnel_durability_badge")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Lock,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(10.dp),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = stringResource(R.string.live_tunnel_card_locked_badge),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = MonoFontFamily,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
+                            Icon(
+                                imageVector = if (durability.isTemporary) Icons.Rounded.WarningAmber else Icons.Rounded.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(10.dp),
+                                tint = badgeFg
+                            )
+                            Text(
+                                text = durability.badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = badgeFg
+                            )
                         }
                     }
                 }
@@ -375,7 +385,7 @@ fun LiveTunnelStatusCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         val poolSummary = buildString {
-                            if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                            if (config.isManagedOnDeviceTunnel()) {
                                 append("Workers: ${tunnelMetrics.activeWorkers}")
                                 append(" • Active bridges: ${stats.tunnelActiveConnections}")
                             } else {

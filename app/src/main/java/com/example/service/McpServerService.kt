@@ -37,6 +37,7 @@ import com.example.data.TunnelReconnectEvent
 import com.example.data.TunnelStatus
 import com.example.data.WorkflowRunStatus
 import com.example.mcp.BuiltInTunnelClient
+import com.example.mcp.PersistentRelayTunnelClient
 import com.example.mcp.TunnelBackoffPolicy
 import com.example.mcp.TunnelClientEvent
 import com.example.mcp.TunnelProxyConfig
@@ -201,6 +202,7 @@ class McpServerService : Service() {
     private val serverMutex = Mutex()
     private var httpServer: McpHttpServer? = null
     private val tunnelClient = BuiltInTunnelClient()
+    private val persistentRelayClient = PersistentRelayTunnelClient()
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var accessibilityWatchdogJob: Job? = null
@@ -243,19 +245,23 @@ class McpServerService : Service() {
                                 repo = repo,
                                 config = config,
                                 currentIp = currentIp,
-                                forceStartTunnel = config.tunnelMode == TunnelMode.BUILT_IN_HTTPS
+                                forceStartTunnel = config.isManagedOnDeviceTunnel()
                             )
-                        } else if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                        } else if (config.isManagedOnDeviceTunnel()) {
                             AppStateRegistry.updateRuntimeStats { it.copy(localIp = currentIp) }
                             syncWakeLocks(cpuWakeLock = true, lowLatencyWifi = true)
-                            if (!tunnelClient.isRunning() ||
+                            if (!isManagedTunnelRunning(config) ||
                                 AppStateRegistry.runtimeStats.value.tunnelStatus == TunnelStatus.IDLE ||
                                 AppStateRegistry.runtimeStats.value.tunnelStatus == TunnelStatus.ERROR
                             ) {
-                                launchBuiltInTunnel(config, currentIp)
+                                launchManagedTunnel(config, currentIp)
                             } else {
-                                tunnelClient.notifyNetworkOrWakeEvent("Periodic sleep heartbeat")
+                                notifyManagedTunnelWake(config, "Periodic sleep heartbeat")
                             }
+                            ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 60_000L)
+                        } else if (config.continuousServerEnabled) {
+                            AppStateRegistry.updateRuntimeStats { it.copy(localIp = currentIp) }
+                            syncWakeLocks(cpuWakeLock = true, lowLatencyWifi = true)
                             ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 60_000L)
                         }
                     }
@@ -269,7 +275,7 @@ class McpServerService : Service() {
                         val isServerRunning = AppStateRegistry.runtimeStats.value.isRunning
                         val keepAlive = cfg.continuousServerEnabled ||
                             cfg.continuousAccessibilityEnabled ||
-                            (cfg.tunnelMode == TunnelMode.BUILT_IN_HTTPS && tunnelClient.isRunning())
+                            (cfg.isManagedOnDeviceTunnel() && isManagedTunnelRunning(cfg))
                         syncWakeLocks(
                             cpuWakeLock = keepAlive && isServerRunning,
                             lowLatencyWifi = isServerRunning
@@ -319,7 +325,7 @@ class McpServerService : Service() {
                         if (httpServer == null || !AppStateRegistry.runtimeStats.value.isRunning) {
                             startHttpServerAndOptionalTunnelLocked(repo, config, currentIp, forceStartTunnel = true)
                         } else {
-                            launchBuiltInTunnel(config, currentIp)
+                            launchManagedTunnel(config, currentIp)
                         }
                     }
                 }
@@ -363,7 +369,7 @@ class McpServerService : Service() {
                             repo = repo,
                             config = config,
                             currentIp = currentIp,
-                            forceStartTunnel = config.tunnelMode == TunnelMode.BUILT_IN_HTTPS
+                            forceStartTunnel = config.isManagedOnDeviceTunnel()
                         )
                     }
                 }
@@ -508,13 +514,13 @@ class McpServerService : Service() {
                 AppStateRegistry.updateRuntimeStats { it.copy(localIp = currentIp) }
             }
             val cfg = AppStateRegistry.config.value
-            if (cfg.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
-                if (tunnelClient.isRunning()) {
-                    tunnelClient.notifyNetworkOrWakeEvent(reason)
+            if (cfg.isManagedOnDeviceTunnel()) {
+                if (isManagedTunnelRunning(cfg)) {
+                    notifyManagedTunnelWake(cfg, reason)
                 } else {
                     serverMutex.withLock {
-                        if (AppStateRegistry.runtimeStats.value.isRunning && !tunnelClient.isRunning()) {
-                            launchBuiltInTunnel(cfg, currentIp)
+                        if (AppStateRegistry.runtimeStats.value.isRunning && !isManagedTunnelRunning(cfg)) {
+                            launchManagedTunnel(cfg, currentIp)
                         }
                     }
                 }
@@ -646,10 +652,10 @@ class McpServerService : Service() {
             updateNotification(config.mcpEndpoint(currentIp, AppStateRegistry.runtimeStats.value.liveTunnelUrl))
             if (forceStartTunnel) {
                 val tStatus = AppStateRegistry.runtimeStats.value.tunnelStatus
-                if (!tunnelClient.isRunning() || tStatus == TunnelStatus.IDLE || tStatus == TunnelStatus.ERROR) {
-                    launchBuiltInTunnel(config, currentIp)
+                if (!isManagedTunnelRunning(config) || tStatus == TunnelStatus.IDLE || tStatus == TunnelStatus.ERROR) {
+                    launchManagedTunnel(config, currentIp)
                 } else {
-                    tunnelClient.notifyNetworkOrWakeEvent("Service check")
+                    notifyManagedTunnelWake(config, "Service check")
                 }
             } else {
                 stopBuiltInTunnel()
@@ -686,9 +692,10 @@ class McpServerService : Service() {
                         lastError = null
                     )
                 }
+                ServerPersistenceHelper.setServerSessionActive(applicationContext, true)
                 ServerPersistenceHelper.setTunnelSessionActive(applicationContext, forceStartTunnel)
-                // Always hold CPU WakeLock + low-latency Wi-Fi lock while built-in HTTPS tunnel is active
-                // so Android sleep/Doze cannot freeze reverse worker sockets and drop the loca.lt URL.
+                // Always hold CPU WakeLock + low-latency Wi-Fi lock while managed tunnel or 24/7 mode is active
+                // so Android sleep/Doze cannot freeze reverse worker sockets and drop the public MCP URL.
                 val needsCpuWakeLock = forceStartTunnel ||
                     effectiveConfig.continuousServerEnabled ||
                     effectiveConfig.continuousAccessibilityEnabled
@@ -696,13 +703,16 @@ class McpServerService : Service() {
                     cpuWakeLock = needsCpuWakeLock,
                     lowLatencyWifi = true
                 )
+                if (needsCpuWakeLock) {
+                    ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 60_000L)
+                }
                 syncAccessibilityWatchdog(effectiveConfig.continuousAccessibilityEnabled)
                 updateNotification(
                     endpoint = effectiveConfig.mcpEndpoint(currentIp, AppStateRegistry.runtimeStats.value.liveTunnelUrl),
                     title = defaultNotificationTitle(effectiveConfig)
                 )
                 if (forceStartTunnel) {
-                    launchBuiltInTunnel(effectiveConfig, currentIp)
+                    launchManagedTunnel(effectiveConfig, currentIp)
                 } else {
                     stopBuiltInTunnel()
                 }
@@ -711,6 +721,7 @@ class McpServerService : Service() {
                 stopBuiltInTunnel()
                 httpServer?.stop()
                 httpServer = null
+                ServerPersistenceHelper.setServerSessionActive(applicationContext, false)
                 AppStateRegistry.updateRuntimeStats {
                     it.copy(
                         isRunning = false,
@@ -724,7 +735,199 @@ class McpServerService : Service() {
         )
     }
 
+    private fun isManagedTunnelRunning(config: ServerConfig): Boolean = when (config.tunnelMode) {
+        TunnelMode.PERSISTENT_RELAY -> persistentRelayClient.isRunning()
+        TunnelMode.BUILT_IN_HTTPS -> tunnelClient.isRunning()
+        else -> false
+    }
+
+    private fun notifyManagedTunnelWake(config: ServerConfig, reason: String) {
+        when (config.tunnelMode) {
+            TunnelMode.PERSISTENT_RELAY -> persistentRelayClient.notifyNetworkOrWakeEvent(reason)
+            TunnelMode.BUILT_IN_HTTPS -> tunnelClient.notifyNetworkOrWakeEvent(reason)
+            else -> Unit
+        }
+    }
+
+    private fun launchManagedTunnel(config: ServerConfig, currentIp: String) {
+        when (config.tunnelMode) {
+            TunnelMode.PERSISTENT_RELAY -> {
+                tunnelClient.stop()
+                launchPersistentRelay(config, currentIp)
+            }
+            TunnelMode.BUILT_IN_HTTPS -> {
+                persistentRelayClient.stop()
+                launchBuiltInTunnel(config, currentIp)
+            }
+            else -> stopBuiltInTunnel()
+        }
+    }
+
+    private fun launchPersistentRelay(config: ServerConfig, currentIp: String) {
+        val publicBase = config.normalizedPersistentRelayBase()
+        val wsUrl = config.persistentRelayWebSocketUrl()
+        val relayLabel = "Permanent Cloud Relay"
+
+        ServerPersistenceHelper.setTunnelSessionActive(applicationContext, true)
+        syncWakeLocks(cpuWakeLock = true, lowLatencyWifi = true)
+        ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 60_000L)
+
+        val activeLocalPort = httpServer?.currentBoundPort()?.takeIf { it in 1..65535 } ?: config.port
+        val proxyConfig = TunnelProxyConfig(
+            type = config.tunnelProxyType,
+            host = config.tunnelProxyHost,
+            port = config.tunnelProxyPort
+        )
+        val backoffPolicy = TunnelBackoffPolicy(
+            baseDelayMs = config.tunnelBackoffBaseMs,
+            maxDelayMs = config.tunnelBackoffMaxMs,
+            jitterPercent = config.tunnelBackoffJitterPct
+        )
+        var lastNotifiedStatus: TunnelStatus? = null
+        var lastNotifiedUrl: String? = null
+
+        persistentRelayClient.start(
+            localPort = activeLocalPort,
+            publicBaseUrl = publicBase,
+            wsConnectUrl = wsUrl,
+            relaySecret = config.persistentRelaySecret,
+            proxyConfig = proxyConfig,
+            backoffPolicy = backoffPolicy,
+            onMetricsEvent = { event ->
+                val now = System.currentTimeMillis()
+                when (event) {
+                    is TunnelClientEvent.Connecting -> {
+                        AppStateRegistry.updateTunnelMetrics { cur ->
+                            cur.copy(
+                                status = TunnelStatus.CONNECTING,
+                                lockedSubdomain = event.lockedSubdomain,
+                                isUrlLocked = true,
+                                relayHost = event.relayHost,
+                                relayLabel = relayLabel,
+                                transportProfileLabel = event.transportProfileLabel,
+                                proxyEndpoint = event.proxyEndpoint,
+                                backoffJitterPercent = event.backoffJitterPercent,
+                                currentBackoffMs = null,
+                                nextRetryAtMs = null
+                            )
+                        }
+                    }
+                    is TunnelClientEvent.Connected -> {
+                        val isRecovery = event.wasReconnect || AppStateRegistry.tunnelMetrics.value.reconnectCount > 0
+                        AppStateRegistry.updateTunnelMetrics { cur ->
+                            cur.copy(
+                                status = TunnelStatus.CONNECTED,
+                                activeUrl = event.publicUrl,
+                                lockedSubdomain = event.resolvedRelayIp ?: cur.lockedSubdomain,
+                                isUrlLocked = true,
+                                relayHost = event.relayHost,
+                                relayLabel = relayLabel,
+                                resolvedRelayIp = event.resolvedRelayIp,
+                                transportProtocol = event.transportProtocol,
+                                transportProfileLabel = "Permanent WSS Relay",
+                                proxyEndpoint = event.proxyEndpoint,
+                                activeWorkers = event.workerCount,
+                                connectedSinceMs = now,
+                                lastReconnectAtMs = if (isRecovery) now else cur.lastReconnectAtMs,
+                                reconnectCount = if (event.wasReconnect) cur.reconnectCount + 1 else cur.reconnectCount,
+                                consecutiveFailures = 0,
+                                currentRetryAttempt = 0,
+                                nextRetryAtMs = null,
+                                currentBackoffMs = null,
+                                lastResetReason = null,
+                                lastHandshakeLatencyMs = event.handshakeLatencyMs
+                            )
+                        }
+                        AppStateRegistry.recordTunnelEvent(
+                            TunnelReconnectEvent(
+                                kind = TunnelEventKind.CONNECTED,
+                                title = if (event.wasReconnect) "Permanent relay reconnected" else "Permanent relay connected",
+                                detail = "${event.transportProtocol} • ${event.publicUrl}",
+                                latencyMs = event.handshakeLatencyMs
+                            )
+                        )
+                    }
+                    is TunnelClientEvent.Reconnecting -> {
+                        AppStateRegistry.updateTunnelMetrics { cur ->
+                            cur.copy(
+                                status = if (event.isErrorState) TunnelStatus.ERROR else TunnelStatus.CONNECTING,
+                                connectedSinceMs = null,
+                                lastDisconnectedAtMs = now,
+                                reconnectCount = cur.reconnectCount + 1,
+                                consecutiveFailures = cur.consecutiveFailures + 1,
+                                currentRetryAttempt = event.attempt,
+                                nextRetryAtMs = event.nextRetryAtMs,
+                                currentBackoffMs = event.delayMs,
+                                lastResetReason = event.reason
+                            )
+                        }
+                        AppStateRegistry.recordTunnelEvent(
+                            TunnelReconnectEvent(
+                                kind = if (event.isErrorState) TunnelEventKind.ERROR else TunnelEventKind.RECONNECTING,
+                                title = "Permanent relay retry #${event.attempt}",
+                                detail = event.reason
+                            )
+                        )
+                    }
+                    is TunnelClientEvent.Failed -> {
+                        AppStateRegistry.updateTunnelMetrics { cur ->
+                            cur.copy(
+                                status = TunnelStatus.ERROR,
+                                connectedSinceMs = null,
+                                lastDisconnectedAtMs = now,
+                                consecutiveFailures = cur.consecutiveFailures + 1,
+                                currentRetryAttempt = event.attempt,
+                                nextRetryAtMs = null,
+                                currentBackoffMs = null,
+                                lastResetReason = event.reason
+                            )
+                        }
+                        AppStateRegistry.recordTunnelEvent(
+                            TunnelReconnectEvent(
+                                kind = TunnelEventKind.ERROR,
+                                title = "Permanent relay error",
+                                detail = event.reason
+                            )
+                        )
+                    }
+                    is TunnelClientEvent.ResetHealed -> {
+                        AppStateRegistry.updateTunnelMetrics { cur ->
+                            cur.copy(
+                                connectionResetCount = cur.connectionResetCount + 1,
+                                transportProtocol = event.transportProtocol,
+                                lastResetReason = event.reason
+                            )
+                        }
+                    }
+                    is TunnelClientEvent.BridgeCountChanged -> {
+                        AppStateRegistry.updateTunnelMetrics { cur ->
+                            cur.copy(activeBridges = event.activeBridges)
+                        }
+                    }
+                }
+            },
+            onStateChanged = { status, publicUrl, activeCount, err ->
+                AppStateRegistry.updateRuntimeStats {
+                    it.copy(
+                        liveTunnelUrl = publicUrl,
+                        tunnelStatus = status,
+                        tunnelError = err,
+                        tunnelActiveConnections = activeCount,
+                        activeRelayLabel = relayLabel
+                    )
+                }
+                if (status != lastNotifiedStatus || publicUrl != lastNotifiedUrl) {
+                    lastNotifiedStatus = status
+                    lastNotifiedUrl = publicUrl
+                    val latestCfg = AppStateRegistry.config.value
+                    updateNotification(latestCfg.mcpEndpoint(currentIp, publicUrl))
+                }
+            }
+        )
+    }
+
     private fun launchBuiltInTunnel(config: ServerConfig, currentIp: String) {
+        persistentRelayClient.stop()
         val repo = SettingsRepository(applicationContext)
         val sanitizedExisting = BuiltInTunnelClient.sanitizeSubdomain(config.tunnelSubdomain)
         val pinnedSub = when {
@@ -996,6 +1199,7 @@ class McpServerService : Service() {
     private fun stopBuiltInTunnel() {
         ServerPersistenceHelper.setTunnelSessionActive(applicationContext, false)
         tunnelClient.stop()
+        persistentRelayClient.stop()
         val cfg = AppStateRegistry.config.value
         val keepCpuLock = (cfg.continuousServerEnabled || cfg.continuousAccessibilityEnabled) &&
             AppStateRegistry.runtimeStats.value.isRunning
@@ -1042,6 +1246,8 @@ class McpServerService : Service() {
         syncWakeLocks(cpuWakeLock = false, lowLatencyWifi = false)
         AutonomousWorkflowEngine.cancelWorkflow(null)
         tunnelClient.stop()
+        persistentRelayClient.stop()
+        ServerPersistenceHelper.setServerSessionActive(applicationContext, false)
         httpServer?.stop()
         httpServer = null
         AppStateRegistry.updateRuntimeStats {

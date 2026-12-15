@@ -3773,10 +3773,10 @@ class MainViewModel(
                 runtimeStats.value.liveTunnelUrl
             )
             TunnelLatencyTester.invalidateEndpoint(base)
-            if (config.value.tunnelMode != TunnelMode.BUILT_IN_HTTPS) {
-                startBuiltInTunnel()
-            } else {
+            if (config.value.isManagedOnDeviceTunnel()) {
                 McpServerService.reconnectTunnel(appContext)
+            } else {
+                startBuiltInTunnel()
             }
         }
     }
@@ -3802,9 +3802,68 @@ class MainViewModel(
             if (runtimeStats.value.isRunning) {
                 if (mode == TunnelMode.BUILT_IN_HTTPS) {
                     McpServerService.startTunnel(appContext)
+                } else if (mode == TunnelMode.PERSISTENT_RELAY) {
+                    if (config.value.normalizedPersistentRelayBase().startsWith("http")) {
+                        McpServerService.startTunnel(appContext)
+                    } else {
+                        McpServerService.stopTunnel(appContext)
+                    }
                 } else {
                     McpServerService.stopTunnel(appContext)
                 }
+            }
+        }
+    }
+
+    fun updatePersistentRelayConfig(
+        relayUrl: String,
+        relaySecret: String,
+        connectNow: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val cleanUrl = relayUrl.trim()
+            val cleanSecret = relaySecret.trim().ifBlank { settingsRepo.generateRelaySecret() }
+            settingsRepo.saveConfig { current ->
+                current.copy(
+                    tunnelMode = TunnelMode.PERSISTENT_RELAY,
+                    persistentRelayUrl = cleanUrl,
+                    persistentRelaySecret = cleanSecret,
+                    continuousServerEnabled = true,
+                    startOnBootEnabled = true
+                )
+            }
+            if (connectNow && cleanUrl.isNotBlank()) {
+                McpServerService.startTunnel(appContext)
+            }
+        }
+    }
+
+    fun regeneratePersistentRelaySecret() {
+        viewModelScope.launch {
+            val freshSecret = settingsRepo.generateRelaySecret()
+            settingsRepo.saveConfig { current ->
+                current.copy(persistentRelaySecret = freshSecret)
+            }
+            if (runtimeStats.value.isRunning && config.value.tunnelMode == TunnelMode.PERSISTENT_RELAY &&
+                config.value.normalizedPersistentRelayBase().startsWith("http")
+            ) {
+                McpServerService.reconnectTunnel(appContext)
+            }
+        }
+    }
+
+    fun enableAlwaysOnHosting() {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { current ->
+                current.copy(
+                    continuousServerEnabled = true,
+                    startOnBootEnabled = true
+                )
+            }
+            if (runtimeStats.value.isRunning) {
+                McpServerService.syncContinuousMode(appContext)
+            } else {
+                McpServerService.start(appContext)
             }
         }
     }
@@ -3834,7 +3893,7 @@ class MainViewModel(
                     tunnelBackoffJitterPct = safeJitter
                 )
             }
-            if (runtimeStats.value.isRunning && config.value.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+            if (runtimeStats.value.isRunning && config.value.isManagedOnDeviceTunnel()) {
                 McpServerService.reconnectTunnel(appContext)
             }
         }

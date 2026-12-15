@@ -120,6 +120,8 @@ class SettingsRepository(private val context: Context) {
         val TUNNEL_BACKOFF_BASE_MS = longPreferencesKey("tunnel_backoff_base_ms")
         val TUNNEL_BACKOFF_MAX_MS = longPreferencesKey("tunnel_backoff_max_ms")
         val TUNNEL_BACKOFF_JITTER_PCT = intPreferencesKey("tunnel_backoff_jitter_pct")
+        val PERSISTENT_RELAY_URL = stringPreferencesKey("persistent_relay_url")
+        val PERSISTENT_RELAY_SECRET = stringPreferencesKey("persistent_relay_secret")
     }
 
     private fun generateTermuxToken(): String {
@@ -175,7 +177,7 @@ class SettingsRepository(private val context: Context) {
         ServerConfig(
             port = (prefs[Keys.PORT] ?: 8080).coerceIn(1024, 65535),
             bindAllInterfaces = prefs[Keys.BIND_ALL] ?: true,
-            continuousServerEnabled = prefs[Keys.CONTINUOUS_SERVER_ENABLED] ?: false,
+            continuousServerEnabled = prefs[Keys.CONTINUOUS_SERVER_ENABLED] ?: true,
             startOnBootEnabled = prefs[Keys.START_ON_BOOT_ENABLED] ?: true,
             continuousAccessibilityEnabled = prefs[Keys.CONTINUOUS_ACCESSIBILITY_ENABLED] ?: false,
             lockServerUrl = prefs[Keys.LOCK_SERVER_URL] ?: true,
@@ -184,6 +186,8 @@ class SettingsRepository(private val context: Context) {
             tunnelMode = tunnelMode,
             customPublicUrl = prefs[Keys.CUSTOM_PUBLIC_URL] ?: "",
             tunnelSubdomain = prefs[Keys.TUNNEL_SUBDOMAIN] ?: "",
+            persistentRelayUrl = (prefs[Keys.PERSISTENT_RELAY_URL] ?: "").trim(),
+            persistentRelaySecret = (prefs[Keys.PERSISTENT_RELAY_SECRET] ?: "").trim(),
             tokenOptimization = tokenOpt,
             readOnlyMode = prefs[Keys.READ_ONLY_MODE] ?: false,
             disabledTools = prefs[Keys.DISABLED_TOOLS] ?: emptySet(),
@@ -299,22 +303,32 @@ class SettingsRepository(private val context: Context) {
         )
     }
 
+    fun generateRelaySecret(): String {
+        val bytes = ByteArray(20)
+        SecureRandom().nextBytes(bytes)
+        return "rmcp_relay_" + bytes.joinToString("") { "%02x".format(it) }
+    }
+
     suspend fun ensureInitialized(): ServerConfig {
         val current = context.remoteMcpDataStore.data.first()
         val needsBearer = current[Keys.BEARER_TOKEN] == null
         val needsTermux = current[Keys.TERMUX_BRIDGE_TOKEN].isNullOrBlank()
+        val needsRelaySecret = current[Keys.PERSISTENT_RELAY_SECRET].isNullOrBlank()
         val lockUrl = current[Keys.LOCK_SERVER_URL] ?: true
         val needsStableSubdomain = lockUrl && current[Keys.TUNNEL_SUBDOMAIN].isNullOrBlank()
-        if (needsBearer || needsTermux || needsStableSubdomain) {
+        if (needsBearer || needsTermux || needsRelaySecret || needsStableSubdomain) {
             val generatedBearer = current[Keys.BEARER_TOKEN]
                 ?: "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}"
             val generatedTermux = current[Keys.TERMUX_BRIDGE_TOKEN]?.takeIf { it.isNotBlank() }
                 ?: generateTermuxToken()
+            val generatedRelaySecret = current[Keys.PERSISTENT_RELAY_SECRET]?.takeIf { it.isNotBlank() }
+                ?: generateRelaySecret()
             val stableSub = current[Keys.TUNNEL_SUBDOMAIN]?.takeIf { it.isNotBlank() }
                 ?: generateStableSubdomain()
             context.remoteMcpDataStore.edit {
                 it[Keys.BEARER_TOKEN] = generatedBearer
                 it[Keys.TERMUX_BRIDGE_TOKEN] = generatedTermux
+                it[Keys.PERSISTENT_RELAY_SECRET] = generatedRelaySecret
                 if (needsStableSubdomain) {
                     it[Keys.TUNNEL_SUBDOMAIN] = stableSub
                     it[Keys.LOCK_SERVER_URL] = true
@@ -434,6 +448,9 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.TUNNEL_BACKOFF_JITTER_PCT] = TunnelReconnectDefaults.normalizeJitterPct(
                 updated.tunnelBackoffJitterPct
             )
+            prefs[Keys.PERSISTENT_RELAY_URL] = updated.persistentRelayUrl.trim()
+            prefs[Keys.PERSISTENT_RELAY_SECRET] = updated.persistentRelaySecret.trim()
+                .ifBlank { generateRelaySecret() }
         }
         ServerPersistenceHelper.syncPreferences(
             context = context,

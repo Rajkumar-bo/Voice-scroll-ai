@@ -137,6 +137,9 @@ fun ConnectAndToolsScreen(
     onStopTunnel: () -> Unit,
     onUpdateTunnel: (TunnelMode, String, String) -> Unit,
     onUpdateTunnelTransportSettings: (TunnelTransportProfile, TunnelProxyType, String, Int, Long, Long, Int) -> Unit = { _, _, _, _, _, _, _ -> },
+    onUpdatePersistentRelayConfig: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onRegeneratePersistentRelaySecret: () -> Unit = {},
+    onEnableAlwaysOnHosting: () -> Unit = {},
     onRevokeClient: (String) -> Unit,
     onTriggerOAuthDemo: () -> Unit,
     onUpdateApiKeys: (String, String, String, String) -> Unit,
@@ -266,6 +269,9 @@ fun ConnectAndToolsScreen(
                         onStopTunnel = onStopTunnel,
                         onUpdateTunnel = onUpdateTunnel,
                         onUpdateTunnelTransportSettings = onUpdateTunnelTransportSettings,
+                        onUpdatePersistentRelayConfig = onUpdatePersistentRelayConfig,
+                        onRegeneratePersistentRelaySecret = onRegeneratePersistentRelaySecret,
+                        onEnableAlwaysOnHosting = onEnableAlwaysOnHosting,
                         onRevokeClient = onRevokeClient,
                         onTriggerOAuthDemo = onTriggerOAuthDemo,
                         onOpenSecurityVault = onOpenSecurityVault,
@@ -316,6 +322,9 @@ private fun ClientsAndTunnelTab(
     onStopTunnel: () -> Unit,
     onUpdateTunnel: (TunnelMode, String, String) -> Unit,
     onUpdateTunnelTransportSettings: (TunnelTransportProfile, TunnelProxyType, String, Int, Long, Long, Int) -> Unit,
+    onUpdatePersistentRelayConfig: (String, String, Boolean) -> Unit,
+    onRegeneratePersistentRelaySecret: () -> Unit,
+    onEnableAlwaysOnHosting: () -> Unit,
     onRevokeClient: (String) -> Unit,
     onTriggerOAuthDemo: () -> Unit,
     onOpenSecurityVault: () -> Unit,
@@ -418,9 +427,22 @@ private fun ClientsAndTunnelTab(
                     }
 
                     Text(
-                        text = "Claude.ai, ChatGPT, and remote Gemini clients require a public HTTPS tunnel URL ending in /mcp. Use the built-in one-tap HTTPS tunnel below (no account or PC needed) or connect Cloudflare/ngrok.",
+                        text = if (config.tunnelMode == TunnelMode.PERSISTENT_RELAY) {
+                            "Permanent Cloud Relay keeps your HTTPS /mcp URL online 24/7 — even if the phone switches networks, sleeps, or reboots, it automatically re-attaches without changing your URL."
+                        } else {
+                            "Claude.ai, ChatGPT, and remote Gemini clients require a public HTTPS URL ending in /mcp. Use Permanent Cloud Relay, Cloudflare Named Tunnel, or Tailscale Funnel so your URL never expires."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    TemporaryTunnelMigrationBanner(
+                        config = config,
+                        stats = stats,
+                        onSwitchToPermanentRelay = {
+                            onUpdateTunnel(TunnelMode.PERSISTENT_RELAY, publicUrlInput, subdomainInput)
+                        },
+                        onEnableAlwaysOnHosting = onEnableAlwaysOnHosting
                     )
 
                     // Active Tunnel / MCP URL Box
@@ -443,15 +465,26 @@ private fun ClientsAndTunnelTab(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                val durability = config.endpointDurability(stats.liveTunnelUrl)
                                 Text(
-                                    text = if (isHttpsLive) "READY TO PASTE INTO CLAUDE / CHATGPT / GEMINI" else "CURRENT MCP URL",
+                                    text = if (isHttpsLive) {
+                                        "READY TO PASTE (${durability.badge})"
+                                    } else {
+                                        "CURRENT MCP URL (${durability.badge})"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isHttpsLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (isHttpsLive && !durability.isTemporary) {
+                                        MaterialTheme.colorScheme.secondary
+                                    } else if (durability.isTemporary) {
+                                        MaterialTheme.colorScheme.tertiary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = if (stats.tunnelStatus == TunnelStatus.CONNECTING) {
-                                        "Allocating public https://*.loca.lt/mcp..."
+                                    text = if (stats.tunnelStatus == TunnelStatus.CONNECTING && config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                                        "Allocating temporary https://*.loca.lt/mcp..."
                                     } else {
                                         activeEndpoint
                                     },
@@ -485,12 +518,23 @@ private fun ClientsAndTunnelTab(
                             FilterChip(
                                 selected = config.tunnelMode == mode,
                                 onClick = { onUpdateTunnel(mode, publicUrlInput, subdomainInput) },
-                                label = { Text(mode.label) }
+                                label = { Text(mode.label) },
+                                modifier = Modifier.testTag("tunnel_mode_chip_${mode.name.lowercase()}")
                             )
                         }
                     }
 
-                    if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                    if (config.tunnelMode == TunnelMode.PERSISTENT_RELAY) {
+                        PersistentRelaySetupSection(
+                            config = config,
+                            stats = stats,
+                            isHttpsLive = isHttpsLive,
+                            onSaveRelayConfig = onUpdatePersistentRelayConfig,
+                            onRegenerateSecret = onRegeneratePersistentRelaySecret,
+                            onStopTunnel = onStopTunnel,
+                            onSaveTransportSettings = onUpdateTunnelTransportSettings
+                        )
+                    } else if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
                         Surface(
                             shape = MaterialTheme.shapes.medium,
                             color = if (config.lockServerUrl) {
@@ -639,19 +683,60 @@ private fun ClientsAndTunnelTab(
                         if (config.tunnelMode != TunnelMode.LOCAL_LAN) {
                             OutlinedTextField(
                                 value = publicUrlInput,
-                                onValueChange = { publicUrlInput = it },
-                                label = { Text("Public HTTPS Base URL") },
-                                placeholder = { Text("https://my-phone.trycloudflare.com") },
+                                onValueChange = { publicUrlInput = it.trim() },
+                                label = { Text("Permanent Public HTTPS Base URL") },
+                                placeholder = {
+                                    Text(
+                                        when (config.tunnelMode) {
+                                            TunnelMode.CLOUDFLARE -> "https://mcp.yourdomain.com"
+                                            TunnelMode.NGROK -> "https://your-static-domain.ngrok-free.app"
+                                            else -> "https://your-phone.tailnet.ts.net"
+                                        }
+                                    )
+                                },
                                 singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("permanent_public_url_input")
                             )
-                            Button(
-                                onClick = { onUpdateTunnel(config.tunnelMode, publicUrlInput, subdomainInput) },
-                                modifier = Modifier.align(Alignment.End)
+                            if (publicUrlInput.contains(".loca.lt", ignoreCase = true) ||
+                                publicUrlInput.contains(".trycloudflare.com", ignoreCase = true)
                             ) {
-                                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Save Tunnel URL")
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.errorContainer
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.perm_tunnel_temp_url_warning),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onRunSelfTest,
+                                    enabled = !isRunningSelfTest,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("verify_permanent_endpoint_btn")
+                                ) {
+                                    Text(stringResource(R.string.perm_tunnel_verify_btn))
+                                }
+                                Button(
+                                    onClick = { onUpdateTunnel(config.tunnelMode, publicUrlInput, subdomainInput) },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("save_permanent_url_btn")
+                                ) {
+                                    Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Save Permanent URL")
+                                }
                             }
                         }
                     }

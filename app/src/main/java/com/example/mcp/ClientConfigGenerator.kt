@@ -68,10 +68,14 @@ object ClientConfigGenerator {
         val mcpUrl = claudeMcpUrl(config, localIp, liveTunnelUrl)
         val hasPublicHttps = config.hasPublicHttpsUrl(liveTunnelUrl)
 
-        val httpsHint = if (hasPublicHttps) {
-            "Public HTTPS tunnel is LIVE — paste the URL below directly into the connector."
-        } else {
-            "For cloud AI (Claude.ai Web or ChatGPT), start the Built-in HTTPS Tunnel or connect on the same Wi-Fi LAN."
+        val durability = config.endpointDurability(liveTunnelUrl)
+        val httpsHint = when {
+            hasPublicHttps && !durability.isTemporary ->
+                "Permanent HTTPS endpoint is LIVE (${durability.badge}) — paste the URL below directly into the connector."
+            hasPublicHttps && durability.isTemporary ->
+                "Currently using temporary loca.lt tunnel — switch to Permanent Cloud Relay or Cloudflare Named Tunnel for 24/7 uptime."
+            else ->
+                "For cloud AI (Claude.ai Web or ChatGPT), connect a Permanent Cloud Relay / Cloudflare Named Tunnel or start the tunnel."
         }
 
         return listOf(
@@ -224,11 +228,12 @@ object ClientConfigGenerator {
     }
 
     fun tunnelCommandHint(mode: TunnelMode, port: Int): String = when (mode) {
-        TunnelMode.BUILT_IN_HTTPS -> "Runs directly on-device via built-in HTTPS reverse tunnel -> 127.0.0.1:$port"
-        TunnelMode.LOCAL_LAN -> "adb forward tcp:$port tcp:$port"
-        TunnelMode.CLOUDFLARE -> "cloudflared tunnel --url http://127.0.0.1:$port"
-        TunnelMode.NGROK -> "ngrok http $port"
-        TunnelMode.CUSTOM_E2E -> "tailscale funnel $port  # or reverse proxy -> https://your-domain/mcp"
+        TunnelMode.PERSISTENT_RELAY -> "Built-in 24/7 WSS reverse tunnel -> your permanent HTTPS cloud relay -> 127.0.0.1:$port"
+        TunnelMode.CLOUDFLARE -> "cloudflared tunnel run --token <YOUR_PERMANENT_TOKEN>  # Permanent Named Tunnel -> http://127.0.0.1:$port"
+        TunnelMode.NGROK -> "ngrok http --url=<your-static-domain>.ngrok-free.app $port"
+        TunnelMode.CUSTOM_E2E -> "tailscale funnel --bg $port  # Permanent HTTPS URL (survives restarts)"
+        TunnelMode.BUILT_IN_HTTPS -> "Temporary on-device loca.lt tunnel -> 127.0.0.1:$port (goes offline if phone stops)"
+        TunnelMode.LOCAL_LAN -> "adb reverse tcp:$port tcp:$port"
     }
 
     suspend fun runLoopbackSelfTest(
@@ -320,9 +325,14 @@ object ClientConfigGenerator {
 
             // Step 4: If a public HTTPS tunnel is configured/live, test end-to-end Claude MCP initialize over it
             val publicBase = when {
-                config.tunnelMode == TunnelMode.BUILT_IN_HTTPS && liveTunnelUrl.startsWith("https://") -> liveTunnelUrl.trimEnd('/')
-                config.tunnelMode != TunnelMode.LOCAL_LAN && config.tunnelMode != TunnelMode.BUILT_IN_HTTPS &&
-                    config.customPublicUrl.trim().startsWith("https://") -> config.customPublicUrl.trim().trimEnd('/')
+                config.tunnelMode == TunnelMode.PERSISTENT_RELAY ->
+                    liveTunnelUrl.trim().trimEnd('/').takeIf { it.startsWith("https://") }
+                        ?: config.normalizedPersistentRelayBase().takeIf { it.startsWith("https://") }.orEmpty()
+                config.tunnelMode == TunnelMode.BUILT_IN_HTTPS && liveTunnelUrl.startsWith("https://") ->
+                    liveTunnelUrl.trimEnd('/')
+                config.tunnelMode != TunnelMode.LOCAL_LAN && !config.isManagedOnDeviceTunnel() &&
+                    config.customPublicUrl.trim().startsWith("https://") ->
+                    config.customPublicUrl.trim().trimEnd('/')
                 else -> ""
             }
             val tunnelNote = if (publicBase.isNotBlank()) {
@@ -343,11 +353,12 @@ object ClientConfigGenerator {
                     testHttp.newCall(pubReq).execute().use { resp ->
                         val pubMs = (System.currentTimeMillis() - pubStart).coerceAtLeast(1L)
                         val body = resp.body?.string().orEmpty()
+                        val tempTag = if (config.isUsingTemporaryTunnel(liveTunnelUrl)) " (temp loca.lt)" else " (permanent)"
                         when {
                             resp.isSuccessful && body.contains("\"serverInfo\"") ->
-                                " | Public HTTPS OK (${pubMs}ms)"
+                                " | Public HTTPS OK$tempTag (${pubMs}ms)"
                             resp.code == 511 || body.contains("Reminder", ignoreCase = true) ->
-                                " | WARN: Relay returned splash page (use Cloudflare/ngrok or retry tunnel)"
+                                " | WARN: Relay returned splash page (switch to Permanent Cloud Relay or Cloudflare Named Tunnel)"
                             else ->
                                 " | WARN: Public tunnel HTTP ${resp.code} (${pubMs}ms) — tap Reconnect Tunnel"
                         }

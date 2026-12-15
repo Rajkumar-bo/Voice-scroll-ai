@@ -105,11 +105,38 @@ data class OAuthSecurityPolicy(
 )
 
 enum class TunnelMode(val label: String, val hint: String) {
-    BUILT_IN_HTTPS("Built-in HTTPS Tunnel", "Instant free public https://*.loca.lt URL on-device — no PC or account"),
-    LOCAL_LAN("Local Wi-Fi / ADB", "Direct http://<LAN-IP>:<port>/mcp or adb forward"),
-    CLOUDFLARE("Cloudflare Tunnel", "Expose via cloudflared quick or named HTTPS tunnel"),
-    NGROK("ngrok HTTPS", "Expose via ngrok http <port> with HTTPS termination"),
-    CUSTOM_E2E("Custom HTTPS / E2E Relay", "Use your own E2E TLS reverse proxy or Tailscale Funnel URL")
+    PERSISTENT_RELAY(
+        "Permanent Cloud Relay",
+        "24/7 permanent WSS reverse tunnel to your Cloudflare Worker / VPS domain — never expires"
+    ),
+    CLOUDFLARE(
+        "Cloudflare Named Tunnel",
+        "Permanent custom HTTPS domain via cloudflared tunnel run --token (never changes)"
+    ),
+    NGROK(
+        "ngrok Static Domain",
+        "Permanent static HTTPS domain via ngrok http --url=<your-domain>.ngrok-free.app"
+    ),
+    CUSTOM_E2E(
+        "Tailscale Funnel / HTTPS",
+        "Permanent HTTPS URL via Tailscale Funnel or your own always-on reverse proxy"
+    ),
+    BUILT_IN_HTTPS(
+        "Temporary loca.lt",
+        "Quick zero-setup https://*.loca.lt URL (temporary — goes offline if phone stops)"
+    ),
+    LOCAL_LAN(
+        "Local Wi-Fi / ADB",
+        "Direct http://<LAN-IP>:<port>/mcp or USB adb reverse (no internet relay)"
+    )
+}
+
+enum class EndpointDurability(val badge: String, val isTemporary: Boolean) {
+    PERMANENT_CLOUD_RELAY("PERMANENT RELAY", false),
+    PERMANENT_CUSTOM_HTTPS("PERMANENT HTTPS", false),
+    TEMPORARY_LOCA_LT("TEMP loca.lt", true),
+    TEMPORARY_QUICK_TUNNEL("TEMP TUNNEL", true),
+    LOCAL_LAN_ONLY("LOCAL LAN", false)
 }
 
 enum class TunnelStatus(val label: String) {
@@ -557,7 +584,7 @@ data class NetworkLatencyTelemetry(
 data class ServerConfig(
     val port: Int = 8080,
     val bindAllInterfaces: Boolean = true,
-    val continuousServerEnabled: Boolean = false,
+    val continuousServerEnabled: Boolean = true,
     val startOnBootEnabled: Boolean = true,
     val continuousAccessibilityEnabled: Boolean = false,
     val lockServerUrl: Boolean = true,
@@ -566,6 +593,8 @@ data class ServerConfig(
     val tunnelMode: TunnelMode = TunnelMode.BUILT_IN_HTTPS,
     val customPublicUrl: String = "",
     val tunnelSubdomain: String = "",
+    val persistentRelayUrl: String = "",
+    val persistentRelaySecret: String = "",
     val tokenOptimization: TokenOptimizationLevel = TokenOptimizationLevel.BALANCED,
     val readOnlyMode: Boolean = false,
     val disabledTools: Set<String> = emptySet(),
@@ -638,6 +667,39 @@ data class ServerConfig(
         )
     }
 
+    fun normalizedPersistentRelayBase(): String {
+        val raw = persistentRelayUrl.trim().trimEnd('/')
+        if (raw.isBlank()) return ""
+        val withScheme = when {
+            raw.startsWith("https://", ignoreCase = true) -> raw
+            raw.startsWith("http://", ignoreCase = true) -> raw
+            raw.startsWith("wss://", ignoreCase = true) -> "https://" + raw.removePrefix("wss://")
+            raw.startsWith("ws://", ignoreCase = true) -> "http://" + raw.removePrefix("ws://")
+            else -> "https://$raw"
+        }
+        return withScheme
+            .removeSuffix("/_relay/connect")
+            .removeSuffix("/mcp")
+            .removeSuffix("/sse")
+            .trimEnd('/')
+    }
+
+    fun persistentRelayWebSocketUrl(): String {
+        val base = normalizedPersistentRelayBase()
+        if (base.isBlank()) return ""
+        val wsBase = when {
+            base.startsWith("https://", ignoreCase = true) -> "wss://" + base.removePrefix("https://")
+            base.startsWith("http://", ignoreCase = true) -> "ws://" + base.removePrefix("http://")
+            else -> "wss://$base"
+        }
+        val token = persistentRelaySecret.trim()
+        return if (token.isNotBlank()) {
+            "$wsBase/_relay/connect?token=$token"
+        } else {
+            "$wsBase/_relay/connect"
+        }
+    }
+
     fun pinnedTunnelBaseUrl(): String {
         val cleanSub = tunnelSubdomain.trim().lowercase()
         return if (tunnelMode == TunnelMode.BUILT_IN_HTTPS && cleanSub.isNotBlank()) {
@@ -648,6 +710,12 @@ data class ServerConfig(
     }
 
     fun effectiveBaseUrl(localIp: String, liveTunnelUrl: String = ""): String {
+        if (tunnelMode == TunnelMode.PERSISTENT_RELAY) {
+            val activeRelay = liveTunnelUrl.trim().trimEnd('/')
+            if (activeRelay.startsWith("http")) return activeRelay
+            val configuredRelay = normalizedPersistentRelayBase()
+            if (configuredRelay.startsWith("http")) return configuredRelay
+        }
         val activeBuiltIn = liveTunnelUrl.trim().trimEnd('/')
         if (tunnelMode == TunnelMode.BUILT_IN_HTTPS && activeBuiltIn.startsWith("http")) {
             return activeBuiltIn
@@ -657,7 +725,11 @@ data class ServerConfig(
             if (pinned.isNotBlank()) return pinned
         }
         val trimmed = customPublicUrl.trim().trimEnd('/')
-        if (tunnelMode != TunnelMode.LOCAL_LAN && tunnelMode != TunnelMode.BUILT_IN_HTTPS && trimmed.startsWith("http")) {
+        if (tunnelMode != TunnelMode.LOCAL_LAN &&
+            tunnelMode != TunnelMode.BUILT_IN_HTTPS &&
+            tunnelMode != TunnelMode.PERSISTENT_RELAY &&
+            trimmed.startsWith("http")
+        ) {
             return trimmed
         }
         val host = if (bindAllInterfaces && localIp.isNotBlank()) localIp else "127.0.0.1"
@@ -666,11 +738,40 @@ data class ServerConfig(
 
     fun hasPublicHttpsUrl(liveTunnelUrl: String = ""): Boolean {
         return when (tunnelMode) {
+            TunnelMode.PERSISTENT_RELAY ->
+                liveTunnelUrl.trim().startsWith("https://") ||
+                    normalizedPersistentRelayBase().startsWith("https://")
             TunnelMode.BUILT_IN_HTTPS -> liveTunnelUrl.trim().startsWith("https://")
             TunnelMode.LOCAL_LAN -> false
             else -> customPublicUrl.trim().startsWith("https://")
         }
     }
+
+    fun endpointDurability(liveTunnelUrl: String = ""): EndpointDurability {
+        val candidate = effectiveBaseUrl("", liveTunnelUrl).lowercase()
+        return when (tunnelMode) {
+            TunnelMode.LOCAL_LAN -> EndpointDurability.LOCAL_LAN_ONLY
+            TunnelMode.BUILT_IN_HTTPS -> EndpointDurability.TEMPORARY_LOCA_LT
+            TunnelMode.PERSISTENT_RELAY -> when {
+                candidate.contains(".loca.lt") -> EndpointDurability.TEMPORARY_LOCA_LT
+                candidate.contains(".trycloudflare.com") -> EndpointDurability.TEMPORARY_QUICK_TUNNEL
+                normalizedPersistentRelayBase().startsWith("https://") -> EndpointDurability.PERMANENT_CLOUD_RELAY
+                else -> EndpointDurability.LOCAL_LAN_ONLY
+            }
+            TunnelMode.CLOUDFLARE, TunnelMode.NGROK, TunnelMode.CUSTOM_E2E -> when {
+                candidate.contains(".loca.lt") -> EndpointDurability.TEMPORARY_LOCA_LT
+                candidate.contains(".trycloudflare.com") -> EndpointDurability.TEMPORARY_QUICK_TUNNEL
+                customPublicUrl.trim().startsWith("https://") -> EndpointDurability.PERMANENT_CUSTOM_HTTPS
+                else -> EndpointDurability.LOCAL_LAN_ONLY
+            }
+        }
+    }
+
+    fun isUsingTemporaryTunnel(liveTunnelUrl: String = ""): Boolean =
+        endpointDurability(liveTunnelUrl).isTemporary
+
+    fun isManagedOnDeviceTunnel(): Boolean =
+        tunnelMode == TunnelMode.BUILT_IN_HTTPS || tunnelMode == TunnelMode.PERSISTENT_RELAY
 
     fun mcpEndpoint(localIp: String, liveTunnelUrl: String = ""): String =
         "${effectiveBaseUrl(localIp, liveTunnelUrl)}/mcp"

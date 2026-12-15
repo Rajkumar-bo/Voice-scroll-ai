@@ -693,4 +693,28 @@
     <string name="tunnel_backoff_preset_balanced">Balanced (1s–30s)</string>
     <string name="tunnel_backoff_preset_patient">Patient (2s–60s)</string>
     <string name="tunnel_backoff_summary">Doubles retry wait up to cap with ±%1$d%% random jitter and resets after 20s healthy uptime.</string>
+
+    <!-- Permanent Cloud Relay & Temporary loca.lt Fix -->
+    <string name="temp_tunnel_banner_title">Temporary Tunnel Detected (%1$s)</string>
+    <string name="temp_tunnel_banner_body">Temporary loca.lt and quick tunnels go offline whenever the hosting phone sleeps, restarts, or drops sockets. Switch to a Permanent Cloud Relay or Cloudflare Named Tunnel for a URL that never expires.</string>
+    <string name="temp_tunnel_switch_permanent_btn">Switch to Permanent Relay</string>
+    <string name="temp_tunnel_enable_always_on_btn">Enable 24/7 Always-On</string>
+    <string name="temp_tunnel_always_on_active">24/7 Always-On Active</string>
+    <string name="temp_tunnel_battery_btn">Unrestricted Battery</string>
+    <string name="perm_relay_url_label">Permanent Cloud Relay URL</string>
+    <string name="perm_relay_url_placeholder">https://mcp-relay.your-account.workers.dev</string>
+    <string name="perm_relay_secret_label">Relay Auth Secret</string>
+    <string name="perm_relay_copy_secret_desc">Copy relay authentication secret</string>
+    <string name="perm_relay_regen_secret_desc">Regenerate relay authentication secret</string>
+    <string name="perm_relay_connect_btn">Connect Permanent Relay</string>
+    <string name="perm_relay_reconnect_btn">Reconnect Permanent Relay</string>
+    <string name="perm_relay_connecting_btn">Connecting Relay…</string>
+    <string name="perm_relay_deploy_title">Deploy Free 24/7 Permanent Relay</string>
+    <string name="perm_relay_deploy_subtitle">Copy a ready-to-run Cloudflare Worker or Node.js relay pre-filled with your secret</string>
+    <string name="perm_relay_deploy_expand_desc">Expand or collapse permanent relay deployment templates</string>
+    <string name="perm_relay_tab_cloudflare">Cloudflare Worker (Free)</string>
+    <string name="perm_relay_tab_node">Node.js / Fly.io / VPS</string>
+    <string name="perm_relay_copy_script_btn">Copy Relay Script</string>
+    <string name="perm_tunnel_temp_url_warning">Warning: This URL uses a temporary tunnel domain (*.loca.lt or *.trycloudflare.com). Use a permanent custom domain, Cloudflare Named Tunnel, or Tailscale Funnel URL instead.</string>
+    <string name="perm_tunnel_verify_btn">Verify Endpoint</string>
 </resources>
