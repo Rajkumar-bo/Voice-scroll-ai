@@ -165,6 +165,11 @@ object ShizukuAdbBridge {
                 Log.w(TAG, "Failed to register Shizuku listeners: ${err.localizedMessage}")
             }
         }
+        runCatching {
+            rikka.shizuku.ShizukuProvider.requestBinderForNonProviderProcess(context.applicationContext)
+        }.onFailure { err ->
+            Log.w(TAG, "ShizukuProvider requestBinderForNonProviderProcess failed: ${err.localizedMessage}")
+        }
         refreshStatus(context.applicationContext, autoBindIfAuthorized = true)
     }
 
