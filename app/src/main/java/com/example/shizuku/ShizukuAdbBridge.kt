@@ -239,6 +239,20 @@ object ShizukuAdbBridge {
         return next
     }
 
+    fun testRebind(context: Context): String {
+        appContext = context.applicationContext
+        remoteBinder = null
+        val st = refreshStatus(context, autoBindIfAuthorized = false)
+        if (!st.isBinderAlive) {
+            return "Shizuku binder is dead or not running. Start Shizuku service first."
+        }
+        if (!st.isPermissionGranted) {
+            return "Shizuku permission not granted. Authorize Remote MCP in Shizuku -> Authorized apps."
+        }
+        val deferred = bindUserServiceInternal()
+        return "Re-binding Shizuku UserService IPC... check live status."
+    }
+
     fun requestPermission(context: Context): String {
         appContext = context.applicationContext
         val status = refreshStatus(context, autoBindIfAuthorized = true)

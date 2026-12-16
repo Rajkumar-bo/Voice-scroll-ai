@@ -2317,6 +2317,11 @@ class MainViewModel(
         ShizukuAdbBridge.refreshStatus(appContext, autoBindIfAuthorized = true)
     }
 
+    fun testShizukuRebind() {
+        val msg = ShizukuAdbBridge.testRebind(appContext)
+        ShizukuAdbBridge.recordActionOutput(msg)
+    }
+
     fun requestShizukuPermission() {
         val msg = ShizukuAdbBridge.requestPermission(appContext)
         ShizukuAdbBridge.recordActionOutput(msg)
