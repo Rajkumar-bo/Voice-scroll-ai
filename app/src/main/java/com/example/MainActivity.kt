@@ -103,6 +103,7 @@ import com.example.ui.screens.AccessibilityVisualizerScreen
 import com.example.ui.screens.AiAgentScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ConnectAndToolsScreen
+import com.example.ui.screens.ConnectorDiagnosticsScreen
 import com.example.ui.screens.ControlDashboardScreen
 import com.example.ui.screens.MacroRetryConfigScreen
 import com.example.ui.screens.McpPlaygroundScreen
@@ -315,6 +316,7 @@ private fun RemoteMcpAppShell(
     val cloudSyncError by vm.cloudSyncError.collectAsStateWithLifecycle()
     val loopbackTest by vm.loopbackTest.collectAsStateWithLifecycle()
     val isRunningSelfTest by vm.isRunningSelfTest.collectAsStateWithLifecycle()
+    val connectorDiagnostics by vm.connectorDiagnostics.collectAsStateWithLifecycle()
     val toolTestOutput by vm.toolTestOutput.collectAsStateWithLifecycle()
     val privacySandbox by vm.privacySandbox.collectAsStateWithLifecycle()
     val chatMessages by vm.chatMessages.collectAsStateWithLifecycle()
@@ -511,6 +513,7 @@ private fun RemoteMcpAppShell(
                 AppDestination.TELEMETRY_LOGS -> vm.closeTelemetryLogsScreen()
                 AppDestination.MACRO_RETRY_CONFIG -> vm.closeMacroRetryConfigScreen()
                 AppDestination.ACCESSIBILITY_VISUALIZER -> vm.closeAccessibilityVisualizer()
+                AppDestination.CONNECTOR_DIAGNOSTICS -> vm.closeConnectorDiagnostics()
                 else -> vm.selectDestination(AppDestination.CONTROL)
             }
         }
@@ -993,6 +996,13 @@ private fun RemoteMcpAppShell(
                             onOpenAccessibilitySettings = { launchSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
                             onBack = vm::closeAccessibilityVisualizer
                         )
+
+                        AppDestination.CONNECTOR_DIAGNOSTICS -> ConnectorDiagnosticsBranch(
+                            vm = vm,
+                            state = connectorDiagnostics,
+                            config = config,
+                            stats = stats
+                        )
                         }
                         }
                     }
@@ -1064,7 +1074,28 @@ private fun ConnectDestinationBranch(
         onToggleAutoReconnectOnWsDrop = vm::updateAutoReconnectOnWsDrop,
         onUpdateMacroRetrySettings = vm::updateMacroLatencyRetrySettings,
         onOpenMacroRetryConfig = vm::openMacroRetryConfigScreen,
+        onOpenConnectorDiagnostics = { vm.openConnectorDiagnostics() },
         onDismissToolOutput = vm::dismissToolTestOutput
+    )
+}
+
+@Composable
+private fun ConnectorDiagnosticsBranch(
+    vm: MainViewModel,
+    state: com.example.ui.ConnectorDiagnosticsUiState,
+    config: com.example.data.ServerConfig,
+    stats: com.example.data.ServerRuntimeStats
+) {
+    ConnectorDiagnosticsScreen(
+        state = state,
+        config = config,
+        stats = stats,
+        onSelectProfile = vm::selectDiagnosticsProfile,
+        onTargetUrlChange = vm::updateDiagnosticsTargetUrl,
+        onRunSimulation = vm::runConnectorHandshakeSimulation,
+        onSelectReport = vm::selectDiagnosticsReport,
+        onClearReports = vm::clearDiagnosticsReports,
+        onBack = vm::closeConnectorDiagnostics
     )
 }
 
@@ -1114,7 +1145,8 @@ private fun SecurityDestinationBranch(
         onRotateVaultKey = vm::rotateVaultMasterKey,
         onRotateAllTokens = vm::rotateAllOAuthTokens,
         onDismissOneTimeSecret = vm::dismissOneTimeClientSecret,
-        onDismissFeedback = vm::dismissSecurityFeedback
+        onDismissFeedback = vm::dismissSecurityFeedback,
+        onOpenConnectorDiagnostics = { vm.openConnectorDiagnostics() }
     )
 }
 

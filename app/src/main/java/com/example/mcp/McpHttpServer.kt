@@ -25,16 +25,19 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.net.BindException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URI
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 data class BoundServerInfo(
@@ -255,9 +258,20 @@ class McpHttpServer(
                 val method = parts[0].uppercase()
                 val rawTarget = parts[1]
                 val httpVersion = parts.getOrNull(2).orEmpty().uppercase()
-                val rawPath = rawTarget.substringBefore("?")
+                val normalizedTarget = if (
+                    rawTarget.startsWith("http://", ignoreCase = true) ||
+                    rawTarget.startsWith("https://", ignoreCase = true)
+                ) {
+                    val uri = runCatching { URI(rawTarget) }.getOrNull()
+                    val p = uri?.rawPath?.ifBlank { "/" } ?: "/"
+                    val q = uri?.rawQuery
+                    if (!q.isNullOrEmpty()) "$p?$q" else p
+                } else {
+                    rawTarget
+                }
+                val rawPath = normalizedTarget.substringBefore("?")
                 val path = if (rawPath.length > 1) rawPath.trimEnd('/') else rawPath
-                val queryParams = parseQueryString(rawTarget.substringAfter("?", ""))
+                val queryParams = parseQueryString(normalizedTarget.substringAfter("?", ""))
 
                 val headers = HashMap<String, String>(16)
                 while (true) {
@@ -276,7 +290,7 @@ class McpHttpServer(
                 }
 
                 val isChunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
-                val bodyBytes = if (isChunked) {
+                val rawBodyBytes = if (isChunked) {
                     readChunkedBody(input, lineScratch)
                 } else {
                     val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
@@ -293,6 +307,29 @@ class McpHttpServer(
                         ByteArray(0)
                     }
                 }
+                val bodyBytes = if (
+                    rawBodyBytes.isNotEmpty() &&
+                    headers["content-encoding"]?.contains("gzip", ignoreCase = true) == true
+                ) {
+                    runCatching {
+                        GZIPInputStream(ByteArrayInputStream(rawBodyBytes)).use { gz ->
+                            val out = ByteArrayOutputStream(rawBodyBytes.size * 2)
+                            val chunk = ByteArray(8192)
+                            while (true) {
+                                val r = gz.read(chunk)
+                                if (r <= 0) break
+                                if (out.size() + r > MAX_BODY_BYTES) {
+                                    out.write(chunk, 0, (MAX_BODY_BYTES - out.size()).coerceAtLeast(0))
+                                    break
+                                }
+                                out.write(chunk, 0, r)
+                            }
+                            out.toByteArray()
+                        }
+                    }.getOrDefault(rawBodyBytes)
+                } else {
+                    rawBodyBytes
+                }
                 val body = if (bodyBytes.isEmpty()) "" else String(bodyBytes, Charsets.UTF_8)
                 val connHeader = headers["connection"].orEmpty().lowercase()
                 val clientWantsKeepAlive = when {
@@ -302,11 +339,21 @@ class McpHttpServer(
                     else -> false
                 }
                 val acceptGzip = headers["accept-encoding"]?.contains("gzip", ignoreCase = true) == true
+                val hostHeader = headers["host"].orEmpty().lowercase()
                 val isReverseProxied = headers.containsKey("x-forwarded-for") ||
                     headers.containsKey("x-forwarded-host") ||
-                    headers["host"]?.contains(".loca.lt", ignoreCase = true) == true
+                    headers.containsKey("cf-ray") ||
+                    headers.containsKey("cf-connecting-ip") ||
+                    headers.containsKey("ngrok-trace-id") ||
+                    headers.containsKey("forwarded") ||
+                    headers.containsKey("via") ||
+                    hostHeader.contains(".loca.lt") ||
+                    hostHeader.contains(".trycloudflare.com") ||
+                    hostHeader.contains(".ngrok") ||
+                    hostHeader.contains(".ts.net") ||
+                    hostHeader.contains(".workers.dev")
                 // Release reverse-tunnel worker sockets immediately after each HTTP response so
-                // LocalTunnel / proxy pools never stall for 15s waiting on idle keep-alive sockets.
+                // tunnel / proxy pools never stall waiting on idle keep-alive sockets.
                 val keepAlive = clientWantsKeepAlive && !isReverseProxied &&
                     (requestsHandled + 1 < KEEP_ALIVE_MAX_REQUESTS)
 
@@ -1717,8 +1764,14 @@ class McpHttpServer(
         if (config.tunnelMode != TunnelMode.LOCAL_LAN && !config.isManagedOnDeviceTunnel() && configured.startsWith("http")) {
             return configured
         }
-        val proto = headers["x-forwarded-proto"] ?: "http"
         val host = fwdHost.ifBlank { rawHost }
+        val cfHttps = headers["cf-visitor"]?.contains("https", ignoreCase = true) == true
+        val proto = headers["x-forwarded-proto"]?.trim()?.takeIf { it.isNotBlank() }
+            ?: when {
+                cfHttps -> "https"
+                host.isNotBlank() && !isLocalOrLanHost(host) -> "https"
+                else -> "http"
+            }
         return if (host.isNotBlank()) "$proto://$host" else config.effectiveBaseUrl(stats.localIp, stats.liveTunnelUrl)
     }
 

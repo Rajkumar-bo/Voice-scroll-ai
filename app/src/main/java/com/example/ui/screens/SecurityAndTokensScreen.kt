@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
@@ -126,6 +127,7 @@ fun SecurityAndTokensScreen(
     onUpdatePolicy: ((OAuthSecurityPolicy) -> OAuthSecurityPolicy) -> Unit,
     onDismissOneTimeSecret: () -> Unit,
     onDismissFeedback: () -> Unit,
+    onOpenConnectorDiagnostics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -148,6 +150,7 @@ fun SecurityAndTokensScreen(
                 clientCount = registeredClients.size,
                 sessionCount = activeSessions.size,
                 pendingCount = pendingApprovals.size,
+                onOpenConnectorDiagnostics = onOpenConnectorDiagnostics,
                 onBack = onBack
             )
 
@@ -319,6 +322,7 @@ private fun SecurityScreenTopHeader(
     clientCount: Int,
     sessionCount: Int,
     pendingCount: Int,
+    onOpenConnectorDiagnostics: () -> Unit,
     onBack: () -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
@@ -415,6 +419,18 @@ private fun SecurityScreenTopHeader(
                         }
                     )
                 }
+            }
+            IconButton(
+                onClick = onOpenConnectorDiagnostics,
+                modifier = Modifier
+                    .press3D()
+                    .testTag("security_open_connector_diag_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Science,
+                    contentDescription = stringResource(R.string.connector_diag_open_btn),
+                    tint = MaterialTheme.colorScheme.primary
+                )
             }
         }
     }

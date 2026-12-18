@@ -24,15 +24,35 @@ class McpJsonRpcHandler(
         const val SERVER_NAME = "android-remote-control-mcp"
         const val SERVER_VERSION = "1.0.0"
 
-        // Pre-parsed once at startup so tools/list responds in <1ms without reparsing 85+ JSON schemas
+        // Pre-parsed once at startup so tools/list responds in <1ms without reparsing 85+ JSON schemas.
+        // Strips keywords rejected by strict AI connector schema validators (e.g. Gemini FunctionDeclaration).
         private val cachedToolEntries: List<Pair<com.example.data.McpToolDescriptor, JSONObject>> by lazy {
             McpToolRegistry.allTools.map { tool ->
+                val sanitizedSchema = sanitizeSchemaForUniversalClients(JSONObject(tool.inputSchemaJson))
                 tool to JSONObject().apply {
                     put("name", tool.name)
                     put("description", tool.description)
-                    put("inputSchema", JSONObject(tool.inputSchemaJson))
+                    put("inputSchema", sanitizedSchema)
                 }
             }
+        }
+
+        private fun sanitizeSchemaForUniversalClients(schema: JSONObject): JSONObject {
+            schema.remove("additionalProperties")
+            schema.remove("\$schema")
+            val props = schema.optJSONObject("properties")
+            if (props != null) {
+                val keys = props.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    props.optJSONObject(key)?.let { sanitizeSchemaForUniversalClients(it) }
+                }
+            }
+            val items = schema.optJSONObject("items")
+            if (items != null) {
+                sanitizeSchemaForUniversalClients(items)
+            }
+            return schema
         }
     }
 
@@ -101,12 +121,13 @@ class McpJsonRpcHandler(
         grantedScopes: Set<OAuthScope>?
     ): JSONObject? {
         val start = System.currentTimeMillis()
-        val id = if (request.has("id")) request.get("id") else null
+        val rawId = if (request.has("id")) request.get("id") else null
+        val id = if (rawId == null || rawId == JSONObject.NULL) null else rawId
         val method = request.optString("method", "")
         val params = request.optJSONObject("params") ?: JSONObject()
 
-        // JSON-RPC notifications have no id and expect no response payload (HTTP 202)
-        if (id == null) {
+        // JSON-RPC notifications have missing/null id or notifications/* method and expect HTTP 202 with no JSON body
+        if (id == null || method.startsWith("notifications/") || method == "initialized") {
             logProtocolCall(clientSource, method.ifBlank { "notification" }, "Notification acknowledged", start)
             return null
         }

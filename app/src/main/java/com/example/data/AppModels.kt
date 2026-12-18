@@ -720,10 +720,6 @@ data class ServerConfig(
         if (tunnelMode == TunnelMode.BUILT_IN_HTTPS && activeBuiltIn.startsWith("https://")) {
             return activeBuiltIn
         }
-        if (tunnelMode == TunnelMode.BUILT_IN_HTTPS && lockServerUrl) {
-            val pinned = pinnedTunnelBaseUrl()
-            if (pinned.isNotBlank()) return pinned
-        }
         val normalizedCustom = normalizedCustomPublicBase()
         if (tunnelMode != TunnelMode.LOCAL_LAN &&
             tunnelMode != TunnelMode.BUILT_IN_HTTPS &&

@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -162,6 +163,7 @@ fun ConnectAndToolsScreen(
     onToggleAutoReconnectOnWsDrop: (Boolean) -> Unit = {},
     onUpdateMacroRetrySettings: (Boolean, Int) -> Unit = { _, _ -> },
     onOpenMacroRetryConfig: () -> Unit = {},
+    onOpenConnectorDiagnostics: () -> Unit = {},
     onDismissToolOutput: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -295,6 +297,7 @@ fun ConnectAndToolsScreen(
                         onToggleAutoReconnectOnWsDrop = onToggleAutoReconnectOnWsDrop,
                         onUpdateMacroRetrySettings = onUpdateMacroRetrySettings,
                         onOpenMacroRetryConfig = onOpenMacroRetryConfig,
+                        onOpenConnectorDiagnostics = onOpenConnectorDiagnostics,
                         onUpdateApiKeys = onUpdateApiKeys
                     )
                     1 -> McpToolsTab(
@@ -353,6 +356,7 @@ private fun ClientsAndTunnelTab(
     onToggleAutoReconnectOnWsDrop: (Boolean) -> Unit,
     onUpdateMacroRetrySettings: (Boolean, Int) -> Unit,
     onOpenMacroRetryConfig: () -> Unit,
+    onOpenConnectorDiagnostics: () -> Unit,
     onUpdateApiKeys: (String, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
@@ -385,11 +389,15 @@ private fun ClientsAndTunnelTab(
                 isRunningSelfTest = isRunningSelfTest,
                 onRunSelfTest = onRunSelfTest,
                 onOptimizeForClaude = onOptimizeForClaude,
+                onSwitchToPermanentRelay = {
+                    onUpdateTunnel(TunnelMode.PERSISTENT_RELAY, publicUrlInput, subdomainInput)
+                },
                 onToggleAutoStartTunnel = onToggleAutoStartTunnel,
                 onToggleAutoCopyClaudeUrl = onToggleAutoCopyClaudeUrl,
                 onToggleConnectorLinkAudio = onToggleConnectorLinkAudio,
                 onToggleConnectorLinkHaptics = onToggleConnectorLinkHaptics,
-                onPreviewConnectorLinkCue = onPreviewConnectorLinkCue
+                onPreviewConnectorLinkCue = onPreviewConnectorLinkCue,
+                onOpenConnectorDiagnostics = onOpenConnectorDiagnostics
             )
         }
 
@@ -1197,6 +1205,21 @@ private fun ClientsAndTunnelTab(
                             }
                         }
                     }
+                    OutlinedButton(
+                        onClick = onOpenConnectorDiagnostics,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("connect_verify_open_diagnostics_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Science,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.connector_diag_open_btn))
+                    }
                 }
             }
         }
@@ -1940,11 +1963,13 @@ private fun ClaudeQuickConnectCard(
     isRunningSelfTest: Boolean,
     onRunSelfTest: () -> Unit,
     onOptimizeForClaude: (Boolean) -> Unit,
+    onSwitchToPermanentRelay: () -> Unit = {},
     onToggleAutoStartTunnel: (Boolean) -> Unit = {},
     onToggleAutoCopyClaudeUrl: (Boolean) -> Unit = {},
     onToggleConnectorLinkAudio: (Boolean) -> Unit = {},
     onToggleConnectorLinkHaptics: (Boolean) -> Unit = {},
-    onPreviewConnectorLinkCue: () -> Unit = {}
+    onPreviewConnectorLinkCue: () -> Unit = {},
+    onOpenConnectorDiagnostics: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var selectedClaudeTab by rememberSaveable { mutableIntStateOf(3) }
@@ -2194,6 +2219,55 @@ private fun ClaudeQuickConnectCard(
                 }
             }
 
+            if (config.isUsingTemporaryTunnel(stats.liveTunnelUrl)) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cloud_connector_localt_warning_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.gemini_loca_lt_warning_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.gemini_loca_lt_warning_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        OutlinedButton(
+                            onClick = onSwitchToPermanentRelay,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("universal_switch_permanent_relay_btn")
+                        ) {
+                            Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.gemini_loca_lt_switch_btn))
+                        }
+                    }
+                }
+            }
+
             if (!isTunnelLive) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
@@ -2366,6 +2440,22 @@ private fun ClaudeQuickConnectCard(
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.universal_mcp_verify_btn), maxLines = 1)
                 }
+            }
+
+            OutlinedButton(
+                onClick = onOpenConnectorDiagnostics,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("open_connector_diagnostics_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Science,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.connector_diag_open_btn), maxLines = 1)
             }
 
             // Auto-Start & Auto-Copy Controls
@@ -2728,7 +2818,7 @@ private fun ClaudeQuickConnectCard(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Why Claude Shows 'HTTPS Required' or 'Offline'",
+                            text = "Fix 'Trouble Connecting to This Server' (Gemini / Claude)",
                             style = MaterialTheme.typography.titleSmall
                         )
                     }
@@ -2748,23 +2838,23 @@ private fun ClaudeQuickConnectCard(
                 ) {
                     TroubleshootItem(
                         num = "1",
-                        title = "Claude says 'HTTPS is required'?",
-                        desc = "Claude.ai and Claude Mobile Connectors strictly reject http://192.168.x.x LAN links. Tap 'Enable HTTPS URL for Claude' above to get a verified https://.../mcp URL."
+                        title = "Gemini / Claude says 'We had trouble connecting to this server'?",
+                        desc = "Built-in *.loca.lt tunnels inject an HTML Tunnel Password / Reminder splash screen for cloud servers. Switch to Permanent Cloud Relay (free Cloudflare Worker template below), Cloudflare Named Tunnel, ngrok, or Tailscale Funnel."
                     )
                     TroubleshootItem(
                         num = "2",
                         title = "Use No API Key (Direct) Auth",
-                        desc = "If Claude asks for an API key or OAuth credentials, tap 'Fix & Optimize for Claude' to switch Auth Mode to No API Key (Direct) and leave API Key / OAuth fields blank."
+                        desc = "If Gemini or Claude rejects auth or asks for OAuth credentials, switch Auth Mode to No API Key (Direct) so your single /mcp URL connects with zero API keys."
                     )
                     TroubleshootItem(
                         num = "3",
-                        title = "Never use 'type: http' in Claude Desktop",
-                        desc = "Claude Desktop only supports native SSE 'url: http://.../sse' or stdio 'command: npx'. Using 'type: http' triggers schema errors and shows offline."
+                        title = "Verify Public Handshake First",
+                        desc = "Tap 'Verify Instant Connect' above — it sends real initialize, notifications/initialized, and tools/list calls over your public HTTPS URL to catch relay walls before you paste."
                     )
                     TroubleshootItem(
                         num = "4",
-                        title = "Restart Claude Desktop",
-                        desc = "Claude Desktop only reloads claude_desktop_config.json on full app launch. Completely quit Claude from system tray / dock and restart."
+                        title = "Restart Desktop Clients",
+                        desc = "Claude Desktop only reloads claude_desktop_config.json on full app launch. Completely quit and reopen it after editing config."
                     )
                 }
             }

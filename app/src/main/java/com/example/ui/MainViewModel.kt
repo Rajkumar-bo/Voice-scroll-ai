@@ -73,6 +73,9 @@ import kotlin.math.abs
 import com.example.mcp.BuiltInTunnelClient
 import com.example.mcp.ClientConfigGenerator
 import com.example.mcp.ConnectionHealthState
+import com.example.mcp.ConnectorClientProfile
+import com.example.mcp.ConnectorHandshakeSimulator
+import com.example.mcp.ConnectorSimulationReport
 import com.example.mcp.DownloadsBridgeHelper
 import com.example.mcp.LoopbackTestResult
 import com.example.mcp.McpToolExecutor
@@ -148,7 +151,8 @@ enum class AppDestination(val route: String) {
     SECURITY("security"),
     TELEMETRY_LOGS("telemetry_logs"),
     MACRO_RETRY_CONFIG("macro_retry_config"),
-    ACCESSIBILITY_VISUALIZER("accessibility_visualizer")
+    ACCESSIBILITY_VISUALIZER("accessibility_visualizer"),
+    CONNECTOR_DIAGNOSTICS("connector_diagnostics")
 }
 
 enum class PlaygroundLogLevel {
@@ -180,6 +184,14 @@ data class PrivacySandboxState(
     val restoredOutput: String = "",
     val redactionCount: Int = 0,
     val matchedLabels: Set<String> = emptySet()
+)
+
+data class ConnectorDiagnosticsUiState(
+    val selectedProfile: ConnectorClientProfile = ConnectorClientProfile.GEMINI_CUSTOM,
+    val targetUrlInput: String = "",
+    val isRunning: Boolean = false,
+    val latestReport: ConnectorSimulationReport? = null,
+    val recentReports: List<ConnectorSimulationReport> = emptyList()
 )
 
 class MainViewModel(
@@ -385,6 +397,9 @@ class MainViewModel(
 
     private val _isRunningSelfTest = MutableStateFlow(false)
     val isRunningSelfTest: StateFlow<Boolean> = _isRunningSelfTest.asStateFlow()
+
+    private val _connectorDiagnostics = MutableStateFlow(ConnectorDiagnosticsUiState())
+    val connectorDiagnostics: StateFlow<ConnectorDiagnosticsUiState> = _connectorDiagnostics.asStateFlow()
 
     private val _toolTestOutput = MutableStateFlow<Pair<String, String>?>(null)
     val toolTestOutput: StateFlow<Pair<String, String>?> = _toolTestOutput.asStateFlow()
@@ -1008,11 +1023,15 @@ class MainViewModel(
         }
     }
 
+    private fun isSecondaryDestination(dest: AppDestination): Boolean =
+        dest == AppDestination.SECURITY ||
+            dest == AppDestination.TELEMETRY_LOGS ||
+            dest == AppDestination.MACRO_RETRY_CONFIG ||
+            dest == AppDestination.ACCESSIBILITY_VISUALIZER ||
+            dest == AppDestination.CONNECTOR_DIAGNOSTICS
+
     fun selectDestination(dest: AppDestination) {
-        if (dest != AppDestination.SECURITY &&
-            dest != AppDestination.TELEMETRY_LOGS &&
-            dest != AppDestination.MACRO_RETRY_CONFIG
-        ) {
+        if (!isSecondaryDestination(dest)) {
             previousTabDestination = dest
         }
         _selectedDestination.value = dest
@@ -1023,10 +1042,7 @@ class MainViewModel(
 
     fun openSecurityScreen() {
         val current = _selectedDestination.value
-        if (current != AppDestination.SECURITY &&
-            current != AppDestination.TELEMETRY_LOGS &&
-            current != AppDestination.MACRO_RETRY_CONFIG
-        ) {
+        if (!isSecondaryDestination(current)) {
             previousTabDestination = current
         }
         _selectedDestination.value = AppDestination.SECURITY
@@ -1047,10 +1063,7 @@ class MainViewModel(
 
     fun openTelemetryLogsScreen(initialCategory: TelemetryLogCategory? = null) {
         val current = _selectedDestination.value
-        if (current != AppDestination.SECURITY &&
-            current != AppDestination.TELEMETRY_LOGS &&
-            current != AppDestination.MACRO_RETRY_CONFIG
-        ) {
+        if (!isSecondaryDestination(current)) {
             previousTabDestination = current
         }
         _selectedTelemetryLogCategory.value = initialCategory
@@ -1067,10 +1080,7 @@ class MainViewModel(
 
     fun openMacroRetryConfigScreen() {
         val current = _selectedDestination.value
-        if (current != AppDestination.SECURITY &&
-            current != AppDestination.TELEMETRY_LOGS &&
-            current != AppDestination.MACRO_RETRY_CONFIG
-        ) {
+        if (!isSecondaryDestination(current)) {
             previousTabDestination = current
         }
         _selectedDestination.value = AppDestination.MACRO_RETRY_CONFIG
@@ -1078,6 +1088,51 @@ class MainViewModel(
 
     fun closeMacroRetryConfigScreen() {
         _selectedDestination.value = previousTabDestination
+    }
+
+    fun openConnectorDiagnostics(initialProfile: ConnectorClientProfile? = null) {
+        val current = _selectedDestination.value
+        if (!isSecondaryDestination(current)) {
+            previousTabDestination = current
+        }
+        val activeUrl = config.value.universalConnectorUrl(
+            localIp = runtimeStats.value.localIp,
+            liveTunnelUrl = runtimeStats.value.liveTunnelUrl
+        )
+        _connectorDiagnostics.update { state ->
+            state.copy(
+                selectedProfile = initialProfile ?: state.selectedProfile,
+                targetUrlInput = state.targetUrlInput.ifBlank { activeUrl }
+            )
+        }
+        _selectedDestination.value = AppDestination.CONNECTOR_DIAGNOSTICS
+    }
+
+    fun closeConnectorDiagnostics() {
+        _selectedDestination.value = previousTabDestination
+    }
+
+    fun selectDiagnosticsProfile(profile: ConnectorClientProfile) {
+        _connectorDiagnostics.update { it.copy(selectedProfile = profile) }
+    }
+
+    fun updateDiagnosticsTargetUrl(url: String) {
+        _connectorDiagnostics.update { it.copy(targetUrlInput = url) }
+    }
+
+    fun clearDiagnosticsReports() {
+        _connectorDiagnostics.update { it.copy(latestReport = null, recentReports = emptyList()) }
+    }
+
+    fun selectDiagnosticsReport(reportId: String) {
+        _connectorDiagnostics.update { state ->
+            val picked = state.recentReports.firstOrNull { it.id == reportId } ?: return@update state
+            state.copy(
+                latestReport = picked,
+                selectedProfile = picked.profile,
+                targetUrlInput = picked.targetUrl
+            )
+        }
     }
 
     fun clearTelemetryEventLogs(category: TelemetryLogCategory? = null) {
@@ -3194,6 +3249,70 @@ class MainViewModel(
                 liveTunnelUrl = runtimeStats.value.liveTunnelUrl
             )
             _isRunningSelfTest.value = false
+        }
+    }
+
+    fun runConnectorHandshakeSimulation(startServerIfStopped: Boolean = false) {
+        if (_connectorDiagnostics.value.isRunning) return
+        viewModelScope.launch {
+            val currentState = _connectorDiagnostics.value
+            val currentConfig = config.value
+            val fallbackUrl = currentConfig.universalConnectorUrl(
+                localIp = runtimeStats.value.localIp,
+                liveTunnelUrl = runtimeStats.value.liveTunnelUrl
+            )
+            val resolvedUrl = currentState.targetUrlInput.trim().ifEmpty { fallbackUrl }
+            _connectorDiagnostics.update {
+                it.copy(
+                    isRunning = true,
+                    targetUrlInput = resolvedUrl
+                )
+            }
+            try {
+                if (startServerIfStopped && !runtimeStats.value.isRunning) {
+                    McpServerService.start(appContext)
+                    var attempts = 0
+                    while (!runtimeStats.value.isRunning && attempts < 25) {
+                        delay(120L)
+                        attempts++
+                    }
+                }
+                val statsNow = runtimeStats.value
+                val boundPort = statsNow.boundAddress
+                    .substringAfterLast(':', "")
+                    .toIntOrNull()
+                    ?.takeIf { it in 1..65535 }
+                    ?: currentConfig.port
+
+                val report = ConnectorHandshakeSimulator.runSimulation(
+                    targetUrl = resolvedUrl,
+                    profile = currentState.selectedProfile,
+                    config = config.value,
+                    serverRunning = statsNow.isRunning,
+                    actualBoundPort = boundPort
+                )
+
+                // Keep DataStore OAuth clients synced after ephemeral DCR/PKCE cleanup
+                withContext(Dispatchers.IO) {
+                    settingsRepo.saveOAuthClients(OAuthManager.getRegisteredClients())
+                }
+
+                _connectorDiagnostics.update { state ->
+                    val updatedHistory = (listOf(report) + state.recentReports.filterNot { it.id == report.id }).take(5)
+                    state.copy(
+                        isRunning = false,
+                        latestReport = report,
+                        recentReports = updatedHistory
+                    )
+                }
+            } catch (e: CancellationException) {
+                _connectorDiagnostics.update { it.copy(isRunning = false) }
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Connector handshake simulation error", e)
+                _connectorDiagnostics.update { it.copy(isRunning = false) }
+                _uiToastEvents.tryEmit(e.localizedMessage ?: "Connector handshake simulation failed")
+            }
         }
     }
 

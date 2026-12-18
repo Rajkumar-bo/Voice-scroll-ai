@@ -543,7 +543,11 @@ export class McpRelayHub {
     const headers = {};
     request.headers.forEach((v, k) => { headers[k] = v; });
     const buf = new Uint8Array(await request.arrayBuffer());
-    const bodyBase64 = buf.length ? btoa(String.fromCharCode(...buf)) : "";
+    let bin = "";
+    for (let i = 0; i < buf.length; i += 8192) {
+      bin += String.fromCharCode(...buf.subarray(i, i + 8192));
+    }
+    const bodyBase64 = buf.length ? btoa(bin) : "";
     const respPromise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error("Gateway timeout")); }, 45000);
       this.pending.set(id, { resolve, reject, timer });

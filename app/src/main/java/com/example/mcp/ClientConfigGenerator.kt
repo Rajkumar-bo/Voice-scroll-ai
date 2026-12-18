@@ -323,9 +323,10 @@ object ClientConfigGenerator {
                 JSONObject(body).getJSONObject("result").getJSONObject("serverInfo").optString("name", "mcp")
             }
 
-            // Step 2: Verify Claude's notifications/initialized handshake (must return 202 with clean headers)
+            // Step 2: Verify notifications/initialized handshake (including explicit id:null sent by Gemini/Python SDKs)
             val notifPayload = JSONObject().apply {
                 put("jsonrpc", "2.0")
+                put("id", JSONObject.NULL)
                 put("method", "notifications/initialized")
             }
             val notifReq = Request.Builder()
@@ -347,7 +348,7 @@ object ClientConfigGenerator {
                 }
             }
 
-            // Step 3: Verify tools/list
+            // Step 3: Verify tools/list and ensure schemas are Gemini-compatible (no additionalProperties / $schema)
             val listPayload = JSONObject().apply {
                 put("jsonrpc", "2.0")
                 put("id", 2)
@@ -363,13 +364,19 @@ object ClientConfigGenerator {
                 }
                 .post(listPayload.toString().toRequestBody("application/json".toMediaType()))
 
+            var schemaCompatWarning = ""
             val toolCount = testHttp.newCall(listReqBuilder.build()).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) 0
-                else JSONObject(body).getJSONObject("result").getJSONArray("tools").length()
+                else {
+                    if (body.contains("\"additionalProperties\"") || body.contains("\"\$schema\"")) {
+                        schemaCompatWarning = " | WARN: Tool schema contains unsupported keys"
+                    }
+                    JSONObject(body).getJSONObject("result").getJSONArray("tools").length()
+                }
             }
 
-            // Step 3b: Verify keyless Claude OAuth probe returns 404 when No API Key (Direct) mode is active
+            // Step 3b: Verify keyless OAuth probe returns 404 when No API Key (Direct) mode is active
             val keylessProbeNote = if (config.authMode == AuthMode.OPEN_LAN) {
                 val probeReq = Request.Builder()
                     .url("http://127.0.0.1:${config.port}/.well-known/oauth-protected-resource/mcp")
@@ -385,7 +392,8 @@ object ClientConfigGenerator {
                 ""
             }
 
-            // Step 4: If a public HTTPS tunnel is configured/live, test end-to-end Claude MCP initialize over it
+            // Step 4: Test public HTTPS URL exactly as a cloud AI connector (Gemini/Claude/ChatGPT) sees it
+            // — intentionally WITHOUT Bypass-Tunnel-Reminder so loca.lt interstitial blocks are caught!
             val publicMcpUrl = config.claudeHttpsMcpEndpoint(liveTunnelUrl).orEmpty()
             val tunnelNote = if (publicMcpUrl.isNotBlank()) {
                 val pubStart = System.currentTimeMillis()
@@ -393,7 +401,7 @@ object ClientConfigGenerator {
                     .url(publicMcpUrl)
                     .addHeader("Content-Type", "application/json")
                     .addHeader("Accept", "application/json, text/event-stream")
-                    .addHeader("User-Agent", "Claude-MCP-Diagnostic/1.0")
+                    .addHeader("User-Agent", "Gemini-MCP-Connector-Diagnostic/1.0")
                     .apply {
                         if (config.authMode != AuthMode.OPEN_LAN) {
                             addHeader("Authorization", "Bearer ${config.bearerToken}")
@@ -406,11 +414,15 @@ object ClientConfigGenerator {
                         val pubMs = (System.currentTimeMillis() - pubStart).coerceAtLeast(1L)
                         val body = resp.body?.string().orEmpty()
                         val tempTag = if (config.isUsingTemporaryTunnel(liveTunnelUrl)) " (temp loca.lt)" else " (permanent)"
+                        val isLocaLtWall = resp.code == 401 || resp.code == 511 ||
+                            body.contains("Reminder", ignoreCase = true) ||
+                            body.contains("Tunnel Password", ignoreCase = true) ||
+                            body.contains("localtunnel", ignoreCase = true)
                         when {
                             resp.isSuccessful && body.contains("\"serverInfo\"") ->
                                 " | Public HTTPS OK$tempTag (${pubMs}ms)"
-                            resp.code == 511 || body.contains("Reminder", ignoreCase = true) ->
-                                " | WARN: Relay returned splash page (switch to Permanent Cloud Relay or Cloudflare Named Tunnel)"
+                            isLocaLtWall ->
+                                " | WARN: *.loca.lt splash wall blocked cloud connector (HTTP ${resp.code}) — Gemini/Claude require Permanent Cloud Relay, Cloudflare Tunnel, ngrok, or Tailscale Funnel"
                             else ->
                                 " | WARN: Public tunnel HTTP ${resp.code} (${pubMs}ms) — tap Reconnect Tunnel"
                         }
@@ -419,13 +431,13 @@ object ClientConfigGenerator {
                     " | WARN: Public tunnel unreachable (${err.localizedMessage ?: "timeout"})"
                 }
             } else {
-                " | HTTP only (tap Enable HTTPS URL for Claude)"
+                " | HTTP only (start Permanent Relay or HTTPS tunnel)"
             }
 
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
             LoopbackTestResult(
-                success = !tunnelNote.contains("WARN:") && !keylessProbeNote.contains("WARN:"),
-                summary = "Claude Handshake OK ($serverName) • $toolCount tools$keylessProbeNote (${latency}ms)$tunnelNote",
+                success = !tunnelNote.contains("WARN:") && !keylessProbeNote.contains("WARN:") && schemaCompatWarning.isEmpty(),
+                summary = "MCP Handshake OK ($serverName) • $toolCount tools$keylessProbeNote (${latency}ms)$schemaCompatWarning$tunnelNote",
                 latencyMs = latency,
                 toolCount = toolCount
             )

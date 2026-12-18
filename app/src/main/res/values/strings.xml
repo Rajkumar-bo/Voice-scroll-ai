@@ -696,7 +696,7 @@
 
     <!-- Permanent Cloud Relay & Temporary loca.lt Fix -->
     <string name="temp_tunnel_banner_title">Temporary Tunnel Detected (%1$s)</string>
-    <string name="temp_tunnel_banner_body">Temporary loca.lt and quick tunnels go offline whenever the hosting phone sleeps, restarts, or drops sockets. Switch to a Permanent Cloud Relay or Cloudflare Named Tunnel for a URL that never expires.</string>
+    <string name="temp_tunnel_banner_body">Temporary loca.lt tunnels inject an HTML splash page ("Tunnel Password / Reminder") that blocks Google Gemini, Claude.ai, and ChatGPT cloud connectors ("We had trouble connecting to this server"), and go offline when the phone sleeps. Switch to Permanent Cloud Relay, Cloudflare Named Tunnel, ngrok, or Tailscale Funnel for 24/7 1-paste connection.</string>
     <string name="temp_tunnel_switch_permanent_btn">Switch to Permanent Relay</string>
     <string name="temp_tunnel_enable_always_on_btn">Enable 24/7 Always-On</string>
     <string name="temp_tunnel_always_on_active">24/7 Always-On Active</string>
@@ -723,9 +723,9 @@
     <string name="claude_nokey_banner_body">No Anthropic API key is required. Tap below to enable No-Key Direct mode and copy your MCP URL for Claude.ai, Claude Mobile, or Claude Desktop — or send a message below to run MCP tools with the built-in no-key engine.</string>
     <string name="claude_nokey_copy_btn">Copy No-Key MCP URL</string>
     <string name="claude_nokey_setup_btn">Claude Setup</string>
-    <string name="claude_nokey_auth_warn_title">Auth Mode is asking Claude for an API key / token</string>
-    <string name="claude_nokey_auth_warn_body">Current mode is %1$s, which returns HTTP 401 when Claude connects without a key. Switch to No API Key (Direct) so Claude connects immediately.</string>
-    <string name="claude_nokey_enable_btn">Enable No-Key Claude Access</string>
+    <string name="claude_nokey_auth_warn_title">Auth Mode requires a key or OAuth token</string>
+    <string name="claude_nokey_auth_warn_body">Current mode is %1$s, which returns HTTP 401 when Gemini or Claude connects without credentials. Switch to No API Key (Direct) so single-URL connectors link immediately.</string>
+    <string name="claude_nokey_enable_btn">Enable No-Key Direct Access</string>
     <string name="claude_nokey_ready_badge">No API Key (Ready)</string>
     <string name="claude_nokey_web_hint">Leave API Key and OAuth Client ID/Secret blank in Claude.ai -&gt; Settings -&gt; Connectors -&gt; Add custom connector.</string>
     <string name="claude_nokey_dashboard_btn">No-Key MCP</string>
@@ -795,4 +795,36 @@
     <string name="universal_mcp_link_haptics_subtitle">Triggers a gentle double-tap vibration on external AI connector handshake.</string>
     <string name="universal_mcp_test_cue_btn">Test Link Cue</string>
     <string name="universal_mcp_linked_client_badge">Linked: %1$s</string>
+    <string name="gemini_loca_lt_warning_title">Cloud Connectors (Gemini / Claude) Block *.loca.lt</string>
+    <string name="gemini_loca_lt_warning_body">LocalTunnel (*.loca.lt) shows a password/reminder splash page to Google Gemini &amp; cloud AI servers, causing "We had trouble connecting to this server". Switch to Permanent Cloud Relay (free Cloudflare Worker), Cloudflare Tunnel, ngrok, or Tailscale Funnel below.</string>
+    <string name="gemini_loca_lt_switch_btn">Switch to Permanent Relay</string>
+
+    <!-- Connector Handshake Diagnostics Screen -->
+    <string name="connector_diag_open_btn">Handshake Simulator</string>
+    <string name="connector_diag_open_hint">Simulate external AI connector URL parsing, OAuth 2.1 PKCE, and JSON-RPC 2.0 responses</string>
+    <string name="connector_diag_title">Connector Handshake Simulator</string>
+    <string name="connector_diag_subtitle">Verify URL parsing, OAuth 2.1 PKCE &amp; JSON-RPC 2.0 formats</string>
+    <string name="connector_diag_back_desc">Return from Connector Handshake Simulator</string>
+    <string name="connector_diag_copy_report_desc">Copy full diagnostics report</string>
+    <string name="connector_diag_report_copied">Diagnostics report copied to clipboard</string>
+    <string name="connector_diag_trace_copied">Wire trace copied to clipboard</string>
+    <string name="connector_diag_profile_header">SIMULATED AI CONNECTOR PROFILE</string>
+    <string name="connector_diag_url_header">TARGET CONNECTOR URL &amp; PARSED URI</string>
+    <string name="connector_diag_url_label">MCP Connector URL</string>
+    <string name="connector_diag_url_placeholder">https://your-relay.workers.dev/mcp</string>
+    <string name="connector_diag_clear_url_desc">Clear target URL</string>
+    <string name="connector_diag_preset_active">Active URL</string>
+    <string name="connector_diag_preset_localhost">Localhost :%1$d</string>
+    <string name="connector_diag_preset_localt">Test *.loca.lt Wall</string>
+    <string name="connector_diag_preset_bad_http">Test http:// LAN</string>
+    <string name="connector_diag_run_btn">Run Handshake Simulation</string>
+    <string name="connector_diag_start_run_btn">Start Server &amp; Run Simulation</string>
+    <string name="connector_diag_running_btn">Simulating Handshake…</string>
+    <string name="connector_diag_scorecard_title">HANDSHAKE VERIFICATION SCORECARD</string>
+    <string name="connector_diag_empty_title">Ready to Simulate External AI Connector</string>
+    <string name="connector_diag_empty_body">Tests real URI syntax &amp; *.loca.lt splash walls, RFC 9728 / OAuth 2.1 PKCE token exchange &amp; rotation, and live MCP JSON-RPC 2.0 wire formats (initialize, id:null notifications, strict Gemini schemas, tools/call &amp; -32601 errors).</string>
+    <string name="connector_diag_recent_header">RECENT SIMULATIONS (%1$d)</string>
+    <string name="connector_diag_clear_history">Clear</string>
+    <string name="connector_diag_expand_trace">Wire Trace</string>
+    <string name="connector_diag_copy_trace">Copy Trace</string>
 </resources>
