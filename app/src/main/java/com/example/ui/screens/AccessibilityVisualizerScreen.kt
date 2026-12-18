@@ -82,13 +82,17 @@ import com.example.ui.components.SignalBeacon3D
 import com.example.ui.components.matchesVisualizerFilter
 import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.Color
+import com.example.ui.components.Spatial3DPhoneMirrorCanvas
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 private enum class VisualizerPaneMode(val label: String) {
     SPLIT("Split"),
     WIREFRAME("Wireframe"),
-    TREE("Hierarchy")
+    TREE("Hierarchy"),
+    SPATIAL_3D_PHONE("3D Phone")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -355,32 +359,30 @@ fun AccessibilityVisualizerScreen(
                 }
             }
 
-            // Compact pane mode switcher + All Windows toggle
-            if (!isWide) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    VisualizerPaneMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = paneMode == mode,
-                            onClick = { paneMode = mode },
-                            modifier = Modifier.testTag("a11y_vis_pane_${mode.name.lowercase()}"),
-                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
+            // Pane mode switcher + All Windows toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                VisualizerPaneMode.entries.forEach { mode ->
                     FilterChip(
-                        selected = includeAllWindows,
-                        onClick = {
-                            includeAllWindows = !includeAllWindows
-                            onScanNow(includeAllWindows)
-                        },
-                        modifier = Modifier.testTag("a11y_vis_all_windows_chip"),
-                        label = { Text("All Win", style = MaterialTheme.typography.labelSmall) }
+                        selected = paneMode == mode,
+                        onClick = { paneMode = mode },
+                        modifier = Modifier.testTag("a11y_vis_pane_${mode.name.lowercase()}"),
+                        label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
                     )
                 }
+                Spacer(Modifier.weight(1f))
+                FilterChip(
+                    selected = includeAllWindows,
+                    onClick = {
+                        includeAllWindows = !includeAllWindows
+                        onScanNow(includeAllWindows)
+                    },
+                    modifier = Modifier.testTag("a11y_vis_all_windows_chip"),
+                    label = { Text("All Win", style = MaterialTheme.typography.labelSmall) }
+                )
             }
 
             // Main adaptive workspace
@@ -404,30 +406,49 @@ fun AccessibilityVisualizerScreen(
                         .fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Left column: Spatial wireframe + depth slider + system nav
+                    // Left column: Spatial wireframe OR 3D Phone + depth slider + system nav
                     LazyColumn(
                         modifier = Modifier
-                            .widthIn(min = 260.dp, max = 330.dp)
+                            .widthIn(min = 280.dp, max = if (paneMode == VisualizerPaneMode.SPATIAL_3D_PHONE) 430.dp else 330.dp)
                             .fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(bottom = 16.dp)
                     ) {
                         item {
-                            WireframeControlSection(
-                                telemetry = telemetry,
-                                snapshot = snapshot,
-                                nodes = nodes,
-                                selectedRefId = selectedRefId,
-                                maxNodeDepth = maxNodeDepth,
-                                maxDepthSlider = maxDepthSlider,
-                                showOnlyInteractive = activeFilter != AccessibilityNodeFilter.ALL,
-                                liveStreamEnabled = liveStreamEnabled,
-                                readOnlyMode = readOnlyMode,
-                                gestureEvents = gestureEvents,
-                                onDepthChange = { maxDepthSlider = it },
-                                onSelectNode = { selectedRefId = it.refId },
-                                onPerformSystemNav = onPerformSystemNav
-                            )
+                            if (paneMode == VisualizerPaneMode.SPATIAL_3D_PHONE) {
+                                Spatial3DPhoneSection(
+                                    telemetry = telemetry,
+                                    snapshot = snapshot,
+                                    nodes = displayedNodes,
+                                    selectedRefId = selectedRefId,
+                                    selectedNode = selectedNode,
+                                    gestureEvents = gestureEvents,
+                                    activeThoughtText = selectedNode?.let { "Targeting ${it.refId}: ${it.text.ifBlank { it.className }}" } ?: effectiveFeedback,
+                                    readOnlyMode = readOnlyMode,
+                                    onSelectNode = { selectedRefId = it.refId },
+                                    onPerformNodeAction = { ref, act ->
+                                        localBanner = null
+                                        onPerformNodeAction(ref, act)
+                                    },
+                                    onPerformSystemNav = onPerformSystemNav
+                                )
+                            } else {
+                                WireframeControlSection(
+                                    telemetry = telemetry,
+                                    snapshot = snapshot,
+                                    nodes = nodes,
+                                    selectedRefId = selectedRefId,
+                                    maxNodeDepth = maxNodeDepth,
+                                    maxDepthSlider = maxDepthSlider,
+                                    showOnlyInteractive = activeFilter != AccessibilityNodeFilter.ALL,
+                                    liveStreamEnabled = liveStreamEnabled,
+                                    readOnlyMode = readOnlyMode,
+                                    gestureEvents = gestureEvents,
+                                    onDepthChange = { maxDepthSlider = it },
+                                    onSelectNode = { selectedRefId = it.refId },
+                                    onPerformSystemNav = onPerformSystemNav
+                                )
+                            }
                         }
                     }
 
@@ -494,6 +515,27 @@ fun AccessibilityVisualizerScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 20.dp)
                 ) {
+                    if (paneMode == VisualizerPaneMode.SPATIAL_3D_PHONE) {
+                        item(key = "spatial_3d_phone_section") {
+                            Spatial3DPhoneSection(
+                                telemetry = telemetry,
+                                snapshot = snapshot,
+                                nodes = displayedNodes,
+                                selectedRefId = selectedRefId,
+                                selectedNode = selectedNode,
+                                gestureEvents = gestureEvents,
+                                activeThoughtText = selectedNode?.let { "Targeting ${it.refId}: ${it.text.ifBlank { it.className }}" } ?: effectiveFeedback,
+                                readOnlyMode = readOnlyMode,
+                                onSelectNode = { selectedRefId = it.refId },
+                                onPerformNodeAction = { ref, act ->
+                                    localBanner = null
+                                    onPerformNodeAction(ref, act)
+                                },
+                                onPerformSystemNav = onPerformSystemNav
+                            )
+                        }
+                    }
+
                     if (paneMode == VisualizerPaneMode.SPLIT || paneMode == VisualizerPaneMode.WIREFRAME) {
                         item(key = "wireframe_section") {
                             WireframeControlSection(
@@ -583,6 +625,189 @@ fun AccessibilityVisualizerScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Spatial3DPhoneSection(
+    telemetry: AccessibilityTelemetry,
+    snapshot: ScreenSnapshot?,
+    nodes: List<IndexedUiNode>,
+    selectedRefId: String?,
+    selectedNode: IndexedUiNode?,
+    gestureEvents: List<GestureVisualEvent>,
+    activeThoughtText: String?,
+    readOnlyMode: Boolean,
+    onSelectNode: (IndexedUiNode) -> Unit,
+    onPerformNodeAction: (String, String) -> Unit,
+    onPerformSystemNav: (String) -> Unit
+) {
+    var autoOrbit by rememberSaveable { mutableStateOf(true) }
+    var depthMultiplier by rememberSaveable { mutableFloatStateOf(1.0f) }
+    val primaryColor = MaterialTheme.colorScheme.primary
+
+    Floating3DDepthCard(
+        accentColor = primaryColor,
+        borderColor = primaryColor.copy(alpha = 0.45f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Smartphone,
+                        contentDescription = null,
+                        tint = primaryColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.a11y_vis_3d_replica_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = primaryColor
+                    )
+                }
+                Text(
+                    text = "${snapshot?.screenWidth ?: telemetry.screenWidth}×${snapshot?.screenHeight ?: telemetry.screenHeight}",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Text(
+                text = stringResource(R.string.a11y_vis_3d_replica_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // 3D Interactive Phone Canvas
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(380.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xFF0F172A))
+            ) {
+                Spatial3DPhoneMirrorCanvas(
+                    telemetry = telemetry,
+                    snapshot = snapshot,
+                    gestureEvents = gestureEvents,
+                    targetNodeRefId = selectedRefId,
+                    activeThoughtText = activeThoughtText,
+                    autoOrbitEnabled = autoOrbit,
+                    depthExtrusionMultiplier = depthMultiplier,
+                    onTapScreenNormalized = { nx, ny ->
+                        val sw = (snapshot?.screenWidth ?: telemetry.screenWidth).coerceAtLeast(1)
+                        val sh = (snapshot?.screenHeight ?: telemetry.screenHeight).coerceAtLeast(1)
+                        val target = nodes.firstOrNull { node ->
+                            val b = node.bounds
+                            val normL = b.left.toFloat() / sw
+                            val normT = b.top.toFloat() / sh
+                            val normR = b.right.toFloat() / sw
+                            val normB = b.bottom.toFloat() / sh
+                            nx in normL..normR && ny in normT..normB && (node.clickable || node.editable)
+                        }
+                        if (target != null) {
+                            onSelectNode(target)
+                            if (!readOnlyMode) {
+                                onPerformNodeAction(target.refId, "click")
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Controls: Auto-orbit toggle & Depth extrusion
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = autoOrbit,
+                    onClick = { autoOrbit = !autoOrbit },
+                    modifier = Modifier.testTag("a11y_3d_auto_orbit_chip"),
+                    label = { Text(stringResource(R.string.a11y_vis_3d_auto_orbit), style = MaterialTheme.typography.labelSmall) }
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.a11y_vis_3d_depth_extrusion),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = depthMultiplier,
+                        onValueChange = { depthMultiplier = it },
+                        valueRange = 0.5f..2.5f,
+                        modifier = Modifier
+                            .width(110.dp)
+                            .testTag("a11y_3d_depth_slider")
+                    )
+                }
+            }
+
+            // System navigation shortcuts
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onPerformSystemNav("back") },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .testTag("a11y_3d_nav_back"),
+                    contentPadding = PaddingValues(horizontal = 4.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Back", style = MaterialTheme.typography.labelSmall)
+                }
+                OutlinedButton(
+                    onClick = { onPerformSystemNav("home") },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .testTag("a11y_3d_nav_home"),
+                    contentPadding = PaddingValues(horizontal = 4.dp)
+                ) {
+                    Icon(Icons.Rounded.Home, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Home", style = MaterialTheme.typography.labelSmall)
+                }
+                OutlinedButton(
+                    onClick = { onPerformSystemNav("recents") },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .testTag("a11y_3d_nav_recents"),
+                    contentPadding = PaddingValues(horizontal = 4.dp)
+                ) {
+                    Icon(Icons.Rounded.Apps, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Recents", style = MaterialTheme.typography.labelSmall)
                 }
             }
         }

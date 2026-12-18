@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -49,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -64,8 +66,14 @@ import com.example.R
 import com.example.ui.theme.MonoFontFamily
 import com.example.update.ApkInstallDiagnostics
 import com.example.update.AppUpdateChecker
+import com.example.update.GitHubReleaseInfo
 import com.example.update.InstallCompatibilityStatus
+import com.example.update.OtaDownloadState
 import com.example.update.UpdateCheckState
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.graphics.Color
+import java.io.File
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -73,7 +81,11 @@ fun UpdatePromptDialog(
     updateAvailable: UpdateCheckState.UpdateAvailable,
     onDismissLater: () -> Unit,
     onSkipVersion: (String) -> Unit,
-    onViewAllUpdates: () -> Unit
+    onViewAllUpdates: () -> Unit,
+    otaDownloadState: OtaDownloadState = OtaDownloadState.Idle,
+    onDownloadAndInstall: (GitHubReleaseInfo) -> Unit = {},
+    onCancelDownload: () -> Unit = {},
+    onInstallApk: (File) -> Unit = {}
 ) {
     val context = LocalContext.current
     val release = updateAvailable.release
@@ -463,34 +475,173 @@ fun UpdatePromptDialog(
                 }
 
                 // Primary Download & Install CTA
-                Button(
-                    onClick = {
-                        val opened = AppUpdateChecker.openTrustedGitHubUrl(context, targetUrl)
-                        if (opened) {
-                            onDismissLater()
-                        } else {
-                            Toast.makeText(context, "Unable to open verified GitHub download link.", Toast.LENGTH_SHORT).show()
+                when (val dState = otaDownloadState) {
+                    is OtaDownloadState.Downloading -> {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Downloading v${release.versionName}...",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "${(dState.progress * 100).toInt()}%",
+                                        fontFamily = MonoFontFamily,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { dState.progress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    val downloadedMb = AppUpdateChecker.formatBytesMb(dState.downloadedBytes) ?: "0 MB"
+                                    val totalMb = AppUpdateChecker.formatBytesMb(dState.totalBytes) ?: sizeLabel ?: "? MB"
+                                    val speedMb = AppUpdateChecker.formatBytesMb(dState.speedBytesPerSec) ?: "0 KB"
+                                    Text(
+                                        text = "$downloadedMb / $totalMb",
+                                        fontFamily = MonoFontFamily,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "$speedMb/s",
+                                        fontFamily = MonoFontFamily,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = onCancelDownload,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(36.dp),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Text("Cancel Download", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("update_dialog_download_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CloudDownload,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (release.apkDownloadUrl != null) {
-                            "Download & Install v${release.versionName}"
-                        } else {
-                            "Open Release v${release.versionName}"
-                        },
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    }
+
+                    is OtaDownloadState.VerifyingChecksum -> {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                                Text(
+                                    text = "Verifying cryptographic SHA-256 signature...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        }
+                    }
+
+                    is OtaDownloadState.ReadyToInstall -> {
+                        Button(
+                            onClick = { onInstallApk(dState.apkFile) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("update_dialog_install_button"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF10B981)
+                            )
+                        ) {
+                            Icon(Icons.Rounded.DownloadDone, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Ready! Tap to Install v${dState.versionName}", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    is OtaDownloadState.Error -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = dState.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                            Button(
+                                onClick = { onDownloadAndInstall(release) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Retry In-App Download")
+                            }
+                        }
+                    }
+
+                    OtaDownloadState.Idle -> {
+                        Button(
+                            onClick = {
+                                if (release.apkDownloadUrl != null) {
+                                    onDownloadAndInstall(release)
+                                } else {
+                                    AppUpdateChecker.openTrustedGitHubUrl(context, targetUrl)
+                                    onDismissLater()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("update_dialog_download_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudDownload,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (release.apkDownloadUrl != null) {
+                                    "Download & Install v${release.versionName}"
+                                } else {
+                                    "Open Release v${release.versionName}"
+                                },
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
 
                 // Secondary Actions Row

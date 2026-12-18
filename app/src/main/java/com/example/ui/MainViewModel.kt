@@ -113,12 +113,16 @@ import com.example.service.ServerPersistenceHelper
 import com.example.shizuku.ShizukuAdbBridge
 import com.example.shizuku.ShizukuBridgeState
 import com.example.update.AppUpdateChecker
+import com.example.update.GitHubReleaseInfo
+import com.example.update.OtaDownloadState
+import com.example.update.OtaUpdateDownloader
 import com.example.update.UpdateCheckState
 import com.example.vfs.SandboxedVfsService
 import com.example.vfs.VfsEntry
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -137,6 +141,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 
 private const val TAG = "MainViewModel"
@@ -152,7 +157,8 @@ enum class AppDestination(val route: String) {
     TELEMETRY_LOGS("telemetry_logs"),
     MACRO_RETRY_CONFIG("macro_retry_config"),
     ACCESSIBILITY_VISUALIZER("accessibility_visualizer"),
-    CONNECTOR_DIAGNOSTICS("connector_diagnostics")
+    CONNECTOR_DIAGNOSTICS("connector_diagnostics"),
+    PLAYBOOK_FLOWCHART("playbook_flowchart")
 }
 
 enum class PlaygroundLogLevel {
@@ -363,6 +369,8 @@ class MainViewModel(
 
     private val _showUpdatePromptDialog = MutableStateFlow(false)
     val showUpdatePromptDialog: StateFlow<Boolean> = _showUpdatePromptDialog.asStateFlow()
+
+    val otaDownloadState: StateFlow<OtaDownloadState> = OtaUpdateDownloader.downloadState
 
     private var dismissedUpdateTagThisSession: String? = null
 
@@ -577,11 +585,7 @@ class MainViewModel(
             if (loaded.autoCheckUpdatesOnLaunch &&
                 (loaded.githubUpdateRepo.isNotBlank() || BuildConfig.DEFAULT_GITHUB_REPO.isNotBlank())
             ) {
-                checkForAppUpdates(
-                    repoOverride = loaded.githubUpdateRepo,
-                    tokenOverride = loaded.githubUpdateToken,
-                    isManualCheck = false
-                )
+                setContinuousUpdateChecking(true)
             }
 
             settingsRepo.configFlow.collect { latest ->
@@ -1497,6 +1501,57 @@ class MainViewModel(
         }
     }
 
+    fun downloadAndInstallUpdate(release: GitHubReleaseInfo, context: Context) {
+        val token = config.value.githubUpdateToken
+        viewModelScope.launch {
+            val apk = OtaUpdateDownloader.startDownload(context, release, token)
+            if (apk != null) {
+                OtaUpdateDownloader.installApk(context, apk)
+            }
+        }
+    }
+
+    fun cancelOtaDownload() {
+        OtaUpdateDownloader.resetState()
+    }
+
+    fun installDownloadedApk(context: Context, apkFile: File) {
+        OtaUpdateDownloader.installApk(context, apkFile)
+    }
+
+    private var continuousUpdateJob: Job? = null
+
+    fun setContinuousUpdateChecking(enabled: Boolean) {
+        continuousUpdateJob?.cancel()
+        if (!enabled) return
+        continuousUpdateJob = viewModelScope.launch {
+            while (isActive) {
+                val cfg = config.value
+                val repo = cfg.githubUpdateRepo.ifBlank { BuildConfig.DEFAULT_GITHUB_REPO }
+                val token = cfg.githubUpdateToken
+                if (repo.isNotBlank()) {
+                    val result = AppUpdateChecker.checkForUpdates(repo, token)
+                    _updateState.value = result
+                    if (result is UpdateCheckState.UpdateAvailable) {
+                        maybeTriggerUpdatePrompt(result, isManualCheck = false)
+                    }
+                    val pollDelayMs = if (result is UpdateCheckState.BuildInProgress) {
+                        20_000L
+                    } else {
+                        15 * 60 * 1000L
+                    }
+                    delay(pollDelayMs)
+                } else {
+                    delay(60_000L)
+                }
+            }
+        }
+    }
+
+    fun openPlaybookScreen() {
+        _selectedDestination.value = AppDestination.PLAYBOOK_FLOWCHART
+    }
+
     fun refreshReadiness() {
         val a11yActive = RemoteControlAccessibilityService.instance != null || isAccessibilityServiceEnabled(appContext)
         val notifActive = RemoteNotificationListenerService.instance != null || isNotificationListenerEnabled(appContext)
@@ -1696,7 +1751,7 @@ class MainViewModel(
                 val (w, h) = svc.getDisplayDimensions()
                 val px = (normX.coerceIn(0.02f, 0.98f) * w)
                 val py = (normY.coerceIn(0.02f, 0.98f) * h)
-                val ok = svc.performTap(x = px, y = py, durationMs = 90L)
+                val ok = svc.performTap(x = px, y = py, durationMs = 55L)
                 _accessibilityTestStatus.value = if (ok) {
                     "Live tap injected at (${px.toInt()}, ${py.toInt()})."
                 } else {
@@ -1907,7 +1962,7 @@ class MainViewModel(
         val svc = RemoteControlAccessibilityService.instance
         if (svc != null) {
             viewModelScope.launch {
-                val ok = svc.performTap(node.centerX.toFloat(), node.centerY.toFloat(), 75L)
+                val ok = svc.performTap(node.centerX.toFloat(), node.centerY.toFloat(), 55L)
                 _accessibilityTestStatus.value = if (ok) "Live clicked ${node.refId} (${node.text.ifBlank { node.contentDesc }})." else "Live click failed."
             }
         } else {

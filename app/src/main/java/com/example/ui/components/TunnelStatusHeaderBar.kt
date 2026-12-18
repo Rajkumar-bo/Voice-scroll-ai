@@ -194,12 +194,28 @@ fun TunnelStatusHeaderBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
+                        Emoji3DAnimated(
+                            emoji = when (effectiveHealth) {
+                                ConnectionHealthState.ONLINE -> "⚡"
+                                ConnectionHealthState.CHECKING, ConnectionHealthState.CONNECTING -> "🔄"
+                                ConnectionHealthState.DEGRADED -> "⚠️"
+                                ConnectionHealthState.ERROR -> "🔥"
+                                ConnectionHealthState.OFFLINE -> "🛡️"
+                            },
+                            size = 20.dp,
+                            fontSize = 10.sp,
+                            accentColor = statusColor
+                        )
+                        Text3DAnimated(
                             text = if (hasHttpsTunnel) "TUNNEL ${effectiveHealth.label}" else "MCP ${effectiveHealth.label}",
-                            fontFamily = MonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = statusColor,
+                            depthColor = statusColor.copy(alpha = 0.35f),
+                            highlightColor = Color.White.copy(alpha = 0.25f),
+                            layers = 2,
+                            depthStepDp = 0.7.dp,
                             maxLines = 1
                         )
                         if (probeState.lastLatencyMs != null) {

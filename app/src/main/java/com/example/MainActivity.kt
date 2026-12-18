@@ -92,6 +92,7 @@ import com.example.ui.components.CyberGrid3DBackground
 import com.example.ui.components.GestureMacroExportDialog
 import com.example.ui.components.GestureMacroRecorderDialog
 import com.example.ui.components.GestureMacroTimelineEditorDialog
+import com.example.ui.components.Icon3DAnimated
 import com.example.ui.components.OAuthTokenAlertBannerStack
 import com.example.ui.components.ProvideTilt3DSensor
 import com.example.ui.components.SafPermissionGuideSheet
@@ -108,6 +109,7 @@ import com.example.ui.screens.ControlDashboardScreen
 import com.example.ui.screens.MacroRetryConfigScreen
 import com.example.ui.screens.McpPlaygroundScreen
 import com.example.ui.screens.PrivacyAndLogsScreen
+import com.example.ui.screens.PlaybookFlowchartScreen
 import com.example.ui.screens.SecurityAndTokensScreen
 import com.example.ui.screens.TelemetryLogsScreen
 import com.example.ui.theme.RemoteMcpTheme
@@ -322,6 +324,7 @@ private fun RemoteMcpAppShell(
     val chatMessages by vm.chatMessages.collectAsStateWithLifecycle()
     val isAgentBusy by vm.isAgentBusy.collectAsStateWithLifecycle()
     val updateState by vm.updateState.collectAsStateWithLifecycle()
+    val otaDownloadState by vm.otaDownloadState.collectAsStateWithLifecycle()
     val showUpdatePrompt by vm.showUpdatePromptDialog.collectAsStateWithLifecycle()
     val selectedConnectSubTab by vm.selectedConnectSubTab.collectAsStateWithLifecycle()
     val hasAppUpdate = updateState is UpdateCheckState.UpdateAvailable
@@ -514,6 +517,7 @@ private fun RemoteMcpAppShell(
                 AppDestination.MACRO_RETRY_CONFIG -> vm.closeMacroRetryConfigScreen()
                 AppDestination.ACCESSIBILITY_VISUALIZER -> vm.closeAccessibilityVisualizer()
                 AppDestination.CONNECTOR_DIAGNOSTICS -> vm.closeConnectorDiagnostics()
+                AppDestination.PLAYBOOK_FLOWCHART -> vm.selectDestination(AppDestination.CONTROL)
                 else -> vm.selectDestination(AppDestination.CONTROL)
             }
         }
@@ -531,7 +535,11 @@ private fun RemoteMcpAppShell(
             updateAvailable = availableUpdate,
             onDismissLater = vm::dismissUpdatePrompt,
             onSkipVersion = vm::skipUpdateVersion,
-            onViewAllUpdates = vm::openUpdatesSection
+            onViewAllUpdates = vm::openUpdatesSection,
+            otaDownloadState = otaDownloadState,
+            onDownloadAndInstall = { release -> vm.downloadAndInstallUpdate(release, context) },
+            onCancelDownload = vm::cancelOtaDownload,
+            onInstallApk = { apkFile -> vm.installDownloadedApk(context, apkFile) }
         )
     }
 
@@ -885,7 +893,8 @@ private fun RemoteMcpAppShell(
                             onReconnectTunnel = vm::reconnectBuiltInTunnel,
                             onOpenTelemetryLogs = vm::openTelemetryLogsScreen,
                             onOpenMacroRetryConfig = vm::openMacroRetryConfigScreen,
-                            onEnableKeylessClaude = vm::enableKeylessClaudeAccess
+                            onEnableKeylessClaude = vm::enableKeylessClaudeAccess,
+                            onOpenPlaybookFlowchart = vm::openPlaybookScreen
                         )
 
                         AppDestination.AGENT -> AiAgentScreen(
@@ -1002,6 +1011,10 @@ private fun RemoteMcpAppShell(
                             state = connectorDiagnostics,
                             config = config,
                             stats = stats
+                        )
+
+                        AppDestination.PLAYBOOK_FLOWCHART -> PlaybookFlowchartScreen(
+                            onBack = { vm.selectDestination(AppDestination.CONTROL) }
                         )
                         }
                         }
@@ -1164,9 +1177,30 @@ private fun NavIconWithBadge(
         },
         modifier = Modifier.selected3DNavIcon(selected)
     ) {
-        Icon(
-            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-            contentDescription = stringResource(item.labelRes)
-        )
+        if (selected) {
+            Icon3DAnimated(
+                imageVector = item.selectedIcon,
+                contentDescription = stringResource(item.labelRes),
+                containerSize = 30.dp,
+                iconSize = 18.dp,
+                accentColor = MaterialTheme.colorScheme.primary,
+                secondaryColor = MaterialTheme.colorScheme.secondary,
+                showOrbitRing = true,
+                active = true,
+                phaseOffset = item.destination.ordinal * 0.8f
+            )
+        } else {
+            Icon3DAnimated(
+                imageVector = item.unselectedIcon,
+                contentDescription = stringResource(item.labelRes),
+                containerSize = 26.dp,
+                iconSize = 18.dp,
+                accentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                secondaryColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                showOrbitRing = false,
+                active = false,
+                phaseOffset = item.destination.ordinal * 0.8f
+            )
+        }
     }
 }

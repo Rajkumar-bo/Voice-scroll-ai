@@ -713,8 +713,18 @@
     <string name="perm_relay_deploy_subtitle">Copy a ready-to-run Cloudflare Worker or Node.js relay pre-filled with your secret</string>
     <string name="perm_relay_deploy_expand_desc">Expand or collapse permanent relay deployment templates</string>
     <string name="perm_relay_tab_cloudflare">Cloudflare Worker (Free)</string>
+    <string name="perm_relay_tab_wrangler">wrangler.toml</string>
+    <string name="perm_relay_tab_cli">1-Tap Deploy CLI</string>
     <string name="perm_relay_tab_node">Node.js / Fly.io / VPS</string>
     <string name="perm_relay_copy_script_btn">Copy Relay Script</string>
+    <string name="perm_relay_copy_wrangler_btn">Copy wrangler.toml</string>
+    <string name="perm_relay_copy_cli_btn">Copy 1-Tap Deploy Command</string>
+    <string name="a11y_vis_pane_3d_phone">3D Phone</string>
+    <string name="a11y_vis_3d_replica_title">3D Phone Spatial Replica</string>
+    <string name="a11y_vis_3d_replica_subtitle">Interactive 3D chassis, depth extrusion layers, mirrored gestures &amp; holographic HUD</string>
+    <string name="a11y_vis_3d_auto_orbit">Auto-Orbit</string>
+    <string name="a11y_vis_3d_depth_extrusion">Depth Extrusion</string>
+    <string name="a11y_vis_3d_reset_angle">Reset View</string>
     <string name="perm_tunnel_temp_url_warning">Warning: This URL uses a temporary tunnel domain (*.loca.lt or *.trycloudflare.com). Use a permanent custom domain, Cloudflare Named Tunnel, or Tailscale Funnel URL instead.</string>
     <string name="perm_tunnel_verify_btn">Verify Endpoint</string>
 

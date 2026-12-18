@@ -122,14 +122,19 @@ import com.example.service.VoiceMacroUiState
 import com.example.shizuku.ShizukuBridgeState
 import com.example.ui.components.AutonomousWorkflowCard
 import com.example.ui.components.DeviceScreenPreviewCard
+import com.example.ui.components.Emoji3DAnimated
 import com.example.ui.components.Floating3DDepthCard
 import com.example.ui.components.GestureMacroStudioCard
+import com.example.ui.components.Hero3DMotionShowcaseCard
+import com.example.ui.components.Icon3DAnimated
 import com.example.ui.components.LiveTunnelStatusCard
 import com.example.ui.components.MacroStatisticsDashboardCard
 import com.example.ui.components.McpCore3DOrb
 import com.example.ui.components.PhoneSearchAccessCard
+import com.example.ui.components.PlaybookQuickLauncherCard
 import com.example.ui.components.ShizukuAdbBridgeCard
 import com.example.ui.components.TermuxShellBridgeCard
+import com.example.ui.components.Text3DAnimated
 import com.example.ui.components.VfsExplorerCard
 import com.example.ui.components.WebSocketTurboDashboardWidget
 import com.example.ui.components.depthLayer3D
@@ -296,6 +301,7 @@ fun ControlDashboardScreen(
     onOpenTelemetryLogs: (TelemetryLogCategory?) -> Unit = {},
     onOpenMacroRetryConfig: () -> Unit = {},
     onEnableKeylessClaude: () -> Unit = {},
+    onOpenPlaybookFlowchart: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -310,6 +316,7 @@ fun ControlDashboardScreen(
             "device_screen_preview",
             "gesture_macro_studio",
             "macro_statistics_dashboard",
+            "playbook_flowcharts",
             "autonomous_workflows",
             "vfs_explorer",
             "phone_search_access",
@@ -320,7 +327,7 @@ fun ControlDashboardScreen(
         )
     }
     var expandedKeysCsv by rememberSaveable {
-        mutableStateOf("server_power_hero,live_tunnel_status,shizuku_adb_bridge")
+        mutableStateOf("server_power_hero,live_tunnel_status,shizuku_adb_bridge,playbook_flowcharts")
     }
     val expandedCardKeys = remember(expandedKeysCsv) {
         expandedKeysCsv.split(",").filter { it.isNotBlank() }.toSet()
@@ -367,6 +374,15 @@ fun ControlDashboardScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            item(key = "hero_3d_motion_showcase") {
+                Hero3DMotionShowcaseCard(
+                    isServerLive = stats.isRunning,
+                    onOpenPlaybook = onOpenPlaybookFlowchart,
+                    onOpenVisualizer = onOpenAccessibilityVisualizer,
+                    onOpenUpdates = onOpenUpdatesSection
+                )
+            }
+
             item(key = "account_status_bar") {
                 AccountStatusBar(
                     isSignedIn = isSignedIn,
@@ -615,6 +631,21 @@ fun ControlDashboardScreen(
                         onOpenRetryConfig = onOpenMacroRetryConfig,
                         onResetLatencyThresholds = onResetMacroLatencyThresholds,
                         onOpenLogs = onOpenTelemetryLogs
+                    )
+                }
+            }
+
+            item(key = "playbook_flowcharts") {
+                CollapsibleDashboardCard(
+                    cardKey = "playbook_flowcharts",
+                    title = "3D Flowchart Playbooks & Floating HUD",
+                    badgeText = "3D Runner",
+                    badgeColor = MaterialTheme.colorScheme.secondary,
+                    isExpanded = "playbook_flowcharts" in expandedCardKeys,
+                    onToggle = { toggleCard("playbook_flowcharts") }
+                ) {
+                    PlaybookQuickLauncherCard(
+                        onOpenFlowchart = onOpenPlaybookFlowchart
                     )
                 }
             }
@@ -899,10 +930,15 @@ private fun PinnedHeroStatusBar(
                     .size(48.dp)
                     .testTag("pinned_hero_toggle_button")
             ) {
-                Icon(
+                Icon3DAnimated(
                     imageVector = if (stats.isRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                     contentDescription = stringResource(R.string.dashboard_pinned_toggle_desc),
-                    tint = if (stats.isRunning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+                    containerSize = 34.dp,
+                    iconSize = 18.dp,
+                    accentColor = if (stats.isRunning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary,
+                    secondaryColor = MaterialTheme.colorScheme.primary,
+                    showOrbitRing = stats.isRunning,
+                    active = stats.isRunning
                 )
             }
         }
@@ -941,10 +977,43 @@ private fun CollapsibleDashboardCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
+                val cardEmoji = remember(cardKey) {
+                    when (cardKey) {
+                        "server_power_hero" -> "⚡"
+                        "live_tunnel_status" -> "🌐"
+                        "shizuku_adb_bridge" -> "🛠️"
+                        "ws_turbo_monitor" -> "📡"
+                        "device_screen_preview" -> "📱"
+                        "gesture_macro_studio" -> "🎬"
+                        "macro_statistics_dashboard" -> "📊"
+                        "playbook_flowcharts" -> "🤖"
+                        "autonomous_workflows" -> "✨"
+                        "vfs_explorer" -> "🗂️"
+                        "phone_search_access" -> "🔍"
+                        "termux_shell_bridge" -> "💻"
+                        "readiness_checklist" -> "✅"
+                        "quick_guardrails" -> "🛡️"
+                        "dashboard_app_update" -> "🚀"
+                        else -> "💎"
+                    }
+                }
+                Emoji3DAnimated(
+                    emoji = cardEmoji,
+                    size = 28.dp,
+                    fontSize = 14.sp,
+                    accentColor = badgeColor,
+                    phaseOffset = (cardKey.hashCode() and 0xFF) * 0.05f
+                )
+                Spacer(Modifier.width(9.dp))
+                Text3DAnimated(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
+                    depthColor = badgeColor.copy(alpha = 0.28f),
+                    highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    layers = 2,
+                    depthStepDp = 0.65.dp,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

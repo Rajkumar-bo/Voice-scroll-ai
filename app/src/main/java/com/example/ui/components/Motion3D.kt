@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -63,8 +64,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
@@ -147,6 +151,8 @@ fun ProvideTilt3DSensor(
 
         var filteredPitch = 0f
         var filteredRoll = 0f
+        var lastEmittedPitch = 0f
+        var lastEmittedRoll = 0f
 
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
@@ -156,10 +162,16 @@ fun ProvideTilt3DSensor(
                 // Normalize typical handheld tilt range (~5 m/s^2) into [-1, 1]
                 val targetRoll = (-x / 5.5f).coerceIn(-1f, 1f)
                 val targetPitch = ((y - 4.5f) / 5.5f).coerceIn(-1f, 1f)
-                // Low-pass filter for buttery 60fps smoothness
-                filteredRoll += (targetRoll - filteredRoll) * 0.10f
-                filteredPitch += (targetPitch - filteredPitch) * 0.10f
-                controller.updateSensor(filteredPitch, filteredRoll)
+                // Low-pass filter with micro-jitter deadband for silky 60-120fps scrolling
+                filteredRoll += (targetRoll - filteredRoll) * 0.12f
+                filteredPitch += (targetPitch - filteredPitch) * 0.12f
+                if (abs(filteredPitch - lastEmittedPitch) > 0.004f ||
+                    abs(filteredRoll - lastEmittedRoll) > 0.004f
+                ) {
+                    lastEmittedPitch = filteredPitch
+                    lastEmittedRoll = filteredRoll
+                    controller.updateSensor(filteredPitch, filteredRoll)
+                }
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -303,61 +315,79 @@ fun Floating3DDepthCard(
 ) {
     val globalTilt = LocalTilt3D.current
     val cardTilt = remember(globalTilt) { Card3DTiltState(globalTilt) }
+    val animScope = rememberCoroutineScope()
 
-    var cardSize by remember { mutableStateOf(IntSize.Zero) }
-    var targetTouchPitch by remember { mutableFloatStateOf(0f) }
-    var targetTouchRoll by remember { mutableFloatStateOf(0f) }
-    var isTouched by remember { mutableStateOf(false) }
-
-    val animTouchPitch = animateFloatAsState(
-        targetValue = targetTouchPitch,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "card3d_touch_pitch"
-    )
-    val animTouchRoll = animateFloatAsState(
-        targetValue = targetTouchRoll,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "card3d_touch_roll"
-    )
-    val animPress = animateFloatAsState(
-        targetValue = if (isTouched) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "card3d_press"
-    )
-    cardTilt.bindAnimations(animTouchPitch, animTouchRoll, animPress)
+    // Animatables read purely during draw/graphicsLayer — ZERO recompositions during scroll/touch!
+    val touchPitchAnim = remember { Animatable(0f) }
+    val touchRollAnim = remember { Animatable(0f) }
+    val pressAnim = remember { Animatable(0f) }
+    cardTilt.bindAnimations(touchPitchAnim.asState(), touchRollAnim.asState(), pressAnim.asState())
 
     val shadowSlabColor = MaterialTheme.colorScheme.surfaceContainerLowest
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .onSizeChanged { cardSize = it }
             .pointerInput(Unit) {
+                val slop = viewConfiguration.touchSlop
                 awaitPointerEventScope {
+                    var trackingId: androidx.compose.ui.input.pointer.PointerId? = null
+                    var downPos = Offset.Zero
+                    var isCancelledByScroll = false
+                    var tiltActive = false
+
+                    fun releaseTilt() {
+                        if (!tiltActive) return
+                        tiltActive = false
+                        val releaseSpec = spring<Float>(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        )
+                        animScope.launch { touchPitchAnim.animateTo(0f, releaseSpec) }
+                        animScope.launch { touchRollAnim.animateTo(0f, releaseSpec) }
+                        animScope.launch { pressAnim.animateTo(0f, releaseSpec) }
+                    }
+
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val activePointer = event.changes.firstOrNull { it.pressed }
-                        if (activePointer != null && cardSize.width > 0 && cardSize.height > 0) {
-                            isTouched = true
-                            val normX = ((activePointer.position.x / cardSize.width.toFloat()) - 0.5f) * 2f
-                            val normY = ((activePointer.position.y / cardSize.height.toFloat()) - 0.5f) * 2f
-                            if (normX.isFinite() && normY.isFinite()) {
-                                targetTouchRoll = normX.coerceIn(-1f, 1f)
-                                targetTouchPitch = (-normY).coerceIn(-1f, 1f)
+                        val active = if (trackingId == null) {
+                            event.changes.firstOrNull { it.pressed && !it.isConsumed }
+                        } else {
+                            event.changes.firstOrNull { it.id == trackingId }
+                        }
+
+                        if (active == null || !active.pressed) {
+                            trackingId = null
+                            isCancelledByScroll = false
+                            releaseTilt()
+                            continue
+                        }
+
+                        if (trackingId == null) {
+                            trackingId = active.id
+                            downPos = active.position
+                            isCancelledByScroll = false
+                            if (size.width > 0 && size.height > 0) {
+                                tiltActive = true
+                                val normX = ((active.position.x / size.width.toFloat()) - 0.5f) * 2f
+                                val normY = ((active.position.y / size.height.toFloat()) - 0.5f) * 2f
+                                if (normX.isFinite() && normY.isFinite()) {
+                                    val pressSpec = spring<Float>(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMedium
+                                    )
+                                    animScope.launch { touchRollAnim.animateTo(normX.coerceIn(-1f, 1f), pressSpec) }
+                                    animScope.launch { touchPitchAnim.animateTo((-normY).coerceIn(-1f, 1f), pressSpec) }
+                                    animScope.launch { pressAnim.animateTo(1f, pressSpec) }
+                                }
                             }
-                        } else if (isTouched) {
-                            isTouched = false
-                            targetTouchRoll = 0f
-                            targetTouchPitch = 0f
+                        } else if (!isCancelledByScroll) {
+                            val dist = hypot(active.position.x - downPos.x, active.position.y - downPos.y)
+                            // Release tilt immediately when user drags/scrolls so LazyColumn feels silky and locked-in
+                            if (active.isConsumed || dist > slop * 1.15f) {
+                                isCancelledByScroll = true
+                                releaseTilt()
+                            }
                         }
                     }
                 }
@@ -551,30 +581,30 @@ fun Modifier.depthLayer3D(
  */
 fun Modifier.entrance3D(
     index: Int = 0,
-    initialRotationX: Float = 18f,
-    initialOffsetY: Float = 36f
+    initialRotationX: Float = 10f,
+    initialOffsetY: Float = 20f
 ): Modifier = composed {
-    val progress = remember { Animatable(0f) }
+    val progress = remember { Animatable(0.45f) }
 
     LaunchedEffect(Unit) {
-        val staggerDelay = (index.coerceIn(0, 8) * 32L)
+        val staggerDelay = (index.coerceIn(0, 5) * 20L)
         if (staggerDelay > 0L) delay(staggerDelay)
         progress.animateTo(
             targetValue = 1f,
             animationSpec = spring(
                 dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow
+                stiffness = Spring.StiffnessMedium
             )
         )
     }
 
     this.graphicsLayer {
-        val p = progress.value.coerceIn(0f, 1.15f)
+        val p = progress.value.coerceIn(0f, 1.05f)
         cameraDistance = (14f * density).coerceAtLeast(8f)
         alpha = p.coerceIn(0f, 1f)
         rotationX = (1f - p) * initialRotationX
         translationY = (1f - p) * initialOffsetY
-        val scale = (0.94f + 0.06f * p).coerceIn(0.9f, 1.05f)
+        val scale = (0.96f + 0.04f * p).coerceIn(0.92f, 1.04f)
         scaleX = scale
         scaleY = scale
         transformOrigin = TransformOrigin(0.5f, 0.25f)
@@ -582,61 +612,82 @@ fun Modifier.entrance3D(
 }
 
 /**
- * Tactile 3D button/tile press physics.
- * Uses [PointerEventPass.Initial] without consuming pointer events so underlying
- * Button / IconButton / clickable onClick callbacks always fire normally.
+ * Crisp, zero-recomposition tactile 3D button/tile press physics.
+ * Uses a single [Animatable] on [PointerEventPass.Initial] without consuming pointer events,
+ * and immediately cancels press depression if the user drags past touch slop (scrolling) or
+ * if a parent scroll container consumes the gesture — so clicks feel instant and scrolling
+ * never leaves buttons stuck depressed.
  */
 fun Modifier.press3D(
-    pressScale: Float = 0.95f,
-    pressRotationX: Float = -7f,
-    pressTranslationY: Float = 4f
+    pressScale: Float = 0.955f,
+    pressRotationX: Float = -5.5f,
+    pressTranslationY: Float = 2.5f
 ): Modifier = composed {
-    var isPressed by remember { mutableStateOf(false) }
-
-    val scaleState = animateFloatAsState(
-        targetValue = if (isPressed) pressScale else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "press3d_scale"
-    )
-    val rotXState = animateFloatAsState(
-        targetValue = if (isPressed) pressRotationX else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "press3d_rotX"
-    )
-    val transYState = animateFloatAsState(
-        targetValue = if (isPressed) pressTranslationY else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "press3d_transY"
-    )
+    val pressProgress = remember { Animatable(0f) }
+    val animScope = rememberCoroutineScope()
 
     this
         .pointerInput(Unit) {
+            val slop = viewConfiguration.touchSlop
             awaitPointerEventScope {
+                var trackingId: androidx.compose.ui.input.pointer.PointerId? = null
+                var downPos = Offset.Zero
+                var depressed = false
+                var cancelledByScroll = false
+
+                fun animatePress(target: Float) {
+                    val isDown = target > 0.5f
+                    if (depressed == isDown) return
+                    depressed = isDown
+                    animScope.launch {
+                        pressProgress.animateTo(
+                            targetValue = target,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = if (isDown) Spring.StiffnessHigh else Spring.StiffnessMedium
+                            )
+                        )
+                    }
+                }
+
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
-                    val pressedNow = event.changes.any { it.pressed }
-                    if (pressedNow != isPressed) {
-                        isPressed = pressedNow
+                    val active = if (trackingId == null) {
+                        event.changes.firstOrNull { it.pressed && !it.isConsumed }
+                    } else {
+                        event.changes.firstOrNull { it.id == trackingId }
+                    }
+
+                    if (active == null || !active.pressed) {
+                        trackingId = null
+                        cancelledByScroll = false
+                        animatePress(0f)
+                        continue
+                    }
+
+                    if (trackingId == null) {
+                        trackingId = active.id
+                        downPos = active.position
+                        cancelledByScroll = false
+                        animatePress(1f)
+                    } else if (!cancelledByScroll) {
+                        val dist = hypot(active.position.x - downPos.x, active.position.y - downPos.y)
+                        if (active.isConsumed || dist > slop) {
+                            cancelledByScroll = true
+                            animatePress(0f)
+                        }
                     }
                 }
             }
         }
         .graphicsLayer {
+            val p = pressProgress.value.coerceIn(0f, 1.05f)
             cameraDistance = (12f * density).coerceAtLeast(8f)
-            val s = scaleState.value.coerceIn(0.85f, 1.15f)
+            val s = (1f + (pressScale - 1f) * p).coerceIn(0.85f, 1.15f)
             scaleX = s
             scaleY = s
-            rotationX = rotXState.value
-            translationY = transYState.value
+            rotationX = pressRotationX * p
+            translationY = pressTranslationY * p
         }
 }
 

@@ -426,7 +426,7 @@ class RemoteControlAccessibilityService : AccessibilityService() {
 
     // ==================== REMOTE TOUCH & GESTURE SIMULATION ====================
 
-    suspend fun performTap(x: Float, y: Float, durationMs: Long = 85L): Boolean {
+    suspend fun performTap(x: Float, y: Float, durationMs: Long = 55L): Boolean {
         return performTapInternal(x = x, y = y, durationMs = durationMs, emitVisual = true)
     }
 
@@ -436,12 +436,12 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         durationMs: Long,
         emitVisual: Boolean
     ): Boolean {
-        if (System.currentTimeMillis() - lastScrollEventAtMs < 95L) {
-            waitForMotionToSettle(maxWaitMs = 180L, quietWindowMs = 55L)
+        if (System.currentTimeMillis() - lastScrollEventAtMs < 60L) {
+            waitForMotionToSettle(maxWaitMs = 110L, quietWindowMs = 35L)
         }
         val cx = clampX(x)
         val cy = clampY(y)
-        val dur = durationMs.coerceIn(45L, 3000L)
+        val dur = durationMs.coerceIn(40L, 3000L)
         val path = Path().apply { moveTo(cx, cy) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
@@ -476,13 +476,13 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             strokes = listOf(GestureStrokeSpec(listOf(GesturePoint(cx, cy)), 0L, 210L)),
             durationMs = 210L
         )
-        val firstOk = performTapInternal(cx, cy, 65L, emitVisual = false)
+        val firstOk = performTapInternal(cx, cy, 50L, emitVisual = false)
         if (!firstOk) {
             AppStateRegistry.completeGestureVisualEvent(visualId, false)
             return false
         }
-        delay(75L)
-        val secondOk = performTapInternal(cx, cy, 65L, emitVisual = false)
+        delay(55L)
+        val secondOk = performTapInternal(cx, cy, 50L, emitVisual = false)
         AppStateRegistry.completeGestureVisualEvent(visualId, secondOk)
         return secondOk
     }
@@ -1626,28 +1626,30 @@ class RemoteControlAccessibilityService : AccessibilityService() {
 
         val ok = if (bestScrollable != null) {
             val (node, bounds, _) = bestScrollable
-            if (node.performAction(action)) {
+            // Prefer a smooth axis-locked touch swipe inside the container bounds so scrolling glides
+            // with natural deceleration rather than jumping abruptly a full page.
+            val cx = bounds.centerX().toFloat()
+            val cy = bounds.centerY().toFloat()
+            val padY = (bounds.height() * 0.20f).coerceAtLeast(48f)
+            val padX = (bounds.width() * 0.18f).coerceAtLeast(48f)
+            val swipeOk = when (dir) {
+                "up", "backward" -> performSwipe(cx, bounds.top + padY, cx, bounds.bottom - padY, 290L)
+                "left" -> performSwipe(bounds.right - padX, cy, bounds.left + padX, cy, 270L)
+                "right" -> performSwipe(bounds.left + padX, cy, bounds.right - padX, cy, 270L)
+                else -> performSwipe(cx, bounds.bottom - padY, cx, bounds.top + padY, 290L)
+            }
+            if (swipeOk) {
                 true
             } else {
-                // Many Chrome WebViews reject ACTION_SCROLL_FORWARD; fall back to real touch swipe inside its bounds
-                val cx = bounds.centerX().toFloat()
-                val cy = bounds.centerY().toFloat()
-                val padY = (bounds.height() * 0.22f).coerceAtLeast(40f)
-                val padX = (bounds.width() * 0.22f).coerceAtLeast(40f)
-                when (dir) {
-                    "up", "backward" -> performSwipe(cx, bounds.top + padY, cx, bounds.bottom - padY, 340L)
-                    "left" -> performSwipe(bounds.right - padX, cy, bounds.left + padX, cy, 320L)
-                    "right" -> performSwipe(bounds.left + padX, cy, bounds.right - padX, cy, 320L)
-                    else -> performSwipe(cx, bounds.bottom - padY, cx, bounds.top + padY, 340L)
-                }
+                node.performAction(action)
             }
         } else {
-            // No explicit scrollable flagged (common in Chrome Custom Tabs / WebView): swipe the main viewport
+            // No explicit scrollable flagged (common in Chrome Custom Tabs / WebView): smooth viewport swipe
             when (dir) {
-                "up", "backward" -> performSwipe(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.78f, 340L)
-                "left" -> performSwipe(w * 0.85f, h * 0.5f, w * 0.15f, h * 0.5f, 320L)
-                "right" -> performSwipe(w * 0.15f, h * 0.5f, w * 0.85f, h * 0.5f, 320L)
-                else -> performSwipe(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.30f, 340L)
+                "up", "backward" -> performSwipe(w * 0.5f, h * 0.28f, w * 0.5f, h * 0.78f, 290L)
+                "left" -> performSwipe(w * 0.84f, h * 0.5f, w * 0.16f, h * 0.5f, 270L)
+                "right" -> performSwipe(w * 0.16f, h * 0.5f, w * 0.84f, h * 0.5f, 270L)
+                else -> performSwipe(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.28f, 290L)
             }
         }
         AppStateRegistry.completeGestureVisualEvent(scrollVisualId, ok)

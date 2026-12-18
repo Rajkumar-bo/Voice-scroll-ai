@@ -241,11 +241,24 @@ internal fun PersistentRelaySetupSection(
     var selectedTemplateTab by rememberSaveable { mutableIntStateOf(0) }
 
     val activeScript = remember(selectedTemplateTab, relaySecretInput) {
-        if (selectedTemplateTab == 0) {
-            PersistentRelayTemplates.cloudflareWorkerScript(relaySecretInput)
-        } else {
-            PersistentRelayTemplates.nodeRelayScript(relaySecretInput)
+        when (selectedTemplateTab) {
+            0 -> PersistentRelayTemplates.cloudflareWorkerScript(relaySecretInput)
+            1 -> PersistentRelayTemplates.cloudflareWranglerToml()
+            2 -> PersistentRelayTemplates.cloudflareDeployCli()
+            else -> PersistentRelayTemplates.nodeRelayScript(relaySecretInput)
         }
+    }
+    val copyButtonLabel = when (selectedTemplateTab) {
+        0 -> stringResource(R.string.perm_relay_copy_script_btn)
+        1 -> stringResource(R.string.perm_relay_copy_wrangler_btn)
+        2 -> stringResource(R.string.perm_relay_copy_cli_btn)
+        else -> stringResource(R.string.perm_relay_copy_script_btn)
+    }
+    val copyFeedbackLabel = when (selectedTemplateTab) {
+        0 -> "Cloudflare Worker Relay (worker.js)"
+        1 -> "Cloudflare Config (wrangler.toml)"
+        2 -> "Cloudflare 1-Tap Deploy Command"
+        else -> "Node.js Relay (relay-server.mjs)"
     }
 
     Column(
@@ -465,6 +478,18 @@ internal fun PersistentRelaySetupSection(
                             FilterChip(
                                 selected = selectedTemplateTab == 1,
                                 onClick = { selectedTemplateTab = 1 },
+                                label = { Text(stringResource(R.string.perm_relay_tab_wrangler)) },
+                                modifier = Modifier.testTag("perm_relay_tab_wrangler")
+                            )
+                            FilterChip(
+                                selected = selectedTemplateTab == 2,
+                                onClick = { selectedTemplateTab = 2 },
+                                label = { Text(stringResource(R.string.perm_relay_tab_cli)) },
+                                modifier = Modifier.testTag("perm_relay_tab_cli")
+                            )
+                            FilterChip(
+                                selected = selectedTemplateTab == 3,
+                                onClick = { selectedTemplateTab = 3 },
                                 label = { Text(stringResource(R.string.perm_relay_tab_node)) },
                                 modifier = Modifier.testTag("perm_relay_tab_node")
                             )
@@ -476,7 +501,7 @@ internal fun PersistentRelaySetupSection(
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                         ) {
                             Text(
-                                text = activeScript.lines().take(12).joinToString("\n") + "\n// … (tap Copy Relay Script for full code)",
+                                text = activeScript.lines().take(12).joinToString("\n") + "\n// … (tap button below to copy full content)",
                                 fontFamily = MonoFontFamily,
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -490,7 +515,7 @@ internal fun PersistentRelaySetupSection(
                             onClick = {
                                 copyText(
                                     context,
-                                    if (selectedTemplateTab == 0) "Cloudflare Worker Relay (worker.js)" else "Node.js Relay (relay-server.mjs)",
+                                    copyFeedbackLabel,
                                     activeScript
                                 )
                             },
@@ -505,7 +530,7 @@ internal fun PersistentRelaySetupSection(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.perm_relay_copy_script_btn))
+                            Text(copyButtonLabel)
                         }
                     }
                 }

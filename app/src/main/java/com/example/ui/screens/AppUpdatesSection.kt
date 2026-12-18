@@ -71,9 +71,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
+import com.example.R
 import com.example.data.ServerConfig
 import com.example.ui.components.ApkInstallDiagnosticsCard
+import com.example.ui.components.Emoji3DAnimated
 import com.example.ui.components.Floating3DDepthCard
+import com.example.ui.components.Icon3DAnimated
+import com.example.ui.components.Media3DAnimatedFrame
+import com.example.ui.components.Text3DAnimated
 import com.example.ui.components.card3DDepth
 import com.example.ui.components.depthLayer3D
 import com.example.ui.components.entrance3D
@@ -84,6 +89,11 @@ import com.example.update.AppUpdateChecker
 import com.example.update.GitHubReleaseInfo
 import com.example.update.InstallCompatibilityStatus
 import com.example.update.UpdateCheckState
+import com.example.update.VersionPackageZipExporter
+import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 
 @Composable
 fun AppUpdatesTab(
@@ -137,6 +147,55 @@ fun AppUpdatesTab(
         // 1b. 3D APK Install & Signing Diagnostics Card
         item {
             ApkInstallDiagnosticsCard()
+        }
+
+        // 1c. 3D Shield Security & Version Media Showcase
+        item {
+            Media3DAnimatedFrame(
+                drawableResId = R.drawable.img_3d_media_shield,
+                contentDescription = "3D crystal security shield for verified OTA releases",
+                height = 128.dp,
+                cornerRadius = 20.dp,
+                accentColor = MaterialTheme.colorScheme.secondary,
+                secondaryColor = MaterialTheme.colorScheme.primary
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text3DAnimated(
+                            text = "Verified 3D OTA Shield",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = androidx.compose.ui.graphics.Color.White,
+                            depthColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f),
+                            layers = 2,
+                            depthStepDp = 0.9.dp
+                        )
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME} • SHA-256 Verified Releases",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 11.sp,
+                            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f)
+                        )
+                    }
+                    Emoji3DAnimated(
+                        emoji = "📦",
+                        size = 34.dp,
+                        fontSize = 16.sp,
+                        accentColor = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            }
+        }
+
+        // 1d. Version Package & ZIP Export Card
+        item {
+            VersionZipExportCard()
         }
 
         // 2. Recent GitHub Releases History (when metadata fetched)
@@ -1350,3 +1409,208 @@ fun DashboardAppUpdateCard(
         }
     }
 }
+
+@Composable
+fun VersionZipExportCard(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isExporting by remember { mutableStateOf(false) }
+    var exportedBundle by remember { mutableStateOf<VersionPackageZipExporter.ExportedVersionBundle?>(null) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    Floating3DDepthCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("version_zip_export_card"),
+        shape = MaterialTheme.shapes.large,
+        cornerRadius = 20.dp,
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        borderColor = if (exportedBundle != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
+        accentColor = if (exportedBundle != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+        tiltMultiplier = 0.85f
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon3DAnimated(
+                        imageVector = Icons.Rounded.FolderZip,
+                        contentDescription = null,
+                        containerSize = 38.dp,
+                        iconSize = 20.dp,
+                        accentColor = MaterialTheme.colorScheme.secondary,
+                        secondaryColor = MaterialTheme.colorScheme.primary,
+                        showOrbitRing = isExporting,
+                        active = true
+                    )
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text3DAnimated(
+                                text = "Version ZIP Bundler",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                layers = 2,
+                                depthStepDp = 0.8.dp
+                            )
+                            Emoji3DAnimated(
+                                emoji = "🚀",
+                                size = 24.dp,
+                                fontSize = 12.sp,
+                                accentColor = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        Text(
+                            text = "Remote MCP v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Text(
+                        text = "APK + ZIP",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = "Push the active app APK into a standalone version ZIP archive containing base.apk, version_manifest.json, and SHA-256 integrity checksums for version distribution.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            exportedBundle?.let { bundle ->
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Archive Ready: ${bundle.zipFile.name}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+
+                        Text(
+                            text = "Size: ${AppUpdateChecker.formatBytesMb(bundle.sizeBytes)} • SHA-256: ${bundle.sha256Checksum.take(16)}...",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            errorMessage?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        isExporting = true
+                        errorMessage = null
+                        scope.launch {
+                            val res = VersionPackageZipExporter.createCurrentVersionZip(context)
+                            isExporting = false
+                            res.onSuccess { bundle ->
+                                exportedBundle = bundle
+                                Toast.makeText(context, "Version ZIP created successfully!", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                errorMessage = "Export failed: ${err.message}"
+                            }
+                        }
+                    },
+                    enabled = !isExporting,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .press3D()
+                        .testTag("export_version_zip_button")
+                ) {
+                    if (isExporting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Zipping APK...")
+                    } else {
+                        Icon(Icons.Rounded.FolderZip, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (exportedBundle == null) "Push APK to Version ZIP" else "Re-build ZIP")
+                    }
+                }
+
+                if (exportedBundle != null) {
+                    OutlinedButton(
+                        onClick = {
+                            exportedBundle?.zipFile?.let { zip ->
+                                VersionPackageZipExporter.shareVersionZip(context, zip)
+                            }
+                        },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .press3D()
+                            .testTag("share_version_zip_button")
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Share ZIP")
+                    }
+                }
+            }
+        }
+    }
+}
+

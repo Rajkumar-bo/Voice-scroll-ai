@@ -386,4 +386,30 @@ object AppStateRegistry {
             )
         }
     }
+
+    private val _isAutomationPaused = MutableStateFlow(false)
+    val isAutomationPaused: StateFlow<Boolean> = _isAutomationPaused.asStateFlow()
+
+    fun toggleAutomationPaused(): Boolean {
+        _isAutomationPaused.update { !it }
+        return _isAutomationPaused.value
+    }
+
+    fun setAutomationPaused(paused: Boolean) {
+        _isAutomationPaused.value = paused
+    }
+
+    private val _activeHudThought = MutableStateFlow<String?>(null)
+    val activeHudThought: StateFlow<String?> = _activeHudThought.asStateFlow()
+
+    fun setHudThought(thought: String?) {
+        _activeHudThought.value = thought
+    }
+
+    private val _isFloatingHudActive = MutableStateFlow(false)
+    val isFloatingHudActive: StateFlow<Boolean> = _isFloatingHudActive.asStateFlow()
+
+    fun setFloatingHudActive(active: Boolean) {
+        _isFloatingHudActive.value = active
+    }
 }

@@ -119,6 +119,7 @@ fun DeviceScreenPreviewCard(
 ) {
     var showOverlay by remember { mutableStateOf(true) }
     var showNodeBounds by remember { mutableStateOf(true) }
+    var show3DPhoneReplica by remember { mutableStateOf(false) }
     val latestEvent = gestureEvents.firstOrNull()
     val hasActiveGesture = gestureEvents.any {
         it.status == GestureVisualStatus.ACTIVE ||
@@ -287,14 +288,55 @@ fun DeviceScreenPreviewCard(
                     },
                     label = { Text("Live On-Screen Overlay", style = MaterialTheme.typography.labelMedium) }
                 )
+                FilterChip(
+                    selected = show3DPhoneReplica,
+                    onClick = { show3DPhoneReplica = !show3DPhoneReplica },
+                    modifier = Modifier
+                        .press3D()
+                        .testTag("toggle_3d_phone_replica_chip"),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.PhoneAndroid,
+                            contentDescription = "Toggle interactive 3D spatial phone replica",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text("3D Phone Replica", style = MaterialTheme.typography.labelMedium) }
+                )
             }
 
             // Centered 3D Device Screen Preview Canvas + Live Gesture Overlay
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            if (show3DPhoneReplica) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                        .depthLayer3D(
+                            elevationLevel = 2.4f,
+                            castShadowColor = accentColor,
+                            cornerRadius = 22.dp
+                        )
+                        .testTag("dashboard_3d_phone_canvas_container")
+                ) {
+                    Spatial3DPhoneMirrorCanvas(
+                        telemetry = telemetry,
+                        snapshot = snapshot,
+                        gestureEvents = gestureEvents,
+                        targetNodeRefId = snapshot?.nodes?.firstOrNull { it.clickable }?.refId,
+                        activeThoughtText = latestEvent?.label,
+                        autoOrbitEnabled = true,
+                        depthExtrusionMultiplier = 1.6f,
+                        onTapScreenNormalized = onPreviewTap,
+                        onSwipeScreenNormalized = onPreviewSwipe,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                 DeviceScreenPreviewCanvas(
                     telemetry = telemetry,
                     snapshot = snapshot,
@@ -414,6 +456,7 @@ fun DeviceScreenPreviewCard(
                     }
                 }
             }
+        }
 
             // Live Screen Interaction Studio (Direct Zero-Vision UI Automation)
             Surface(
@@ -743,10 +786,12 @@ fun DeviceScreenPreviewCanvas(
                 }
                 .pointerInput(onTapNormalized, onSwipeNormalized) {
                     if (onTapNormalized == null && onSwipeNormalized == null) return@pointerInput
+                    val slop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val startPos = down.position
                         var lastPos = startPos
+                        var isSwiping = false
                         liveDragStart = startPos
                         liveDragCurrent = startPos
                         while (true) {
@@ -754,6 +799,11 @@ fun DeviceScreenPreviewCanvas(
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             lastPos = change.position
                             liveDragCurrent = lastPos
+                            val distSoFar = hypot(lastPos.x - startPos.x, lastPos.y - startPos.y)
+                            if (distSoFar > slop) {
+                                isSwiping = true
+                                change.consume()
+                            }
                             if (!change.pressed) break
                         }
                         val w = size.width.coerceAtLeast(1).toFloat()
@@ -761,8 +811,8 @@ fun DeviceScreenPreviewCanvas(
                         val dx = lastPos.x - startPos.x
                         val dy = lastPos.y - startPos.y
                         val distPx = hypot(dx, dy)
-                        val swipeThresholdPx = 22.dp.toPx()
-                        if (distPx >= swipeThresholdPx && onSwipeNormalized != null) {
+                        val swipeThresholdPx = maxOf(slop * 1.4f, 18.dp.toPx())
+                        if (isSwiping && distPx >= swipeThresholdPx && onSwipeNormalized != null) {
                             onSwipeNormalized(
                                 (startPos.x / w).coerceIn(0.02f, 0.98f),
                                 (startPos.y / h).coerceIn(0.02f, 0.98f),

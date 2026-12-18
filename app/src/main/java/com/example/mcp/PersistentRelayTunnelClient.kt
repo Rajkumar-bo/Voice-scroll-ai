@@ -591,6 +591,33 @@ export class McpRelayHub {
         """.trimIndent()
     }
 
+    fun cloudflareWranglerToml(projectName: String = "remote-mcp-relay"): String {
+        return """
+# Cloudflare Worker configuration for 24/7 Permanent Remote MCP Relay
+name = "$projectName"
+main = "worker.js"
+compatibility_date = "2024-04-01"
+
+[durable_objects]
+bindings = [
+  { name = "RELAY_HUB", class_name = "McpRelayHub" }
+]
+
+[[migrations]]
+tag = "v1"
+new_classes = ["McpRelayHub"]
+""".trimIndent()
+    }
+
+    fun cloudflareDeployCli(projectName: String = "remote-mcp-relay"): String {
+        return """
+# 1-Tap Terminal Command to deploy your 24/7 Permanent Cloudflare MCP Relay:
+# 1) Save worker.js and wrangler.toml in a new folder
+# 2) Run:
+npx wrangler deploy
+""".trimIndent()
+    }
+
     fun nodeRelayScript(relaySecret: String): String {
         val safeSecret = relaySecret.trim().ifBlank { "CHANGE_ME_RELAY_SECRET" }
         return """

@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -84,7 +85,13 @@ import com.example.data.GestureMacro
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
 import com.example.data.ToolCallTrace
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import com.example.ui.components.AiNeural3DSphere
+import com.example.ui.components.Emoji3DAnimated
+import com.example.ui.components.Icon3DAnimated
+import com.example.ui.components.Text3DAnimated
 import com.example.ui.components.card3DDepth
 import com.example.ui.components.entrance3D
 import com.example.ui.components.floating3D
@@ -236,16 +243,37 @@ fun AiAgentScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            AiNeural3DSphere(
-                                isActive = isBusy,
+                            Box(
                                 modifier = Modifier
                                     .size(44.dp)
-                                    .floating3D(amplitudeDp = 3.dp, maxRotationDeg = 5f)
-                            )
-                            Text(
-                                text = "On-Device MCP AI Agent",
-                                style = MaterialTheme.typography.titleMedium
-                            )
+                                    .floating3D(amplitudeDp = 3.dp, maxRotationDeg = 7f)
+                                    .clip(CircleShape)
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.img_3d_emoji_robot),
+                                    contentDescription = "3D AI Agent Robot",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text3DAnimated(
+                                    text = "On-Device MCP AI Agent",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    layers = 2,
+                                    depthStepDp = 0.8.dp
+                                )
+                                Emoji3DAnimated(
+                                    emoji = "✨",
+                                    size = 24.dp,
+                                    fontSize = 12.sp,
+                                    accentColor = MaterialTheme.colorScheme.secondary
+                                )
+                            }
                         }
                         Row {
                             IconButton(
@@ -257,20 +285,30 @@ fun AiAgentScreen(
                                     .press3D()
                                     .testTag("add_macro_button")
                             ) {
-                                Icon(
+                                Icon3DAnimated(
                                     imageVector = Icons.Rounded.Add,
                                     contentDescription = "Save cloud automation macro",
-                                    tint = MaterialTheme.colorScheme.primary
+                                    containerSize = 30.dp,
+                                    iconSize = 18.dp,
+                                    accentColor = MaterialTheme.colorScheme.primary,
+                                    showOrbitRing = false,
+                                    active = false
                                 )
                             }
                             IconButton(
                                 onClick = onClearChat,
-                                modifier = Modifier.testTag("clear_chat_button")
+                                modifier = Modifier
+                                    .press3D()
+                                    .testTag("clear_chat_button")
                             ) {
-                                Icon(
+                                Icon3DAnimated(
                                     imageVector = Icons.Rounded.DeleteSweep,
                                     contentDescription = "Reset conversation",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    containerSize = 30.dp,
+                                    iconSize = 18.dp,
+                                    accentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    showOrbitRing = false,
+                                    active = false
                                 )
                             }
                         }
