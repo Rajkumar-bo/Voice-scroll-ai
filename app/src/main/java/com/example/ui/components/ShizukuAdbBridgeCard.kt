@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AssistChip
@@ -63,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,6 +81,9 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.shizuku.ShizukuBridgeState
 import com.example.ui.theme.MonoFontFamily
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun ShizukuAdbBridgeCard(
@@ -87,6 +92,7 @@ fun ShizukuAdbBridgeCard(
     onRequestPermission: () -> Unit,
     onOpenShizukuApp: () -> Unit,
     onRefreshStatus: () -> Unit,
+    onTestRebind: () -> Unit = {},
     onBoostPermissions: () -> Unit,
     onQuickInspect: (String) -> Unit,
     onRunShellCommand: (String) -> Unit,
@@ -274,6 +280,45 @@ fun ShizukuAdbBridgeCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+
+                    // Real-time 3-pill IPC telemetry strip
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("shizuku_ipc_telemetry_row"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ShizukuIpcPill(
+                            label = stringResource(R.string.shizuku_ipc_daemon_label),
+                            value = if (shizukuState.isBinderAlive) "Alive" else "Offline",
+                            active = shizukuState.isBinderAlive,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ShizukuIpcPill(
+                            label = stringResource(R.string.shizuku_ipc_perm_label),
+                            value = if (shizukuState.isPermissionGranted) "Granted" else "Needed",
+                            active = shizukuState.isPermissionGranted,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ShizukuIpcPill(
+                            label = stringResource(R.string.shizuku_ipc_service_label),
+                            value = if (shizukuState.isServiceBound) "Bound" else "Unbound",
+                            active = shizukuState.isServiceBound,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (shizukuState.lastCheckedAtMs > 0L) {
+                        val checkedTime = remember(shizukuState.lastCheckedAtMs) {
+                            SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(shizukuState.lastCheckedAtMs))
+                        }
+                        Text(
+                            text = "Last IPC check: $checkedTime${if (shizukuState.privilegedUid >= 0) " • uid=${shizukuState.privilegedUid}" else ""}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = MonoFontFamily,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -342,6 +387,34 @@ fun ShizukuAdbBridgeCard(
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
+            }
+
+            // Manual Binder & UserService Rebind Test Button (48.dp touch target)
+            FilledTonalButton(
+                onClick = onTestRebind,
+                enabled = !shizukuState.isBusy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .press3D()
+                    .testTag("shizuku_rebind_test_button"),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                if (shizukuState.isBusy) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.RestartAlt,
+                        contentDescription = stringResource(R.string.shizuku_rebind_desc),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.shizuku_rebind_test_btn),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             // Read-Only Mode safety notice
@@ -610,6 +683,45 @@ fun ShizukuAdbBridgeCard(
                 text = stringResource(R.string.shizuku_authorized_apps_hint),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShizukuIpcPill(
+    label: String,
+    value: String,
+    active: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val pillColor = if (active) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.small,
+        color = if (active) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        border = BorderStroke(1.dp, pillColor.copy(alpha = if (active) 0.45f else 0.25f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 9.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = MonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                color = pillColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

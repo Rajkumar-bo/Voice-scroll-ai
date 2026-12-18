@@ -12,8 +12,10 @@ import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.URI
+import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 enum class ConnectionHealthState(val label: String) {
     OFFLINE("STANDBY"),
@@ -24,12 +26,27 @@ enum class ConnectionHealthState(val label: String) {
     ERROR("UNREACHABLE")
 }
 
+data class TlsCertificateInfo(
+    val isTls: Boolean = false,
+    val verified: Boolean = false,
+    val tlsVersion: String? = null,
+    val cipherSuite: String? = null,
+    val issuerName: String? = null,
+    val subjectName: String? = null,
+    val validFromMs: Long? = null,
+    val expiresAtMs: Long? = null,
+    val daysRemaining: Int? = null,
+    val hostnameVerified: Boolean = false,
+    val errorMessage: String? = null
+)
+
 data class LatencySample(
     val timestampMs: Long = System.currentTimeMillis(),
     val latencyMs: Long?,
     val httpCode: Int?,
     val reachable: Boolean,
-    val detail: String
+    val detail: String,
+    val tlsInfo: TlsCertificateInfo? = null
 )
 
 data class TunnelProbeState(
@@ -50,7 +67,8 @@ data class TunnelProbeState(
     val lastHttpCode: Int? = null,
     val lastCheckedAtMs: Long? = null,
     val lastMessage: String = "Start MCP Server or configure a tunnel URL to test latency.",
-    val history: List<LatencySample> = emptyList()
+    val history: List<LatencySample> = emptyList(),
+    val latestTlsInfo: TlsCertificateInfo? = null
 ) {
     val successRatePercent: Int
         get() = if (totalProbes <= 0) 100 else ((successfulProbes * 100f) / totalProbes).toInt().coerceIn(0, 100)
@@ -206,8 +224,25 @@ object TunnelLatencyTester {
             .build()
 
         val startNs = System.nanoTime()
+        val isHttpsTarget = cleanBase.startsWith("https://", ignoreCase = true)
         try {
-            executeProbeCall(client, request, cleanBase, startNs, fallbackUsed = false)
+            executeProbeCall(client, request, cleanBase, startNs, fallbackUsed = false, isHttpsTarget = isHttpsTarget)
+        } catch (e: SSLException) {
+            warmedEndpoints.remove(cleanBase)
+            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            val msg = e.localizedMessage ?: e.javaClass.simpleName
+            LatencySample(
+                latencyMs = null,
+                httpCode = null,
+                reachable = false,
+                detail = "TLS Verification Failed: $msg (${elapsedMs}ms)",
+                tlsInfo = TlsCertificateInfo(
+                    isTls = true,
+                    verified = false,
+                    hostnameVerified = false,
+                    errorMessage = msg
+                )
+            )
         } catch (e: IOException) {
             // Stale pooled TLS/HTTP2 socket reset: evict pool, refresh DNS, and retry once over fresh HTTP/1.1 socket
             invalidateEndpoint(cleanBase)
@@ -216,24 +251,64 @@ object TunnelLatencyTester {
                 .build()
             val retryStartNs = System.nanoTime()
             try {
-                executeProbeCall(fallbackHttp1Client, fallbackRequest, cleanBase, retryStartNs, fallbackUsed = true)
-            } catch (retryErr: Exception) {
+                executeProbeCall(
+                    fallbackHttp1Client,
+                    fallbackRequest,
+                    cleanBase,
+                    retryStartNs,
+                    fallbackUsed = true,
+                    isHttpsTarget = isHttpsTarget
+                )
+            } catch (sslErr: SSLException) {
                 val elapsedMs = ((System.nanoTime() - retryStartNs) / 1_000_000L).coerceAtLeast(1L)
+                val msg = sslErr.localizedMessage ?: sslErr.javaClass.simpleName
                 LatencySample(
                     latencyMs = null,
                     httpCode = null,
                     reachable = false,
-                    detail = "${retryErr.javaClass.simpleName}: ${retryErr.localizedMessage ?: "Connection failed"} (${elapsedMs}ms)"
+                    detail = "TLS Verification Failed: $msg (${elapsedMs}ms)",
+                    tlsInfo = TlsCertificateInfo(
+                        isTls = true,
+                        verified = false,
+                        hostnameVerified = false,
+                        errorMessage = msg
+                    )
+                )
+            } catch (retryErr: Exception) {
+                val elapsedMs = ((System.nanoTime() - retryStartNs) / 1_000_000L).coerceAtLeast(1L)
+                val msg = retryErr.localizedMessage ?: "Connection failed"
+                LatencySample(
+                    latencyMs = null,
+                    httpCode = null,
+                    reachable = false,
+                    detail = "${retryErr.javaClass.simpleName}: $msg (${elapsedMs}ms)",
+                    tlsInfo = if (isHttpsTarget) {
+                        TlsCertificateInfo(
+                            isTls = true,
+                            verified = false,
+                            hostnameVerified = false,
+                            errorMessage = msg
+                        )
+                    } else null
                 )
             }
         } catch (e: Exception) {
             warmedEndpoints.remove(cleanBase)
             val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+            val msg = e.localizedMessage ?: "Connection failed"
             LatencySample(
                 latencyMs = null,
                 httpCode = null,
                 reachable = false,
-                detail = "${e.javaClass.simpleName}: ${e.localizedMessage ?: "Connection failed"} (${elapsedMs}ms)"
+                detail = "${e.javaClass.simpleName}: $msg (${elapsedMs}ms)",
+                tlsInfo = if (isHttpsTarget) {
+                    TlsCertificateInfo(
+                        isTls = true,
+                        verified = false,
+                        hostnameVerified = false,
+                        errorMessage = msg
+                    )
+                } else null
             )
         }
     }
@@ -243,25 +318,31 @@ object TunnelLatencyTester {
         request: Request,
         cleanBase: String,
         startNs: Long,
-        fallbackUsed: Boolean
+        fallbackUsed: Boolean,
+        isHttpsTarget: Boolean
     ): LatencySample {
         return httpClient.newCall(request).execute().use { resp ->
             val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
             val body = resp.body?.string().orEmpty()
+            val tlsInfo = extractTlsInfo(resp, isHttpsTarget)
             if (resp.isSuccessful) {
                 warmedEndpoints[cleanBase] = System.currentTimeMillis()
                 val parsedStatus = runCatching { JSONObject(body).optString("status", "") }.getOrDefault("")
                 val protoTag = if (fallbackUsed) " [HTTP/1.1 recovered]" else ""
+                val tlsTag = if (tlsInfo.isTls && tlsInfo.verified && !tlsInfo.tlsVersion.isNullOrBlank()) {
+                    " • ${tlsInfo.tlsVersion}"
+                } else ""
                 val detail = if (parsedStatus.equals("ok", ignoreCase = true)) {
-                    "HTTP ${resp.code} OK • MCP /health verified (${elapsedMs}ms)$protoTag"
+                    "HTTP ${resp.code} OK • MCP /health verified (${elapsedMs}ms)$tlsTag$protoTag"
                 } else {
-                    "HTTP ${resp.code} reachable (${elapsedMs}ms)$protoTag"
+                    "HTTP ${resp.code} reachable (${elapsedMs}ms)$tlsTag$protoTag"
                 }
                 LatencySample(
                     latencyMs = elapsedMs,
                     httpCode = resp.code,
                     reachable = true,
-                    detail = detail
+                    detail = detail,
+                    tlsInfo = tlsInfo
                 )
             } else {
                 warmedEndpoints.remove(cleanBase)
@@ -269,10 +350,56 @@ object TunnelLatencyTester {
                     latencyMs = elapsedMs,
                     httpCode = resp.code,
                     reachable = false,
-                    detail = "HTTP ${resp.code} ${resp.message.ifBlank { "error" }} (${elapsedMs}ms)"
+                    detail = "HTTP ${resp.code} ${resp.message.ifBlank { "error" }} (${elapsedMs}ms)",
+                    tlsInfo = tlsInfo
                 )
             }
         }
+    }
+
+    private fun extractTlsInfo(resp: okhttp3.Response, isHttpsTarget: Boolean): TlsCertificateInfo {
+        val handshake = resp.handshake
+            ?: return TlsCertificateInfo(
+                isTls = isHttpsTarget,
+                verified = false,
+                hostnameVerified = false,
+                errorMessage = if (isHttpsTarget) "No TLS handshake metadata" else null
+            )
+        val leafCert = handshake.peerCertificates.firstOrNull() as? X509Certificate
+        val nowMs = System.currentTimeMillis()
+        val expiresAtMs = leafCert?.notAfter?.time
+        val validFromMs = leafCert?.notBefore?.time
+        val daysRemaining = expiresAtMs?.let { ((it - nowMs) / 86_400_000L).toInt() }
+        val issuerCn = leafCert?.issuerX500Principal?.name?.let(::extractCommonName)
+        val subjectCn = leafCert?.subjectX500Principal?.name?.let(::extractCommonName)
+        val notExpired = expiresAtMs == null || expiresAtMs > nowMs
+        val notBeforeValid = validFromMs == null || validFromMs <= nowMs
+        val isVerified = notExpired && notBeforeValid && leafCert != null
+        return TlsCertificateInfo(
+            isTls = true,
+            verified = isVerified,
+            tlsVersion = handshake.tlsVersion.javaName,
+            cipherSuite = handshake.cipherSuite.javaName,
+            issuerName = issuerCn,
+            subjectName = subjectCn,
+            validFromMs = validFromMs,
+            expiresAtMs = expiresAtMs,
+            daysRemaining = daysRemaining,
+            hostnameVerified = isVerified,
+            errorMessage = when {
+                !notExpired -> "TLS certificate expired"
+                !notBeforeValid -> "TLS certificate not yet valid"
+                leafCert == null -> "No peer certificate presented"
+                else -> null
+            }
+        )
+    }
+
+    private fun extractCommonName(dn: String): String {
+        val cnMatch = Regex("(?:^|,\\s*)CN=([^,]+)").find(dn)
+        val candidate = cnMatch?.groupValues?.getOrNull(1)?.trim()
+        return candidate?.takeIf { it.isNotBlank() }
+            ?: dn.split(",").firstOrNull()?.trim().orEmpty()
     }
 
     private fun isValidHttpUrl(url: String): Boolean {

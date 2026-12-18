@@ -438,6 +438,7 @@ internal fun OAuthClientCredentialCard(
 internal fun ActiveOAuthSessionCard(
     session: OAuthAuthorizedClient,
     onRefreshSession: () -> Unit,
+    onRotateSession: () -> Unit = onRefreshSession,
     onRevokeSession: () -> Unit
 ) {
     val context = LocalContext.current
@@ -578,19 +579,24 @@ internal fun ActiveOAuthSessionCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (session.refreshToken != null) {
-                    OutlinedButton(
-                        onClick = onRefreshSession,
-                        border = BorderStroke(1.dp, statusAccent.copy(alpha = 0.65f)),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("security_refresh_session_${session.sessionId}")
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = statusAccent, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.oauth_session_refresh_btn), fontSize = 12.sp, color = statusAccent)
-                    }
+                OutlinedButton(
+                    onClick = if (session.refreshToken != null) onRefreshSession else onRotateSession,
+                    border = BorderStroke(1.dp, statusAccent.copy(alpha = 0.65f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("security_refresh_session_${session.sessionId}")
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = statusAccent, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(
+                            if (session.refreshToken != null) R.string.oauth_session_refresh_btn
+                            else R.string.oauth_session_rotate_btn
+                        ),
+                        fontSize = 12.sp,
+                        color = statusAccent
+                    )
                 }
                 OutlinedButton(
                     onClick = { copySecurityClipboard(context, "OAuth Access Token", session.accessToken) },

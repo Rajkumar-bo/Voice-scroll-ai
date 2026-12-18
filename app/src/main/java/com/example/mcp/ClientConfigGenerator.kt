@@ -71,6 +71,16 @@ object ClientConfigGenerator {
         }
     }
 
+    /**
+     * Single canonical MCP URL capable of connecting instantly when pasted into ANY AI
+     * custom connector (Claude, ChatGPT, Cursor, Windsurf, Gemini, VS Code, Zapier, n8n).
+     */
+    fun universalMcpUrl(config: ServerConfig, localIp: String, liveTunnelUrl: String = ""): String =
+        config.universalConnectorUrl(localIp, liveTunnelUrl)
+
+    fun universalHttpsMcpUrl(config: ServerConfig, liveTunnelUrl: String = ""): String? =
+        claudeHttpsMcpUrl(config, liveTunnelUrl)
+
     fun buildClientGuides(
         config: ServerConfig,
         localIp: String,
@@ -79,36 +89,49 @@ object ClientConfigGenerator {
         val endpoint = config.mcpEndpoint(localIp, liveTunnelUrl)
         val sseUrl = claudeSseUrl(config, localIp, liveTunnelUrl)
         val mcpUrl = claudeMcpUrl(config, localIp, liveTunnelUrl)
+        val universalUrl = universalMcpUrl(config, localIp, liveTunnelUrl)
         val httpsClaudeUrl = claudeHttpsMcpUrl(config, liveTunnelUrl)
         val hasPublicHttps = httpsClaudeUrl != null
 
         val durability = config.endpointDurability(liveTunnelUrl)
         val httpsHint = when {
             hasPublicHttps && !durability.isTemporary ->
-                "Permanent HTTPS endpoint is LIVE (${durability.badge}) — paste the https:// URL below directly into Claude."
+                "Permanent HTTPS endpoint is LIVE (${durability.badge}) — paste this single https:// URL directly into any AI custom connector."
             hasPublicHttps && durability.isTemporary ->
-                "HTTPS tunnel is LIVE (${durability.badge}) — accepted by Claude now. Switch to Permanent Cloud Relay or Cloudflare Named Tunnel for 24/7 uptime."
+                "HTTPS tunnel is LIVE (${durability.badge}) — accepted by Claude, ChatGPT & remote AI connectors. Switch to Permanent Cloud Relay for 24/7 uptime."
             else ->
-                "HTTPS REQUIRED: Claude's MCP Server URL field strictly rejects http:// LAN addresses. Tap 'Enable HTTPS URL for Claude' above (or configure a Permanent Cloud Relay) to get a live https://.../mcp URL."
+                "HTTPS REQUIRED for cloud AI connectors: Tap 'Start HTTPS' above to upgrade your local URL to https://.../mcp."
         }
 
         return listOf(
             ClientGuideSnippet(
+                id = "universal_single_url",
+                clientName = "Any AI Custom Connector (Single Universal URL)",
+                subtitle = "Claude • ChatGPT • Cursor • Gemini • VS Code • Windsurf • n8n • Zapier",
+                steps = listOf(
+                    httpsHint,
+                    "Paste this single URL into the MCP Server URL field of any AI custom connector.",
+                    "Supports Streamable HTTP (POST /mcp) and SSE (GET /mcp) automatically on one URL — leave API key / OAuth blank in No-Key mode."
+                ),
+                snippetLabel = "Universal Single MCP URL",
+                snippetContent = universalUrl
+            ),
+            ClientGuideSnippet(
                 id = "claude_desktop_native",
-                clientName = "Claude Desktop (Native SSE - Recommended)",
-                subtitle = "Paste into claude_desktop_config.json — zero extra tools needed",
+                clientName = "Claude Desktop (Single URL Config)",
+                subtitle = "Paste into claude_desktop_config.json — uses the same universal MCP URL",
                 steps = listOf(
                     "Open claude_desktop_config.json on your computer (macOS: ~/Library/Application Support/Claude/claude_desktop_config.json | Windows: %APPDATA%\\Claude\\claude_desktop_config.json).",
                     "Paste the JSON below under \"mcpServers\" and save.",
                     "Ensure your computer is on the same Wi-Fi as your phone (or run `adb reverse tcp:${config.port} tcp:${config.port}` via USB).",
                     "Restart Claude Desktop — Remote MCP tools will be active!"
                 ),
-                snippetLabel = "Claude Desktop mcpServers JSON (Native SSE)",
+                snippetLabel = "Claude Desktop mcpServers JSON",
                 snippetContent = """
                     {
                       "mcpServers": {
                         "android-remote": {
-                          "url": "$sseUrl"
+                          "url": "$universalUrl"
                         }
                       }
                     }
@@ -132,7 +155,7 @@ object ClientConfigGenerator {
                           "args": [
                             "-y",
                             "mcp-remote",
-                            "$sseUrl"
+                            "$universalUrl"
                           ]
                         }
                       }
@@ -148,7 +171,7 @@ object ClientConfigGenerator {
                     "Claude Code will register Remote MCP and display available Android automation tools."
                 ),
                 snippetLabel = "Claude Code Command",
-                snippetContent = "claude mcp add android-remote \"$sseUrl\""
+                snippetContent = "claude mcp add --transport http android-remote \"$universalUrl\""
             ),
             ClientGuideSnippet(
                 id = "claude_ai",
@@ -179,7 +202,7 @@ object ClientConfigGenerator {
                 steps = listOf(
                     "Connect phone to PC/Mac via USB cable with USB Debugging enabled.",
                     "Run in your computer terminal: adb reverse tcp:${config.port} tcp:${config.port}",
-                    "In claude_desktop_config.json, use: \"url\": \"http://localhost:${config.port}/sse\"",
+                    "In your MCP client, use: \"url\": \"http://localhost:${config.port}/mcp\"",
                     "Connects instantly with zero lag and works even with Wi-Fi turned off!"
                 ),
                 snippetLabel = "ADB Reverse Command",
@@ -188,13 +211,13 @@ object ClientConfigGenerator {
             ClientGuideSnippet(
                 id = "direct_auth_url",
                 clientName = "Direct Authenticated URL (Single Field)",
-                subtitle = "Includes embedded token to prevent HTTP 401 Unauthorized errors",
+                subtitle = "Includes embedded token if auth is active to prevent HTTP 401 Unauthorized errors",
                 steps = listOf(
                     "Copy the URL below and paste it into any MCP client that only has a single URL input field.",
                     "Works across both Wi-Fi LAN and HTTPS tunnels."
                 ),
                 snippetLabel = "Direct MCP Endpoint",
-                snippetContent = mcpUrl
+                snippetContent = universalUrl
             ),
             ClientGuideSnippet(
                 id = "chatgpt",
@@ -202,11 +225,11 @@ object ClientConfigGenerator {
                 subtitle = "Remote MCP connector for OpenAI ChatGPT",
                 steps = listOf(
                     httpsHint,
-                    "In ChatGPT -> Settings -> Apps & Connectors -> Create, paste the MCP Server URL below.",
-                    "Select OAuth or API Key authentication."
+                    "In ChatGPT -> Settings -> Apps & Connectors -> Create, paste this same single MCP URL below.",
+                    "Select No Auth (in Direct mode) or OAuth/Bearer."
                 ),
                 snippetLabel = "ChatGPT Custom Connector URL",
-                snippetContent = endpoint
+                snippetContent = universalUrl
             ),
             ClientGuideSnippet(
                 id = "gemini_cli",
@@ -221,7 +244,7 @@ object ClientConfigGenerator {
                     {
                       "mcpServers": {
                         "android-remote": {
-                          "httpUrl": "$mcpUrl"
+                          "httpUrl": "$universalUrl"
                         }
                       }
                     }

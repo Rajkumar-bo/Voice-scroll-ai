@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -334,6 +335,13 @@ private fun RemoteMcpAppShell(
     val selectedSecuritySubTab by vm.selectedSecuritySubTab.collectAsStateWithLifecycle()
     val oneTimeClientSecret by vm.oneTimeClientSecret.collectAsStateWithLifecycle()
     val securityFeedback by vm.securityFeedback.collectAsStateWithLifecycle()
+    val tokenVaultStatus by vm.tokenVaultStatus.collectAsStateWithLifecycle()
+
+    LaunchedEffect(vm) {
+        vm.uiToastEvents.collect { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
     val accessibilityTelemetry by vm.accessibilityTelemetry.collectAsStateWithLifecycle()
     val gestureVisualEvents by vm.gestureVisualEvents.collectAsStateWithLifecycle()
     val latestScreenSnapshot by vm.latestScreenSnapshot.collectAsStateWithLifecycle()
@@ -831,6 +839,7 @@ private fun RemoteMcpAppShell(
                             onRequestShizukuPermission = vm::requestShizukuPermission,
                             onOpenShizukuApp = vm::openShizukuManager,
                             onRefreshShizukuStatus = vm::refreshShizukuStatus,
+                            onTestShizukuRebind = vm::testShizukuRebind,
                             onBoostPermissionsWithShizuku = vm::boostPermissionsWithShizuku,
                             onRunShizukuQuickInspect = vm::runShizukuQuickInspect,
                             onRunShizukuAdbShell = vm::runShizukuAdbShell,
@@ -909,7 +918,8 @@ private fun RemoteMcpAppShell(
                             onTrimOlderLogs = vm::trimPlaygroundLogsKeepLatest
                         )
 
-                        AppDestination.CONNECT -> ConnectAndToolsScreen(
+                        AppDestination.CONNECT -> ConnectDestinationBranch(
+                            vm = vm,
                             config = config,
                             stats = stats,
                             authorizedClients = authorizedClients,
@@ -917,44 +927,7 @@ private fun RemoteMcpAppShell(
                             isRunningSelfTest = isRunningSelfTest,
                             toolTestOutput = toolTestOutput,
                             selectedSubTab = selectedConnectSubTab,
-                            updateState = updateState,
-                            onSelectSubTab = vm::selectConnectSubTab,
-                            onCheckForUpdates = { vm.checkForAppUpdates() },
-                            onSaveUpdateSettings = vm::saveUpdateSettings,
-                            onOpenUpdatePrompt = vm::openUpdatePromptNow,
-                            onClearSkippedVersion = vm::clearSkippedUpdateVersion,
-                            onRunSelfTest = vm::runLoopbackSelfTest,
-                            onUpdatePort = vm::updatePort,
-                            onUpdateBindAll = vm::updateBindAllInterfaces,
-                            onToggleContinuousServer = vm::updateContinuousServer,
-                            onToggleStartOnBoot = vm::updateStartOnBoot,
-                            onToggleContinuousAccessibility = vm::updateContinuousAccessibility,
-                            onToggleLockServerUrl = vm::updateLockServerUrl,
-                            onUpdateAuthMode = vm::updateAuthMode,
-                            onRegenerateToken = vm::regenerateBearerToken,
-                            onStartTunnel = vm::startBuiltInTunnel,
-                            onStopTunnel = vm::stopBuiltInTunnel,
-                            onUpdateTunnel = vm::updateTunnelConfig,
-                            onUpdateTunnelTransportSettings = vm::updateTunnelTransportSettings,
-                            onUpdatePersistentRelayConfig = vm::updatePersistentRelayConfig,
-                            onRegeneratePersistentRelaySecret = vm::regeneratePersistentRelaySecret,
-                            onEnableAlwaysOnHosting = vm::enableAlwaysOnHosting,
-                            onRevokeClient = vm::revokeAuthorizedClient,
-                            onTriggerOAuthDemo = {
-                                vm.triggerOAuthApprovalPreview()
-                                vm.selectDestination(AppDestination.CONTROL)
-                            },
-                            onUpdateApiKeys = vm::updateExternalApiKeys,
-                            onToggleTool = vm::toggleToolEnabled,
-                            onRunToolNow = vm::runToolNow,
-                            onOpenInPlayground = vm::openToolInPlayground,
-                            onOpenSecurityVault = vm::openSecurityScreen,
-                            onOptimizeForClaude = vm::optimizeForClaude,
-                            onUpdateAutoTurboSettings = vm::updateAutoTurboSettings,
-                            onToggleAutoReconnectOnWsDrop = vm::updateAutoReconnectOnWsDrop,
-                            onUpdateMacroRetrySettings = vm::updateMacroLatencyRetrySettings,
-                            onOpenMacroRetryConfig = vm::openMacroRetryConfigScreen,
-                            onDismissToolOutput = vm::dismissToolTestOutput
+                            updateState = updateState
                         )
 
                         AppDestination.PRIVACY -> PrivacyAndLogsScreen(
@@ -976,7 +949,8 @@ private fun RemoteMcpAppShell(
                             onClearLogs = vm::clearAuditLogs
                         )
 
-                        AppDestination.SECURITY -> SecurityAndTokensScreen(
+                        AppDestination.SECURITY -> SecurityDestinationBranch(
+                            vm = vm,
                             config = config,
                             stats = stats,
                             registeredClients = registeredOAuthClients,
@@ -984,28 +958,8 @@ private fun RemoteMcpAppShell(
                             pendingApprovals = pendingApprovals,
                             oneTimeSecret = oneTimeClientSecret,
                             feedbackMessage = securityFeedback,
-                            selectedSubTab = selectedSecuritySubTab,
-                            onSelectSubTab = vm::selectSecuritySubTab,
-                            onBack = vm::closeSecurityScreen,
-                            onUpdateAuthMode = vm::updateAuthMode,
-                            onRegenerateBearerToken = vm::regenerateBearerToken,
-                            onCreateClient = vm::createOAuthClient,
-                            onRotateClientSecret = { clientId -> vm.rotateOAuthClientSecret(clientId, revokeExistingSessions = true) },
-                            onUpdateClientScopes = vm::updateOAuthClientScopes,
-                            onToggleClientEnabled = vm::toggleOAuthClientEnabled,
-                            onDeleteClient = vm::deleteOAuthClient,
-                            onIssueLocalSession = vm::issueLocalSessionForClient,
-                            onApproveOAuth = vm::approveOAuthRequest,
-                            onDenyOAuth = vm::denyOAuthRequest,
-                            onTriggerDemoApproval = vm::triggerOAuthApprovalPreview,
-                            onTriggerExpiringTokenPreview = vm::triggerExpiringTokenPreview,
-                            onRefreshSession = vm::refreshOAuthSession,
-                            onRevokeSession = vm::revokeSession,
-                            onRevokeAllSessions = vm::revokeAllSessions,
-                            onToggleDefaultScope = vm::toggleDefaultOAuthScope,
-                            onUpdatePolicy = vm::updateOAuthSecurityPolicy,
-                            onDismissOneTimeSecret = vm::dismissOneTimeClientSecret,
-                            onDismissFeedback = vm::dismissSecurityFeedback
+                            vaultStatus = tokenVaultStatus,
+                            selectedSubTab = selectedSecuritySubTab
                         )
 
                         AppDestination.TELEMETRY_LOGS -> TelemetryLogsScreen(
@@ -1046,6 +1000,122 @@ private fun RemoteMcpAppShell(
             }
         }
     }
+}
+
+@Composable
+private fun ConnectDestinationBranch(
+    vm: MainViewModel,
+    config: com.example.data.ServerConfig,
+    stats: com.example.data.ServerRuntimeStats,
+    authorizedClients: List<com.example.data.OAuthAuthorizedClient>,
+    loopbackTest: com.example.mcp.LoopbackTestResult?,
+    isRunningSelfTest: Boolean,
+    toolTestOutput: Pair<String, String>?,
+    selectedSubTab: Int,
+    updateState: com.example.update.UpdateCheckState
+) {
+    ConnectAndToolsScreen(
+        config = config,
+        stats = stats,
+        authorizedClients = authorizedClients,
+        loopbackTest = loopbackTest,
+        isRunningSelfTest = isRunningSelfTest,
+        toolTestOutput = toolTestOutput,
+        selectedSubTab = selectedSubTab,
+        updateState = updateState,
+        onSelectSubTab = vm::selectConnectSubTab,
+        onCheckForUpdates = { vm.checkForAppUpdates() },
+        onSaveUpdateSettings = vm::saveUpdateSettings,
+        onOpenUpdatePrompt = vm::openUpdatePromptNow,
+        onClearSkippedVersion = vm::clearSkippedUpdateVersion,
+        onRunSelfTest = vm::runLoopbackSelfTest,
+        onUpdatePort = vm::updatePort,
+        onUpdateBindAll = vm::updateBindAllInterfaces,
+        onToggleContinuousServer = vm::updateContinuousServer,
+        onToggleStartOnBoot = vm::updateStartOnBoot,
+        onToggleContinuousAccessibility = vm::updateContinuousAccessibility,
+        onToggleLockServerUrl = vm::updateLockServerUrl,
+        onUpdateAuthMode = vm::updateAuthMode,
+        onRegenerateToken = vm::regenerateBearerToken,
+        onStartTunnel = vm::startBuiltInTunnel,
+        onStopTunnel = vm::stopBuiltInTunnel,
+        onUpdateTunnel = vm::updateTunnelConfig,
+        onUpdateTunnelTransportSettings = vm::updateTunnelTransportSettings,
+        onUpdatePersistentRelayConfig = vm::updatePersistentRelayConfig,
+        onRegeneratePersistentRelaySecret = vm::regeneratePersistentRelaySecret,
+        onEnableAlwaysOnHosting = vm::enableAlwaysOnHosting,
+        onRevokeClient = vm::revokeAuthorizedClient,
+        onTriggerOAuthDemo = {
+            vm.triggerOAuthApprovalPreview()
+            vm.selectDestination(AppDestination.CONTROL)
+        },
+        onUpdateApiKeys = vm::updateExternalApiKeys,
+        onToggleTool = vm::toggleToolEnabled,
+        onRunToolNow = vm::runToolNow,
+        onOpenInPlayground = vm::openToolInPlayground,
+        onOpenSecurityVault = vm::openSecurityScreen,
+        onOptimizeForClaude = vm::optimizeForClaude,
+        onToggleAutoStartTunnel = vm::setAutoStartTunnelOnLaunch,
+        onToggleAutoCopyClaudeUrl = vm::setAutoCopyClaudeUrlOnConnect,
+        onToggleConnectorLinkAudio = vm::setConnectorLinkAudioEnabled,
+        onToggleConnectorLinkHaptics = vm::setConnectorLinkHapticsEnabled,
+        onPreviewConnectorLinkCue = vm::previewConnectorLinkCue,
+        onUpdateAutoTurboSettings = vm::updateAutoTurboSettings,
+        onToggleAutoReconnectOnWsDrop = vm::updateAutoReconnectOnWsDrop,
+        onUpdateMacroRetrySettings = vm::updateMacroLatencyRetrySettings,
+        onOpenMacroRetryConfig = vm::openMacroRetryConfigScreen,
+        onDismissToolOutput = vm::dismissToolTestOutput
+    )
+}
+
+@Composable
+private fun SecurityDestinationBranch(
+    vm: MainViewModel,
+    config: com.example.data.ServerConfig,
+    stats: com.example.data.ServerRuntimeStats,
+    registeredClients: List<com.example.data.OAuthClientCredential>,
+    activeSessions: List<com.example.data.OAuthAuthorizedClient>,
+    pendingApprovals: List<com.example.data.OAuthPendingApproval>,
+    oneTimeSecret: Triple<String, String, String>?,
+    feedbackMessage: String?,
+    vaultStatus: com.example.security.TokenVaultStatus,
+    selectedSubTab: Int
+) {
+    SecurityAndTokensScreen(
+        config = config,
+        stats = stats,
+        registeredClients = registeredClients,
+        activeSessions = activeSessions,
+        pendingApprovals = pendingApprovals,
+        oneTimeSecret = oneTimeSecret,
+        feedbackMessage = feedbackMessage,
+        vaultStatus = vaultStatus,
+        selectedSubTab = selectedSubTab,
+        onSelectSubTab = vm::selectSecuritySubTab,
+        onBack = vm::closeSecurityScreen,
+        onUpdateAuthMode = vm::updateAuthMode,
+        onRegenerateBearerToken = vm::regenerateBearerToken,
+        onCreateClient = vm::createOAuthClient,
+        onRotateClientSecret = { clientId -> vm.rotateOAuthClientSecret(clientId, revokeExistingSessions = true) },
+        onUpdateClientScopes = vm::updateOAuthClientScopes,
+        onToggleClientEnabled = vm::toggleOAuthClientEnabled,
+        onDeleteClient = vm::deleteOAuthClient,
+        onIssueLocalSession = vm::issueLocalSessionForClient,
+        onApproveOAuth = vm::approveOAuthRequest,
+        onDenyOAuth = vm::denyOAuthRequest,
+        onTriggerDemoApproval = vm::triggerOAuthApprovalPreview,
+        onTriggerExpiringTokenPreview = vm::triggerExpiringTokenPreview,
+        onRefreshSession = vm::refreshOAuthSession,
+        onRotateSessionToken = vm::rotateOAuthSessionToken,
+        onRevokeSession = vm::revokeSession,
+        onRevokeAllSessions = vm::revokeAllSessions,
+        onToggleDefaultScope = vm::toggleDefaultOAuthScope,
+        onUpdatePolicy = vm::updateOAuthSecurityPolicy,
+        onRotateVaultKey = vm::rotateVaultMasterKey,
+        onRotateAllTokens = vm::rotateAllOAuthTokens,
+        onDismissOneTimeSecret = vm::dismissOneTimeClientSecret,
+        onDismissFeedback = vm::dismissSecurityFeedback
+    )
 }
 
 @Composable

@@ -58,7 +58,8 @@ class McpHttpServer(
     private val rpcHandler: McpJsonRpcHandler,
     private val appContext: Context,
     private val workflowScope: CoroutineScope? = null,
-    private val onWorkflowProgress: ((AutonomousWorkflowRun) -> Unit)? = null
+    private val onWorkflowProgress: ((AutonomousWorkflowRun) -> Unit)? = null,
+    private val onExternalClientLinked: ((clientLabel: String) -> Unit)? = null
 ) {
     companion object {
         private const val TAG = "McpHttpServer"
@@ -435,7 +436,7 @@ class McpHttpServer(
         val baseUrl = resolveBaseUrl(headers)
 
         when {
-                path == "/" && method == "GET" &&
+                (path == "/" || path == "/mcp") && method == "GET" &&
                     headers["accept"]?.contains("text/event-stream", ignoreCase = true) == true -> {
                     val auth = authorizeRequest(headers, queryParams)
                     if (auth == null) {
@@ -444,13 +445,27 @@ class McpHttpServer(
                     }
                     onResponseStarted()
                     onForceClose()
-                    val sessionId = headers["mcp-session-id"] ?: UUID.randomUUID().toString()
+                    val incomingSession = headers["mcp-session-id"]?.takeIf { it.isNotBlank() }
+                    val sessionId = incomingSession ?: UUID.randomUUID().toString()
                     socket.soTimeout = 0
-                    val headerStr = buildSseHeaders(sessionId = sessionId, corsOrigin = corsOrigin, includeConnectedComment = true)
+                    val tokenParam = queryParams["token"] ?: queryParams["access_token"] ?: queryParams["api_key"] ?: queryParams["key"]
+                    val tokenSuffix = if (!tokenParam.isNullOrBlank()) "&token=$tokenParam" else ""
+                    val emitLegacyEndpoint = incomingSession == null && headers["last-event-id"].isNullOrBlank()
+                    val endpointPath = "/messages?sessionId=$sessionId$tokenSuffix"
+                    val headerStr = buildString {
+                        append(buildSseHeaders(sessionId = sessionId, corsOrigin = corsOrigin, includeConnectedComment = !emitLegacyEndpoint))
+                        if (emitLegacyEndpoint) {
+                            append("event: endpoint\ndata: $endpointPath\n\n")
+                        }
+                    }
                     val handle = registerSseStream(sessionId, output, socket)
                     synchronized(handle.output) {
                         handle.output.write(headerStr.toByteArray(Charsets.UTF_8))
                         handle.output.flush()
+                    }
+                    if (emitLegacyEndpoint && !isInternalProbeUserAgent(headers)) {
+                        val label = resolveConnectorDisplayLabel(auth.clientLabel, headers)
+                        onExternalClientLinked?.invoke(label)
                     }
                     try {
                         while (!socket.isClosed && sseStreams[sessionId] === handle) {
@@ -471,6 +486,30 @@ class McpHttpServer(
                 path == "/" && method == "GET" -> {
                     val stats = AppStateRegistry.runtimeStats.value
                     val config = AppStateRegistry.config.value
+                    val accept = headers["accept"].orEmpty().lowercase()
+                    if (accept.contains("application/json") && !accept.contains("text/html")) {
+                        val info = JSONObject().apply {
+                            put("status", "ok")
+                            put("server", McpJsonRpcHandler.SERVER_NAME)
+                            put("version", McpJsonRpcHandler.SERVER_VERSION)
+                            put("protocolVersion", McpJsonRpcHandler.PROTOCOL_VERSION)
+                            put("transport", "streamable-http+sse")
+                            put("transports", JSONArray().put("streamable-http").put("sse"))
+                            put("endpoint", "$baseUrl/mcp")
+                            put("sse_endpoint", "$baseUrl/sse")
+                            put("auth_required", config.authMode != AuthMode.OPEN_LAN)
+                            put("tools_count", McpToolRegistry.allTools.size - config.disabledTools.size)
+                        }
+                        writeResponse(
+                            output = output,
+                            status = 200,
+                            reason = "OK",
+                            contentType = "application/json; charset=utf-8",
+                            respBody = info.toString(),
+                            extraHeaders = mapOf("MCP-Protocol-Version" to McpJsonRpcHandler.PROTOCOL_VERSION)
+                        )
+                        return
+                    }
                     val html = """
                         <!doctype html><html><head><meta charset="utf-8"><title>Remote MCP Server</title>
                         <style>body{font-family:system-ui,sans-serif;background:#0b1220;color:#e2e8f0;padding:32px;max-width:680px;margin:auto}
@@ -478,8 +517,8 @@ class McpHttpServer(
                         <body><h2>Android Remote Control MCP</h2>
                         <div class="card">
                         <p>Status: <strong style="color:#34d399">ONLINE</strong></p>
-                        <p>Streamable HTTP: <code>$baseUrl/mcp</code></p>
-                        <p>Legacy SSE: <code>$baseUrl/sse</code></p>
+                        <p>Universal MCP URL (Streamable HTTP &amp; SSE): <code>$baseUrl/mcp</code></p>
+                        <p>Legacy SSE Alias: <code>$baseUrl/sse</code></p>
                         <p>Live Accessibility Visualizer: <a href="/visualizer" style="color:#22d3ee;font-weight:600">$baseUrl/visualizer</a> (<code>GET /api/accessibility/tree</code> | <code>POST /api/accessibility/action</code>)</p>
                         <p>Gemini Agent API: <code>POST $baseUrl/agent/run</code> | <code>GET $baseUrl/agent/workflows</code></p>
                         <p>Sandboxed VFS API: <code>GET $baseUrl/vfs/status</code> | <code>GET $baseUrl/vfs/tree</code> | <code>GET/POST/DELETE $baseUrl/vfs/file</code> | <code>POST $baseUrl/vfs/batch</code></p>
@@ -831,6 +870,31 @@ class McpHttpServer(
                     writeResponse(output, 200, "OK", "application/json", payload.toString(), headOnly = method == "HEAD")
                 }
 
+                (path == "/.well-known/mcp" ||
+                    path == "/.well-known/mcp.json" ||
+                    path == "/mcp/.well-known/mcp.json") && (method == "GET" || method == "HEAD") -> {
+                    val config = AppStateRegistry.config.value
+                    val discovery = JSONObject().apply {
+                        put("mcp_version", McpJsonRpcHandler.PROTOCOL_VERSION)
+                        put("name", McpJsonRpcHandler.SERVER_NAME)
+                        put("version", McpJsonRpcHandler.SERVER_VERSION)
+                        put("endpoint", "$baseUrl/mcp")
+                        put("transports", JSONArray().put("streamable-http").put("sse"))
+                        put("auth_mode", config.authMode.name)
+                        put("auth_required", config.authMode != AuthMode.OPEN_LAN)
+                        put("tools_count", McpToolRegistry.allTools.size - config.disabledTools.size)
+                    }
+                    writeResponse(
+                        output = output,
+                        status = 200,
+                        reason = "OK",
+                        contentType = "application/json; charset=utf-8",
+                        respBody = discovery.toString(),
+                        extraHeaders = mapOf("MCP-Protocol-Version" to McpJsonRpcHandler.PROTOCOL_VERSION),
+                        headOnly = method == "HEAD"
+                    )
+                }
+
                 path == "/oauth/register" && method == "POST" -> {
                     val config = AppStateRegistry.config.value
                     if (config.authMode == AuthMode.OPEN_LAN) {
@@ -1016,7 +1080,7 @@ class McpHttpServer(
                     writeResponse(output, 200, "OK", "application/json", resp.toString())
                 }
 
-                (path == "/mcp" || path == "/") && method == "POST" -> {
+                (path == "/mcp" || path == "/" || path == "/sse") && method == "POST" -> {
                     val reqStartMs = System.currentTimeMillis()
                     val auth = authorizeRequest(headers, queryParams)
                     if (auth == null) {
@@ -1084,58 +1148,35 @@ class McpHttpServer(
                         writeUnauthorized(output, baseUrl)
                         return
                     }
+                    val config = AppStateRegistry.config.value
                     val sessionId = headers["mcp-session-id"]?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
-                    val accept = headers["accept"].orEmpty()
-                    if (accept.contains("text/event-stream", ignoreCase = true)) {
-                        onResponseStarted()
-                        onForceClose()
-                        socket.soTimeout = 0
-                        val headerStr = buildSseHeaders(
-                            sessionId = sessionId,
-                            corsOrigin = corsOrigin,
-                            includeConnectedComment = true
-                        )
-                        val handle = registerSseStream(sessionId, output, socket)
-                        synchronized(handle.output) {
-                            handle.output.write(headerStr.toByteArray(Charsets.UTF_8))
-                            handle.output.flush()
-                        }
-                        try {
-                            while (!socket.isClosed && sseStreams[sessionId] === handle) {
-                                delay(10_000L)
-                                synchronized(handle.output) {
-                                    handle.output.write(": keepalive\n\n".toByteArray(Charsets.UTF_8))
-                                    handle.output.flush()
-                                }
-                            }
-                        } catch (_: Exception) {
-                            // Client disconnected
-                        } finally {
-                            sseStreams.remove(sessionId, handle)
-                            AppStateRegistry.updateRuntimeStats { it.copy(activeSseClients = sseStreams.size) }
-                        }
-                    } else {
-                        val info = JSONObject().apply {
-                            put("status", "ok")
-                            put("transport", "streamable-http")
-                            put("endpoint", "$baseUrl/mcp")
-                            put("session_id", sessionId)
-                        }
-                        writeResponse(
-                            output = output,
-                            status = 200,
-                            reason = "OK",
-                            contentType = "application/json; charset=utf-8",
-                            respBody = info.toString(),
-                            extraHeaders = mapOf(
-                                "Mcp-Session-Id" to sessionId,
-                                "MCP-Protocol-Version" to McpJsonRpcHandler.PROTOCOL_VERSION
-                            )
-                        )
+                    val info = JSONObject().apply {
+                        put("status", "ok")
+                        put("server", McpJsonRpcHandler.SERVER_NAME)
+                        put("version", McpJsonRpcHandler.SERVER_VERSION)
+                        put("protocolVersion", McpJsonRpcHandler.PROTOCOL_VERSION)
+                        put("transport", "streamable-http+sse")
+                        put("transports", JSONArray().put("streamable-http").put("sse"))
+                        put("endpoint", "$baseUrl/mcp")
+                        put("sse_endpoint", "$baseUrl/sse")
+                        put("auth_required", config.authMode != AuthMode.OPEN_LAN)
+                        put("tools_count", McpToolRegistry.allTools.size - config.disabledTools.size)
+                        put("session_id", sessionId)
                     }
+                    writeResponse(
+                        output = output,
+                        status = 200,
+                        reason = "OK",
+                        contentType = "application/json; charset=utf-8",
+                        respBody = info.toString(),
+                        extraHeaders = mapOf(
+                            "Mcp-Session-Id" to sessionId,
+                            "MCP-Protocol-Version" to McpJsonRpcHandler.PROTOCOL_VERSION
+                        )
+                    )
                 }
 
-                (path == "/mcp" || path == "/") && method == "DELETE" -> {
+                (path == "/mcp" || path == "/" || path == "/sse") && method == "DELETE" -> {
                     val sessionId = headers["mcp-session-id"].orEmpty()
                     if (sessionId.isNotEmpty()) {
                         sseStreams.remove(sessionId)?.let { handle ->
@@ -1156,7 +1197,7 @@ class McpHttpServer(
                     onForceClose()
                     val sessionId = UUID.randomUUID().toString()
                     socket.soTimeout = 0
-                    val tokenParam = queryParams["token"] ?: queryParams["access_token"] ?: queryParams["api_key"]
+                    val tokenParam = queryParams["token"] ?: queryParams["access_token"] ?: queryParams["api_key"] ?: queryParams["key"]
                     val tokenSuffix = if (!tokenParam.isNullOrBlank()) "&token=$tokenParam" else ""
                     // Use relative path per MCP SSE spec so localhost, LAN IP, ADB reverse, and HTTPS tunnels
                     // always POST /messages back to the exact origin Claude connected to.
@@ -1169,6 +1210,10 @@ class McpHttpServer(
                     synchronized(handle.output) {
                         handle.output.write(headerAndEndpoint.toByteArray(Charsets.UTF_8))
                         handle.output.flush()
+                    }
+                    if (!isInternalProbeUserAgent(headers)) {
+                        val label = resolveConnectorDisplayLabel(auth.clientLabel, headers)
+                        onExternalClientLinked?.invoke(label)
                     }
 
                     try {
@@ -1187,7 +1232,7 @@ class McpHttpServer(
                     }
                 }
 
-                path == "/messages" && method == "POST" -> {
+                (path == "/messages" || path == "/mcp/messages" || path == "/sse/messages") && method == "POST" -> {
                     val auth = authorizeRequest(headers, queryParams)
                     if (auth == null) {
                         writeUnauthorized(output, baseUrl)
@@ -1518,6 +1563,23 @@ class McpHttpServer(
         val grantedScopes: Set<OAuthScope>?
     )
 
+    private fun isInternalProbeUserAgent(headers: Map<String, String>): Boolean {
+        val ua = headers["user-agent"].orEmpty().lowercase()
+        return ua.contains("remotemcp-") ||
+            ua.contains("loopback") ||
+            ua.contains("latencytester") ||
+            ua.contains("self-test")
+    }
+
+    private fun resolveConnectorDisplayLabel(authLabel: String, headers: Map<String, String>): String {
+        val genericAuthLabels = setOf("Bearer Client", "LAN Client")
+        if (authLabel.isNotBlank() && authLabel !in genericAuthLabels) {
+            return authLabel.take(48)
+        }
+        val ua = headers["user-agent"]?.trim().orEmpty()
+        return ua.ifBlank { authLabel }.ifBlank { "External AI Client" }.take(48)
+    }
+
     private fun authorizeRequest(headers: Map<String, String>, query: Map<String, String>): RequestAuthContext? {
         val config = AppStateRegistry.config.value
         val bearer = extractBearerToken(headers, query)
@@ -1589,7 +1651,7 @@ class McpHttpServer(
         val host = uri.host?.lowercase().orEmpty()
         if (host.isBlank()) return null
         val allowed = when (scheme) {
-            "https" -> true
+            "https", "tauri", "vscode-webview", "app", "capacitor" -> true
             "http" -> isLocalOrLanHost(host)
             else -> false
         }

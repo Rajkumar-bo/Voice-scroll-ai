@@ -3,7 +3,7 @@ package com.example.data
 import java.util.UUID
 
 enum class AuthMode(val label: String, val description: String) {
-    OPEN_LAN("No API Key (Direct)", "Connect Claude.ai, Claude Desktop & MCP clients directly without an API key or OAuth token"),
+    OPEN_LAN("No API Key (Direct)", "Instant single-URL connection for Claude, ChatGPT, Cursor, Gemini & any AI custom connector without an API key or OAuth"),
     BEARER_TOKEN("Bearer Token", "Static Authorization header or ?token= for CLI, Cursor & scripts"),
     OAUTH_2_1("OAuth 2.1 + PKCE", "2-digit on-device approval for OAuth-enabled AI Connectors")
 }
@@ -101,7 +101,13 @@ data class OAuthSecurityPolicy(
     val allowClientCredentialsGrant: Boolean = true,
     val accessTokenTtlMinutes: Int = 60,
     val refreshTokenTtlDays: Int = 14,
-    val rotateRefreshTokens: Boolean = true
+    val rotateRefreshTokens: Boolean = true,
+    val encryptTokenVault: Boolean = true,
+    val autoRotateExpiringTokens: Boolean = true,
+    val rotationLeadMinutes: Int = 15,
+    val rotationScheduleDays: Int = 7,
+    val vaultKeyVersion: Int = 1,
+    val lastVaultKeyRotationAtMs: Long? = null
 )
 
 enum class TunnelMode(val label: String, val hint: String) {
@@ -588,6 +594,11 @@ data class ServerConfig(
     val startOnBootEnabled: Boolean = true,
     val continuousAccessibilityEnabled: Boolean = false,
     val lockServerUrl: Boolean = true,
+    val autoStartTunnelOnLaunch: Boolean = true,
+    val autoCopyClaudeUrlOnConnect: Boolean = true,
+    val universalSingleUrlMode: Boolean = true,
+    val connectorLinkAudioEnabled: Boolean = true,
+    val connectorLinkHapticsEnabled: Boolean = true,
     val authMode: AuthMode = AuthMode.OPEN_LAN,
     val bearerToken: String = "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}",
     val tunnelMode: TunnelMode = TunnelMode.BUILT_IN_HTTPS,
@@ -788,6 +799,21 @@ data class ServerConfig(
     fun sseEndpoint(localIp: String, liveTunnelUrl: String = ""): String =
         "${effectiveBaseUrl(localIp, liveTunnelUrl)}/sse"
 
+    /**
+     * Canonical single MCP URL for pasting into ANY AI custom connector (Claude, ChatGPT,
+     * Gemini, Cursor, Windsurf, VS Code, Zapier, n8n, or custom MCP clients).
+     * Prefers the verified https://.../mcp tunnel endpoint when live, and embeds ?token=
+     * automatically only when Bearer auth is active so 1-paste always succeeds.
+     */
+    fun universalConnectorUrl(localIp: String, liveTunnelUrl: String = ""): String {
+        val baseMcp = claudeHttpsMcpEndpoint(liveTunnelUrl) ?: mcpEndpoint(localIp, liveTunnelUrl)
+        return if (authMode == AuthMode.BEARER_TOKEN) {
+            "$baseMcp?token=$bearerToken"
+        } else {
+            baseMcp
+        }
+    }
+
     companion object {
         private val PRIVATE_HOST_REGEX = Regex(
             pattern = "^(localhost|127\\..+|10\\..+|192\\.168\\..+|172\\.(1[6-9]|2\\d|3[0-1])\\..+|\\[::1\\]|.+\\.local)$",
@@ -926,7 +952,9 @@ data class ServerRuntimeStats(
     val tunnelStatus: TunnelStatus = TunnelStatus.IDLE,
     val tunnelError: String? = null,
     val tunnelActiveConnections: Int = 0,
-    val activeRelayLabel: String = ""
+    val activeRelayLabel: String = "",
+    val lastLinkedClientName: String = "",
+    val lastLinkedAtMs: Long? = null
 )
 
 data class DeviceReadiness(

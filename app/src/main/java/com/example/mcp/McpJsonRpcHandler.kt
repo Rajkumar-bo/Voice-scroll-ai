@@ -14,7 +14,10 @@ import org.json.JSONObject
  * Model Context Protocol (MCP) JSON-RPC 2.0 dispatcher supporting Streamable HTTP, JSON-RPC batching,
  * and SSE clients (Claude.ai, Claude Desktop, ChatGPT Connectors, Gemini CLI, Cursor).
  */
-class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
+class McpJsonRpcHandler(
+    private val toolExecutor: McpToolExecutor,
+    private val onExternalClientInitialized: ((clientDisplayName: String) -> Unit)? = null
+) {
 
     companion object {
         const val PROTOCOL_VERSION = "2025-03-26"
@@ -126,6 +129,13 @@ class McpJsonRpcHandler(private val toolExecutor: McpToolExecutor) {
                         "instructions",
                         "⚡ ULTRA-FAST LIVE SCREEN INTERACTION & GESTURE ENGINE: On-device Android Remote Control MCP server featuring zero-vision accessibility automation, multi-step batching (batch_actions — execute up to 12 click/type/swipe/wait steps in ONE round-trip!), smart accessibility clicking (accessibility_node_click with semantic ACTION_CLICK + automatic touch fallback), touch gesture injection (inject_gesture), and sub-50ms screen tree reads (live_screen_interact, get_live_screen_state, read_screen). For maximum speed and accuracy: (1) chain deterministic multi-step flows with batch_actions in a single call, (2) use accessibility_node_click / inject_gesture with @nodeIds or text, (3) avoid screenshots unless visual pixels are strictly needed."
                     )
+                }
+                val clientName = params.optJSONObject("clientInfo")?.optString("name", "").orEmpty().trim()
+                val isInternalDiagnostic = clientName.equals("claude-diagnostic", ignoreCase = true) ||
+                    clientName.contains("loopback", ignoreCase = true) ||
+                    clientName.contains("self-test", ignoreCase = true)
+                if (!isInternalDiagnostic) {
+                    onExternalClientInitialized?.invoke(clientName.ifBlank { clientSource }.take(48))
                 }
                 logProtocolCall(clientSource, method, "Client initialized", start)
                 successResponse(id, result)

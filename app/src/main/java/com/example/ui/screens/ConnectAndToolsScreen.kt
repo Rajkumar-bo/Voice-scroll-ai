@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.HelpOutline
 import android.widget.Toast
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -47,6 +48,8 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -150,6 +153,11 @@ fun ConnectAndToolsScreen(
     onOpenInPlayground: (String) -> Unit,
     onOpenSecurityVault: () -> Unit,
     onOptimizeForClaude: (Boolean) -> Unit = {},
+    onToggleAutoStartTunnel: (Boolean) -> Unit = {},
+    onToggleAutoCopyClaudeUrl: (Boolean) -> Unit = {},
+    onToggleConnectorLinkAudio: (Boolean) -> Unit = {},
+    onToggleConnectorLinkHaptics: (Boolean) -> Unit = {},
+    onPreviewConnectorLinkCue: () -> Unit = {},
     onUpdateAutoTurboSettings: (Boolean, Long) -> Unit = { _, _ -> },
     onToggleAutoReconnectOnWsDrop: (Boolean) -> Unit = {},
     onUpdateMacroRetrySettings: (Boolean, Int) -> Unit = { _, _ -> },
@@ -278,6 +286,11 @@ fun ConnectAndToolsScreen(
                         onTriggerOAuthDemo = onTriggerOAuthDemo,
                         onOpenSecurityVault = onOpenSecurityVault,
                         onOptimizeForClaude = onOptimizeForClaude,
+                        onToggleAutoStartTunnel = onToggleAutoStartTunnel,
+                        onToggleAutoCopyClaudeUrl = onToggleAutoCopyClaudeUrl,
+                        onToggleConnectorLinkAudio = onToggleConnectorLinkAudio,
+                        onToggleConnectorLinkHaptics = onToggleConnectorLinkHaptics,
+                        onPreviewConnectorLinkCue = onPreviewConnectorLinkCue,
                         onUpdateAutoTurboSettings = onUpdateAutoTurboSettings,
                         onToggleAutoReconnectOnWsDrop = onToggleAutoReconnectOnWsDrop,
                         onUpdateMacroRetrySettings = onUpdateMacroRetrySettings,
@@ -331,6 +344,11 @@ private fun ClientsAndTunnelTab(
     onTriggerOAuthDemo: () -> Unit,
     onOpenSecurityVault: () -> Unit,
     onOptimizeForClaude: (Boolean) -> Unit,
+    onToggleAutoStartTunnel: (Boolean) -> Unit,
+    onToggleAutoCopyClaudeUrl: (Boolean) -> Unit,
+    onToggleConnectorLinkAudio: (Boolean) -> Unit,
+    onToggleConnectorLinkHaptics: (Boolean) -> Unit,
+    onPreviewConnectorLinkCue: () -> Unit,
     onUpdateAutoTurboSettings: (Boolean, Long) -> Unit,
     onToggleAutoReconnectOnWsDrop: (Boolean) -> Unit,
     onUpdateMacroRetrySettings: (Boolean, Int) -> Unit,
@@ -343,6 +361,7 @@ private fun ClientsAndTunnelTab(
     }
     val activeEndpoint = config.mcpEndpoint(stats.localIp, stats.liveTunnelUrl)
     val isHttpsLive = config.hasPublicHttpsUrl(stats.liveTunnelUrl)
+    var showAllClientGuides by rememberSaveable { mutableStateOf(false) }
 
     var portInput by remember(config.port) { mutableStateOf(config.port.toString()) }
     var publicUrlInput by remember(config.customPublicUrl) { mutableStateOf(config.customPublicUrl) }
@@ -357,7 +376,7 @@ private fun ClientsAndTunnelTab(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Claude Quick Connect & Offline Fix Hub (Top Priority)
+        // 1. Universal Single MCP URL & Instant Connector Hub (Top Priority)
         item {
             ClaudeQuickConnectCard(
                 config = config,
@@ -365,7 +384,12 @@ private fun ClientsAndTunnelTab(
                 loopbackTest = loopbackTest,
                 isRunningSelfTest = isRunningSelfTest,
                 onRunSelfTest = onRunSelfTest,
-                onOptimizeForClaude = onOptimizeForClaude
+                onOptimizeForClaude = onOptimizeForClaude,
+                onToggleAutoStartTunnel = onToggleAutoStartTunnel,
+                onToggleAutoCopyClaudeUrl = onToggleAutoCopyClaudeUrl,
+                onToggleConnectorLinkAudio = onToggleConnectorLinkAudio,
+                onToggleConnectorLinkHaptics = onToggleConnectorLinkHaptics,
+                onPreviewConnectorLinkCue = onPreviewConnectorLinkCue
             )
         }
 
@@ -1177,17 +1201,48 @@ private fun ClientsAndTunnelTab(
             }
         }
 
-        // Client Guides (Claude, ChatGPT, Gemini CLI, Cursor)
+        // Client Guides (Collapsible advanced transport snippets)
         item {
-            Text(
-                text = "AI Client Connectors (Claude, ChatGPT, Gemini, Cursor)",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.medium)
+                    .clickable { showAllClientGuides = !showAllClientGuides }
+                    .testTag("toggle_client_guides_header"),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.universal_mcp_client_guides_title),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "${guides.size} AI client profiles using your single MCP URL",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = if (showAllClientGuides) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (showAllClientGuides) "Collapse client guides" else "Expand client guides"
+                    )
+                }
+            }
         }
 
-        items(guides, key = { it.id }) { guide ->
-            ClientGuideCard(guide = guide)
+        if (showAllClientGuides) {
+            items(guides, key = { it.id }) { guide ->
+                ClientGuideCard(guide = guide)
+            }
         }
 
         // Server Network, Auth & OAuth 2.1 Card
@@ -1884,15 +1939,24 @@ private fun ClaudeQuickConnectCard(
     loopbackTest: LoopbackTestResult?,
     isRunningSelfTest: Boolean,
     onRunSelfTest: () -> Unit,
-    onOptimizeForClaude: (Boolean) -> Unit
+    onOptimizeForClaude: (Boolean) -> Unit,
+    onToggleAutoStartTunnel: (Boolean) -> Unit = {},
+    onToggleAutoCopyClaudeUrl: (Boolean) -> Unit = {},
+    onToggleConnectorLinkAudio: (Boolean) -> Unit = {},
+    onToggleConnectorLinkHaptics: (Boolean) -> Unit = {},
+    onPreviewConnectorLinkCue: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var selectedClaudeTab by rememberSaveable { mutableIntStateOf(3) }
     var showTroubleshooting by rememberSaveable { mutableStateOf(false) }
+    var showAdvancedSnippets by rememberSaveable { mutableStateOf(false) }
     var pendingAutoCopyHttps by rememberSaveable { mutableStateOf(false) }
 
     val sseUrl = remember(config, stats.localIp, stats.liveTunnelUrl) {
         ClientConfigGenerator.claudeSseUrl(config, stats.localIp, stats.liveTunnelUrl)
+    }
+    val universalUrl = remember(config, stats.localIp, stats.liveTunnelUrl) {
+        ClientConfigGenerator.universalMcpUrl(config, stats.localIp, stats.liveTunnelUrl)
     }
     val httpsClaudeMcpUrl = remember(config, stats.liveTunnelUrl) {
         ClientConfigGenerator.claudeHttpsMcpUrl(config, stats.liveTunnelUrl)
@@ -1902,11 +1966,13 @@ private fun ClaudeQuickConnectCard(
     val isTunnelConnecting = stats.tunnelStatus == TunnelStatus.CONNECTING
     val autoCopiedToast = stringResource(R.string.claude_https_autocopied_toast)
     val startingHttpsToast = stringResource(R.string.claude_https_starting_toast)
+    val universalCopiedToast = stringResource(R.string.universal_mcp_copied_toast)
 
     LaunchedEffect(httpsClaudeMcpUrl, pendingAutoCopyHttps) {
         if (pendingAutoCopyHttps && httpsClaudeMcpUrl != null) {
             pendingAutoCopyHttps = false
-            copyText(context, "Claude HTTPS MCP URL", httpsClaudeMcpUrl)
+            val toCopy = config.universalConnectorUrl(stats.localIp, stats.liveTunnelUrl)
+            copyText(context, "Universal MCP URL", toCopy)
             Toast.makeText(context, autoCopiedToast, Toast.LENGTH_LONG).show()
         }
     }
@@ -1918,7 +1984,7 @@ private fun ClaudeQuickConnectCard(
             .card3DDepth(
                 tiltMultiplier = 1.1f,
                 cornerRadius = 22.dp,
-                accentColor = if (isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                accentColor = if (isRunning && isTunnelLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
             ),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
@@ -1926,7 +1992,8 @@ private fun ClaudeQuickConnectCard(
         ),
         border = BorderStroke(
             1.5.dp,
-            if (isRunning) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+            if (isRunning && isTunnelLive) MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
+            else if (isRunning) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
             else MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
         )
     ) {
@@ -1934,7 +2001,6 @@ private fun ClaudeQuickConnectCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 3D Wave Grid
             Terminal3DWaveGrid(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1948,7 +2014,8 @@ private fun ClaudeQuickConnectCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.FlashOn,
@@ -1957,11 +2024,11 @@ private fun ClaudeQuickConnectCard(
                     )
                     Column {
                         Text(
-                            text = "Claude Remote Connector",
+                            text = stringResource(R.string.universal_mcp_title),
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            text = "1-Tap HTTPS & No-Key Setup",
+                            text = "1 URL • Streamable HTTP + SSE • Any AI",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1970,8 +2037,13 @@ private fun ClaudeQuickConnectCard(
 
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = if (isRunning) MaterialTheme.colorScheme.secondaryContainer
-                    else MaterialTheme.colorScheme.errorContainer
+                    color = if (isRunning && isTunnelLive) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else if (isRunning) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer
+                    }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -1981,68 +2053,142 @@ private fun ClaudeQuickConnectCard(
                         Surface(
                             modifier = Modifier.size(8.dp),
                             shape = RoundedCornerShape(50),
-                            color = if (isRunning) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                            color = if (isRunning && isTunnelLive) MaterialTheme.colorScheme.secondary
+                            else if (isRunning) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.error
                         ) {}
                         Text(
-                            text = if (isRunning) "SERVER ONLINE" else "SERVER STOPPED",
+                            text = when {
+                                isRunning && isTunnelLive -> stringResource(R.string.universal_mcp_ready_badge)
+                                isRunning -> "SERVER ONLINE"
+                                else -> "SERVER STOPPED"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isRunning) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onErrorContainer
+                            color = when {
+                                isRunning && isTunnelLive -> MaterialTheme.colorScheme.onSecondaryContainer
+                                isRunning -> MaterialTheme.colorScheme.onPrimaryContainer
+                                else -> MaterialTheme.colorScheme.onErrorContainer
+                            }
                         )
                     }
                 }
             }
 
+            Text(
+                text = stringResource(R.string.universal_mcp_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            // Supported AI connector badges
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf("Claude", "ChatGPT", "Cursor", "Gemini", "VS Code", "Windsurf", "Any MCP").forEach { aiName ->
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Text(
+                            text = aiName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            if (stats.lastLinkedClientName.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+                    modifier = Modifier.testTag("last_linked_client_badge")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Link,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.universal_mcp_linked_client_badge, stats.lastLinkedClientName),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Single Canonical MCP URL Box (Tap to Copy)
             Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable {
+                        copyText(context, "Universal MCP URL", universalUrl)
+                        Toast.makeText(context, universalCopiedToast, Toast.LENGTH_SHORT).show()
+                    }
+                    .testTag("universal_single_url_box"),
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 border = BorderStroke(
                     1.dp,
-                    if (isTunnelLive) MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                    if (isTunnelLive) MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)
                     else MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
                 )
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (isTunnelLive) {
-                                stringResource(R.string.claude_https_ready_label)
+                                "SINGLE UNIVERSAL MCP URL (HTTPS LIVE)"
                             } else {
                                 stringResource(R.string.claude_https_http_only_label)
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isTunnelLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
                         )
+                        Spacer(Modifier.height(2.dp))
                         Text(
-                            text = httpsClaudeMcpUrl
-                                ?: if (stats.localIp.isNotBlank()) "http://${stats.localIp}:${config.port}/mcp" else "http://127.0.0.1:${config.port}/mcp",
+                            text = universalUrl,
                             fontFamily = MonoFontFamily,
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             color = if (isTunnelLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = "AUTH MODE",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = if (config.authMode == AuthMode.OPEN_LAN) {
-                                stringResource(R.string.claude_nokey_ready_badge)
-                            } else {
-                                config.authMode.label
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (config.authMode == AuthMode.OPEN_LAN) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                    Spacer(Modifier.width(6.dp))
+                    IconButton(
+                        onClick = {
+                            copyText(context, "Universal MCP URL", universalUrl)
+                            Toast.makeText(context, universalCopiedToast, Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.testTag("copy_universal_mcp_url_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy Universal MCP URL",
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -2119,8 +2265,8 @@ private fun ClaudeQuickConnectCard(
             if (config.authMode != AuthMode.OPEN_LAN) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("claude_auth_key_warning_banner")
@@ -2136,19 +2282,19 @@ private fun ClaudeQuickConnectCard(
                             Icon(
                                 imageVector = Icons.Rounded.ErrorOutline,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
+                                tint = MaterialTheme.colorScheme.tertiary,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
                                 text = stringResource(R.string.claude_nokey_auth_warn_title),
                                 style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
                             )
                         }
                         Text(
                             text = stringResource(R.string.claude_nokey_auth_warn_body, config.authMode.label),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
                         Button(
                             onClick = {
@@ -2156,7 +2302,7 @@ private fun ClaudeQuickConnectCard(
                                 onOptimizeForClaude(true)
                                 Toast.makeText(
                                     context,
-                                    "Switched to No API Key (Direct) & HTTPS — Claude can connect without an API key!",
+                                    "Switched to Instant No-Key Direct & HTTPS — paste your single URL into any AI connector!",
                                     Toast.LENGTH_LONG
                                 ).show()
                             },
@@ -2173,61 +2319,39 @@ private fun ClaudeQuickConnectCard(
                 }
             }
 
+            // Primary Instant-Connect Action Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Button(
                     onClick = {
-                        val isWebTab = selectedClaudeTab == 3
                         onOptimizeForClaude(true)
-                        if (isWebTab) {
-                            val cleanHttpsMcp = config.claudeHttpsMcpEndpoint(stats.liveTunnelUrl)
-                            if (cleanHttpsMcp != null) {
-                                copyText(context, "Claude.ai HTTPS No-Key Connector URL", cleanHttpsMcp)
-                                Toast.makeText(
-                                    context,
-                                    "No-Key HTTPS URL copied! Paste into Claude MCP Server URL (leave API Key blank).",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            } else {
-                                pendingAutoCopyHttps = true
-                                Toast.makeText(context, startingHttpsToast, Toast.LENGTH_LONG).show()
-                            }
+                        val cleanHttpsMcp = config.claudeHttpsMcpEndpoint(stats.liveTunnelUrl)
+                        if (cleanHttpsMcp != null) {
+                            val single = config.universalConnectorUrl(stats.localIp, stats.liveTunnelUrl)
+                            copyText(context, "Universal MCP URL", single)
+                            Toast.makeText(context, universalCopiedToast, Toast.LENGTH_LONG).show()
                         } else {
-                            val cleanSseUrl = config.sseEndpoint(stats.localIp, stats.liveTunnelUrl)
-                            val snippet = """
-                                {
-                                  "mcpServers": {
-                                    "android-remote": {
-                                      "url": "$cleanSseUrl"
-                                    }
-                                  }
-                                }
-                            """.trimIndent()
-                            copyText(context, "Claude Desktop Config", snippet)
-                            Toast.makeText(
-                                context,
-                                "No-Key Direct mode enabled & JSON copied! Paste into claude_desktop_config.json",
-                                Toast.LENGTH_LONG
-                            ).show()
+                            pendingAutoCopyHttps = true
+                            Toast.makeText(context, startingHttpsToast, Toast.LENGTH_LONG).show()
                         }
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("fix_for_claude_button")
                 ) {
-                    Icon(Icons.Rounded.FlashOn, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Fix & Optimize for Claude")
+                    Text(stringResource(R.string.universal_mcp_copy_btn), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
                 OutlinedButton(
                     onClick = onRunSelfTest,
                     enabled = !isRunningSelfTest,
                     modifier = Modifier
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("claude_quick_self_test_button")
                 ) {
                     if (isRunningSelfTest) {
@@ -2240,7 +2364,138 @@ private fun ClaudeQuickConnectCard(
                         Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
                     Spacer(Modifier.width(6.dp))
-                    Text("Self-Test")
+                    Text(stringResource(R.string.universal_mcp_verify_btn), maxLines = 1)
+                }
+            }
+
+            // Auto-Start & Auto-Copy Controls
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.universal_mcp_auto_start_title), style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                stringResource(R.string.universal_mcp_auto_start_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = config.autoStartTunnelOnLaunch,
+                            onCheckedChange = onToggleAutoStartTunnel,
+                            modifier = Modifier.testTag("universal_auto_start_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.universal_mcp_auto_copy_title), style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                stringResource(R.string.universal_mcp_auto_copy_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = config.autoCopyClaudeUrlOnConnect,
+                            onCheckedChange = onToggleAutoCopyClaudeUrl,
+                            modifier = Modifier.testTag("universal_auto_copy_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VolumeUp,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(stringResource(R.string.universal_mcp_link_audio_title), style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    stringResource(R.string.universal_mcp_link_audio_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = config.connectorLinkAudioEnabled,
+                            onCheckedChange = onToggleConnectorLinkAudio,
+                            modifier = Modifier.testTag("connector_link_audio_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Vibration,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(stringResource(R.string.universal_mcp_link_haptics_title), style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    stringResource(R.string.universal_mcp_link_haptics_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = config.connectorLinkHapticsEnabled,
+                            onCheckedChange = onToggleConnectorLinkHaptics,
+                            modifier = Modifier.testTag("connector_link_haptics_switch")
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onPreviewConnectorLinkCue,
+                        enabled = config.connectorLinkAudioEnabled || config.connectorLinkHapticsEnabled,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("test_connector_link_cue_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.universal_mcp_test_cue_btn))
+                    }
                 }
             }
 
@@ -2270,148 +2525,180 @@ private fun ClaudeQuickConnectCard(
                 }
             }
 
-            SingleChoiceSegmentedButtonRow(
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 4.dp)
+                    .heightIn(min = 48.dp)
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable { showAdvancedSnippets = !showAdvancedSnippets }
+                    .testTag("toggle_advanced_snippets_button"),
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
             ) {
-                val tabs = listOf("Desktop", "Bridge", "CLI", "Web", "USB")
-                tabs.forEachIndexed { idx, title ->
-                    SegmentedButton(
-                        selected = selectedClaudeTab == idx,
-                        onClick = { selectedClaudeTab = idx },
-                        shape = SegmentedButtonDefaults.itemShape(idx, tabs.size)
-                    ) {
-                        Text(text = title, maxLines = 1, fontSize = 11.sp, overflow = TextOverflow.Ellipsis)
-                    }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.universal_mcp_snippets_toggle),
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Icon(
+                        imageVector = if (showAdvancedSnippets) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null
+                    )
                 }
             }
 
-            when (selectedClaudeTab) {
-                0 -> {
-                    val snippet = """
-                        {
-                          "mcpServers": {
-                            "android-remote": {
-                              "url": "$sseUrl"
-                            }
-                          }
-                        }
-                    """.trimIndent()
-                    ClaudeSnippetBox(
-                        title = "claude_desktop_config.json (Native SSE)",
-                        pathHint = "macOS: ~/Library/Application Support/Claude/claude_desktop_config.json\nWindows: %APPDATA%\\Claude\\claude_desktop_config.json",
-                        snippet = snippet,
-                        testTag = "copy_claude_desktop_native_button"
-                    )
-                }
-                1 -> {
-                    val snippet = """
-                        {
-                          "mcpServers": {
-                            "android-remote": {
-                              "command": "npx",
-                              "args": [
-                                "-y",
-                                "mcp-remote",
-                                "$sseUrl"
-                              ]
-                            }
-                          }
-                        }
-                    """.trimIndent()
-                    ClaudeSnippetBox(
-                        title = "claude_desktop_config.json (Universal stdio Bridge)",
-                        pathHint = "Works on any Claude Desktop version. Requires Node.js / npx on computer.",
-                        snippet = snippet,
-                        testTag = "copy_claude_desktop_bridge_button"
-                    )
-                }
-                2 -> {
-                    val cmd = "claude mcp add android-remote \"$sseUrl\""
-                    ClaudeSnippetBox(
-                        title = "Claude Code CLI Command",
-                        pathHint = "Run in terminal on your computer. Registers Remote MCP with 1 command.",
-                        snippet = cmd,
-                        testTag = "copy_claude_code_button"
-                    )
-                }
-                3 -> {
-                    if (httpsClaudeMcpUrl != null) {
-                        ClaudeSnippetBox(
-                            title = "Claude.ai HTTPS No-Key Connector URL",
-                            pathHint = "Public HTTPS tunnel is LIVE — ${stringResource(R.string.claude_nokey_web_hint)}",
-                            snippet = httpsClaudeMcpUrl,
-                            testTag = "copy_claude_ai_url_button"
-                        )
-                    } else {
-                        Surface(
-                            shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+            AnimatedVisibility(visible = showAdvancedSnippets) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SingleChoiceSegmentedButtonRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                    ) {
+                        val tabs = listOf("Desktop", "Bridge", "CLI", "Web", "USB")
+                        tabs.forEachIndexed { idx, title ->
+                            SegmentedButton(
+                                selected = selectedClaudeTab == idx,
+                                onClick = { selectedClaudeTab = idx },
+                                shape = SegmentedButtonDefaults.itemShape(idx, tabs.size)
                             ) {
-                                Text(
-                                    text = stringResource(R.string.claude_https_required_title),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                                Text(
-                                    text = stringResource(R.string.claude_https_web_placeholder),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Button(
-                                    onClick = {
-                                        pendingAutoCopyHttps = true
-                                        onOptimizeForClaude(true)
-                                        Toast.makeText(context, startingHttpsToast, Toast.LENGTH_LONG).show()
-                                    },
-                                    enabled = !isTunnelConnecting,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("copy_claude_ai_url_button")
-                                ) {
-                                    if (isTunnelConnecting) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.onPrimary
-                                        )
-                                    } else {
-                                        Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    }
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = stringResource(
-                                            if (isTunnelConnecting) R.string.claude_https_connecting_btn
-                                            else R.string.claude_https_enable_btn
-                                        )
-                                    )
-                                }
+                                Text(text = title, maxLines = 1, fontSize = 11.sp, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
-                }
-                else -> {
-                    val usbSnippet = """
-                        # 1. Connect phone via USB cable and run in terminal:
-                        adb reverse tcp:${config.port} tcp:${config.port}
 
-                        # 2. In claude_desktop_config.json, use:
-                        "url": "http://localhost:${config.port}/sse"
-                    """.trimIndent()
-                    ClaudeSnippetBox(
-                        title = "USB Cable Zero-Lag Bridge (ADB)",
-                        pathHint = "100% immune to Wi-Fi router isolation and firewall blocks.",
-                        snippet = usbSnippet,
-                        testTag = "copy_adb_usb_button"
-                    )
+                    when (selectedClaudeTab) {
+                        0 -> {
+                            val snippet = """
+                                {
+                                  "mcpServers": {
+                                    "android-remote": {
+                                      "url": "$universalUrl"
+                                    }
+                                  }
+                                }
+                            """.trimIndent()
+                            ClaudeSnippetBox(
+                                title = "claude_desktop_config.json (Universal URL)",
+                                pathHint = "macOS: ~/Library/Application Support/Claude/claude_desktop_config.json\nWindows: %APPDATA%\\Claude\\claude_desktop_config.json",
+                                snippet = snippet,
+                                testTag = "copy_claude_desktop_native_button"
+                            )
+                        }
+                        1 -> {
+                            val snippet = """
+                                {
+                                  "mcpServers": {
+                                    "android-remote": {
+                                      "command": "npx",
+                                      "args": [
+                                        "-y",
+                                        "mcp-remote",
+                                        "$universalUrl"
+                                      ]
+                                    }
+                                  }
+                                }
+                            """.trimIndent()
+                            ClaudeSnippetBox(
+                                title = "claude_desktop_config.json (Universal stdio Bridge)",
+                                pathHint = "Works on any Claude Desktop version. Requires Node.js / npx on computer.",
+                                snippet = snippet,
+                                testTag = "copy_claude_desktop_bridge_button"
+                            )
+                        }
+                        2 -> {
+                            val cmd = "claude mcp add android-remote \"$universalUrl\""
+                            ClaudeSnippetBox(
+                                title = "Claude Code CLI Command",
+                                pathHint = "Run in terminal on your computer. Registers Remote MCP with 1 command.",
+                                snippet = cmd,
+                                testTag = "copy_claude_code_button"
+                            )
+                        }
+                        3 -> {
+                            if (httpsClaudeMcpUrl != null) {
+                                ClaudeSnippetBox(
+                                    title = "Claude / ChatGPT / Gemini Universal HTTPS URL",
+                                    pathHint = "Public HTTPS tunnel is LIVE — ${stringResource(R.string.claude_nokey_web_hint)}",
+                                    snippet = universalUrl,
+                                    testTag = "copy_claude_ai_url_button"
+                                )
+                            } else {
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.claude_https_required_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.claude_https_web_placeholder),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Button(
+                                            onClick = {
+                                                pendingAutoCopyHttps = true
+                                                onOptimizeForClaude(true)
+                                                Toast.makeText(context, startingHttpsToast, Toast.LENGTH_LONG).show()
+                                            },
+                                            enabled = !isTunnelConnecting,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("copy_claude_ai_url_button")
+                                        ) {
+                                            if (isTunnelConnecting) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            } else {
+                                                Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            }
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = stringResource(
+                                                    if (isTunnelConnecting) R.string.claude_https_connecting_btn
+                                                    else R.string.claude_https_enable_btn
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            val usbSnippet = """
+                                # 1. Connect phone via USB cable and run in terminal:
+                                adb reverse tcp:${config.port} tcp:${config.port}
+
+                                # 2. In claude_desktop_config.json or any local MCP client, use:
+                                "url": "http://localhost:${config.port}/mcp"
+                            """.trimIndent()
+                            ClaudeSnippetBox(
+                                title = "USB Cable Zero-Lag Bridge (ADB)",
+                                pathHint = "100% immune to Wi-Fi router isolation and firewall blocks. Supports $sseUrl too.",
+                                snippet = usbSnippet,
+                                testTag = "copy_adb_usb_button"
+                            )
+                        }
+                    }
                 }
             }
 

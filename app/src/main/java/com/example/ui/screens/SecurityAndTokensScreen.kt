@@ -81,11 +81,15 @@ import com.example.data.OAuthScope
 import com.example.data.OAuthSecurityPolicy
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
+import com.example.security.TokenVaultStatus
 import com.example.ui.components.AnimatedContent3D
 import com.example.ui.components.SecurityShield3DPrism
 import com.example.ui.components.floating3D
 import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun SecurityAndTokensScreen(
@@ -94,6 +98,7 @@ fun SecurityAndTokensScreen(
     registeredClients: List<OAuthClientCredential>,
     activeSessions: List<OAuthAuthorizedClient>,
     pendingApprovals: List<OAuthPendingApproval>,
+    vaultStatus: TokenVaultStatus = TokenVaultStatus(),
     oneTimeSecret: Triple<String, String, String>?,
     feedbackMessage: String?,
     selectedSubTab: Int,
@@ -112,6 +117,9 @@ fun SecurityAndTokensScreen(
     onTriggerDemoApproval: () -> Unit,
     onTriggerExpiringTokenPreview: () -> Unit,
     onRefreshSession: (String) -> Unit,
+    onRotateSessionToken: (String) -> Unit = {},
+    onRotateVaultKey: () -> Unit = {},
+    onRotateAllTokens: () -> Unit = {},
     onRevokeSession: (String) -> Unit,
     onRevokeAllSessions: () -> Unit,
     onToggleDefaultScope: (OAuthScope) -> Unit,
@@ -166,8 +174,8 @@ fun SecurityAndTokensScreen(
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = onDismissFeedback, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss message", modifier = Modifier.size(16.dp))
+                        IconButton(onClick = onDismissFeedback) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss message", modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -233,8 +241,12 @@ fun SecurityAndTokensScreen(
 
                     1 -> ScopesAndPolicyTab(
                         policy = config.oauthSecurity,
+                        vaultStatus = vaultStatus,
+                        activeSessionCount = activeSessions.size,
                         onToggleDefaultScope = onToggleDefaultScope,
-                        onUpdatePolicy = onUpdatePolicy
+                        onUpdatePolicy = onUpdatePolicy,
+                        onRotateVaultKey = onRotateVaultKey,
+                        onRotateAllTokens = onRotateAllTokens
                     )
 
                     else -> ActiveSessionsTab(
@@ -245,6 +257,7 @@ fun SecurityAndTokensScreen(
                         onTriggerDemoApproval = onTriggerDemoApproval,
                         onTriggerExpiringTokenPreview = onTriggerExpiringTokenPreview,
                         onRefreshSession = onRefreshSession,
+                        onRotateSessionToken = onRotateSessionToken,
                         onRevokeSession = onRevokeSession,
                         onRequestRevokeAll = { showRevokeAllConfirm = true }
                     )
@@ -628,9 +641,14 @@ private fun ClientsAndCredentialsTab(
 @Composable
 private fun ScopesAndPolicyTab(
     policy: OAuthSecurityPolicy,
+    vaultStatus: TokenVaultStatus,
+    activeSessionCount: Int,
     onToggleDefaultScope: (OAuthScope) -> Unit,
-    onUpdatePolicy: ((OAuthSecurityPolicy) -> OAuthSecurityPolicy) -> Unit
+    onUpdatePolicy: ((OAuthSecurityPolicy) -> OAuthSecurityPolicy) -> Unit,
+    onRotateVaultKey: () -> Unit,
+    onRotateAllTokens: () -> Unit
 ) {
+    val timeFmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.US) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -809,6 +827,181 @@ private fun ScopesAndPolicyTab(
             }
         }
 
+        // Encrypted Keystore Token Vault & Rotation Settings
+        item(key = "keystore_token_vault") {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("security_keystore_vault_card"),
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Security,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = stringResource(R.string.oauth_vault_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (policy.encryptTokenVault) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ) {
+                            Text(
+                                text = if (policy.encryptTokenVault) {
+                                    "${vaultStatus.algorithm} • v${policy.vaultKeyVersion}"
+                                } else {
+                                    "MEMORY ONLY"
+                                },
+                                fontFamily = MonoFontFamily,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (policy.encryptTokenVault) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(R.string.oauth_vault_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            val keystoreSource = if (vaultStatus.backedByAndroidKeystore) {
+                                "Hardware-Backed AndroidKeyStore"
+                            } else {
+                                "App-Scoped AES-GCM Key"
+                            }
+                            val keyRotatedLabel = policy.lastVaultKeyRotationAtMs?.let {
+                                timeFmt.format(Date(it))
+                            } ?: "Initial key"
+                            Text(
+                                text = "Storage: $keystoreSource • ${vaultStatus.persistedSessionCount} encrypted session(s)",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 10.5.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Last vault key rotation: $keyRotatedLabel",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    val keystoreTag = if (vaultStatus.backedByAndroidKeystore) "Hardware Keystore" else "App Keystore"
+                    PolicySwitchRow(
+                        title = stringResource(R.string.oauth_vault_encrypt_switch_title),
+                        subtitle = stringResource(R.string.oauth_vault_encrypt_switch_subtitle, policy.vaultKeyVersion, keystoreTag),
+                        checked = policy.encryptTokenVault,
+                        testTag = "security_vault_encrypt_switch",
+                        onCheckedChange = { checked -> onUpdatePolicy { it.copy(encryptTokenVault = checked) } }
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    PolicySwitchRow(
+                        title = stringResource(R.string.oauth_vault_auto_rotate_title),
+                        subtitle = stringResource(R.string.oauth_vault_auto_rotate_subtitle),
+                        checked = policy.autoRotateExpiringTokens,
+                        testTag = "security_vault_auto_rotate_switch",
+                        onCheckedChange = { checked -> onUpdatePolicy { it.copy(autoRotateExpiringTokens = checked) } }
+                    )
+
+                    Text(stringResource(R.string.oauth_vault_lead_window_label), style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(5 to "5 min", 15 to "15 min", 30 to "30 min").forEach { (mins, label) ->
+                            FilterChip(
+                                selected = policy.rotationLeadMinutes == mins,
+                                onClick = { onUpdatePolicy { it.copy(rotationLeadMinutes = mins) } },
+                                label = { Text(label, fontSize = 11.5.sp) },
+                                modifier = Modifier.testTag("security_rotation_lead_$mins")
+                            )
+                        }
+                    }
+
+                    Text(stringResource(R.string.oauth_vault_schedule_label), style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1 to "Daily", 7 to "7 days", 14 to "14 days", 30 to "30 days").forEach { (days, label) ->
+                            FilterChip(
+                                selected = policy.rotationScheduleDays == days,
+                                onClick = { onUpdatePolicy { it.copy(rotationScheduleDays = days) } },
+                                label = { Text(label, fontSize = 11.5.sp) },
+                                modifier = Modifier.testTag("security_rotation_schedule_$days")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onRotateVaultKey,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("security_rotate_vault_key_button")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.oauth_vault_rotate_key_btn), fontSize = 12.sp, maxLines = 1)
+                        }
+                        Button(
+                            onClick = onRotateAllTokens,
+                            enabled = activeSessionCount > 0,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("security_rotate_all_tokens_button")
+                        ) {
+                            Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.oauth_vault_rotate_tokens_btn), fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
         item { Spacer(Modifier.height(16.dp)) }
     }
 }
@@ -822,6 +1015,7 @@ private fun ActiveSessionsTab(
     onTriggerDemoApproval: () -> Unit,
     onTriggerExpiringTokenPreview: () -> Unit,
     onRefreshSession: (String) -> Unit,
+    onRotateSessionToken: (String) -> Unit,
     onRevokeSession: (String) -> Unit,
     onRequestRevokeAll: () -> Unit
 ) {
@@ -992,6 +1186,7 @@ private fun ActiveSessionsTab(
                 ActiveOAuthSessionCard(
                     session = session,
                     onRefreshSession = { onRefreshSession(session.sessionId) },
+                    onRotateSession = { onRotateSessionToken(session.sessionId) },
                     onRevokeSession = { onRevokeSession(session.sessionId) }
                 )
             }
@@ -1021,10 +1216,9 @@ private fun EndpointCopyRow(label: String, url: String) {
             )
         }
         IconButton(
-            onClick = { copySecurityClipboard(context, label, url) },
-            modifier = Modifier.size(36.dp)
+            onClick = { copySecurityClipboard(context, label, url) }
         ) {
-            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy $label URL", modifier = Modifier.size(16.dp))
+            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy $label URL", modifier = Modifier.size(18.dp))
         }
     }
 }

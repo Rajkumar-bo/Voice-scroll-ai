@@ -665,12 +665,20 @@ class McpServerService : Service() {
 
         SandboxedVfsService.getInstance(applicationContext).refreshTelemetry()
         val executor = McpToolExecutor(applicationContext)
-        val handler = McpJsonRpcHandler(executor)
+        val handler = McpJsonRpcHandler(
+            toolExecutor = executor,
+            onExternalClientInitialized = { clientName ->
+                onExternalConnectorLinked(clientName = clientName, fromInitialize = true)
+            }
+        )
         val server = McpHttpServer(
             rpcHandler = handler,
             appContext = applicationContext,
             workflowScope = serviceScope,
-            onWorkflowProgress = { run -> updateWorkflowNotification(run) }
+            onWorkflowProgress = { run -> updateWorkflowNotification(run) },
+            onExternalClientLinked = { clientLabel ->
+                onExternalConnectorLinked(clientName = clientLabel, fromInitialize = false)
+            }
         )
         httpServer?.stop()
         httpServer = server
@@ -1272,6 +1280,25 @@ class McpServerService : Service() {
                 nextRetryAtMs = null
             )
         }
+    }
+
+    private fun onExternalConnectorLinked(clientName: String, fromInitialize: Boolean) {
+        val now = System.currentTimeMillis()
+        val cleanName = clientName.trim().ifBlank { "External AI Client" }
+        AppStateRegistry.updateRuntimeStats { current ->
+            val shouldReplaceLabel = fromInitialize || current.lastLinkedClientName.isBlank() ||
+                (current.lastLinkedAtMs == null || now - current.lastLinkedAtMs > 3_500L)
+            current.copy(
+                lastLinkedClientName = if (shouldReplaceLabel) cleanName else current.lastLinkedClientName,
+                lastLinkedAtMs = now
+            )
+        }
+        val cfg = AppStateRegistry.config.value
+        GestureFeedbackEngine.playConnectorLinkedFeedback(
+            context = applicationContext,
+            audioEnabled = cfg.connectorLinkAudioEnabled,
+            hapticsEnabled = cfg.connectorLinkHapticsEnabled
+        )
     }
 
     private fun updateWorkflowNotification(run: AutonomousWorkflowRun) {

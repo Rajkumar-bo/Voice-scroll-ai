@@ -44,12 +44,34 @@ object OAuthManager {
     private val activeTokens = ConcurrentHashMap<String, OAuthAuthorizedClient>()
     private val reauthNotices = ConcurrentHashMap<String, OAuthReauthNotice>()
 
+    @Volatile
+    private var onSessionsChanged: ((List<OAuthAuthorizedClient>) -> Unit)? = null
+
+    fun setSessionPersistenceCallback(callback: (List<OAuthAuthorizedClient>) -> Unit) {
+        onSessionsChanged = callback
+    }
+
     fun loadPersistedClients(clients: List<OAuthClientCredential>) {
         clients.forEach { c ->
             registeredClients.putIfAbsent(c.clientId, c)
         }
         syncRegisteredClientsToUi()
     }
+
+    fun loadPersistedSessions(sessions: List<OAuthAuthorizedClient>) {
+        val now = System.currentTimeMillis()
+        sessions.forEach { s ->
+            if (s.expiresAtMs > now || !s.refreshToken.isNullOrBlank()) {
+                activeTokens.putIfAbsent(s.accessToken, s)
+            }
+        }
+        AppStateRegistry.setAuthorizedClients(
+            activeTokens.values.sortedByDescending { it.grantedAtMs }
+        )
+    }
+
+    fun getActiveSessions(): List<OAuthAuthorizedClient> =
+        activeTokens.values.sortedByDescending { it.grantedAtMs }
 
     fun getRegisteredClients(): List<OAuthClientCredential> =
         registeredClients.values.sortedByDescending { it.createdAtMs }
@@ -478,6 +500,69 @@ object OAuthManager {
     }
 
     /**
+     * Rotates an active OAuth 2.1 session token pair immediately (revoking the old access token
+     * and optionally rotating the refresh token per policy).
+     */
+    fun rotateSessionToken(sessionId: String): Result<OAuthAuthorizedClient> {
+        val existing = activeTokens.values.firstOrNull { it.sessionId == sessionId }
+            ?: return Result.failure(IllegalArgumentException("OAuth session is no longer active."))
+        val policy = AppStateRegistry.config.value.oauthSecurity
+        activeTokens.remove(existing.accessToken)
+        val now = System.currentTimeMillis()
+        val newAccess = "arc_at_${randomHex(24)}"
+        val newRefresh = when {
+            existing.refreshToken.isNullOrBlank() -> null
+            policy.rotateRefreshTokens -> "arc_rt_${randomHex(24)}"
+            else -> existing.refreshToken
+        }
+        val rotated = existing.copy(
+            accessToken = newAccess,
+            refreshToken = newRefresh,
+            tokenFingerprint = "arc_at_••••${newAccess.takeLast(6)}",
+            grantedAtMs = now,
+            expiresAtMs = now + policy.accessTokenTtlMinutes.toLong() * 60_000L
+        )
+        activeTokens[rotated.accessToken] = rotated
+        clearReauthNotice(rotated.clientId)
+        syncAuthorizedToUi()
+        return Result.success(rotated)
+    }
+
+    fun rotateAllActiveTokens(): Int {
+        val snapshot = activeTokens.values.toList()
+        var rotatedCount = 0
+        for (session in snapshot) {
+            if (rotateSessionToken(session.sessionId).isSuccess) {
+                rotatedCount++
+            }
+        }
+        return rotatedCount
+    }
+
+    /**
+     * Proactively rotates expiring OAuth 2.1 sessions that have a valid refresh token
+     * inside the configured lead window before expiry when auto-rotation is enabled.
+     */
+    fun autoRotateExpiringSessions(nowMs: Long = System.currentTimeMillis()): Int {
+        val policy = AppStateRegistry.config.value.oauthSecurity
+        if (!policy.autoRotateExpiringTokens) return 0
+        val leadMs = policy.rotationLeadMinutes.coerceIn(5, 60).toLong() * 60_000L
+        val refreshMaxAgeMs = policy.refreshTokenTtlDays.toLong() * 24L * 60L * 60_000L
+        var rotatedCount = 0
+        for (session in activeTokens.values.toList()) {
+            val hasValidRefresh = !session.refreshToken.isNullOrBlank() &&
+                (nowMs - session.grantedAtMs) <= refreshMaxAgeMs
+            val remainingMs = session.expiresAtMs - nowMs
+            if (hasValidRefresh && remainingMs in 1L..leadMs) {
+                if (refreshSessionById(session.sessionId).isSuccess) {
+                    rotatedCount++
+                }
+            }
+        }
+        return rotatedCount
+    }
+
+    /**
      * Scans active OAuth 2.1 sessions and transitions expired tokens into explicit
      * manual re-authentication notices so users are immediately alerted.
      */
@@ -816,9 +901,9 @@ object OAuthManager {
     }
 
     private fun syncAuthorizedToUi() {
-        AppStateRegistry.setAuthorizedClients(
-            activeTokens.values.sortedByDescending { it.grantedAtMs }
-        )
+        val sorted = activeTokens.values.sortedByDescending { it.grantedAtMs }
+        AppStateRegistry.setAuthorizedClients(sorted)
+        onSessionsChanged?.invoke(sorted)
     }
 
     private fun syncRegisteredClientsToUi() {

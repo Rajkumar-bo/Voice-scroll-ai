@@ -34,7 +34,36 @@ object GestureFeedbackEngine {
     private val pinchPcm: ShortArray by lazy { synthesizeHarmonicChime(freq1 = 980.0, freq2 = 1470.0, durationMs = 38, gain = 0.21) }
     private val warningAlertPcm: ShortArray by lazy { synthesizeWarningLatencyAlert() }
     private val criticalAlertPcm: ShortArray by lazy { synthesizeCriticalLatencyAlert() }
+    private val connectorLinkedPcm: ShortArray by lazy { synthesizeConnectorLinkedChime() }
     private val lastLatencyAlertMs = AtomicLong(0L)
+    private val lastConnectorLinkCueMs = AtomicLong(0L)
+
+    fun playConnectorLinkedFeedback(
+        context: Context,
+        audioEnabled: Boolean,
+        hapticsEnabled: Boolean,
+        bypassCooldown: Boolean = false
+    ) {
+        if (!audioEnabled && !hapticsEnabled) return
+        val now = System.currentTimeMillis()
+        if (!bypassCooldown) {
+            while (true) {
+                val prev = lastConnectorLinkCueMs.get()
+                if (now - prev < 3_500L) return
+                if (lastConnectorLinkCueMs.compareAndSet(prev, now)) break
+            }
+        } else {
+            lastConnectorLinkCueMs.set(now)
+        }
+
+        val appCtx = context.applicationContext
+        if (hapticsEnabled) {
+            triggerConnectorLinkVibration(appCtx)
+        }
+        if (audioEnabled) {
+            playPcmAsync(appCtx, connectorLinkedPcm)
+        }
+    }
 
     fun playLatencyThresholdAlert(
         context: Context,
@@ -302,6 +331,28 @@ object GestureFeedbackEngine {
         val tone2 = synthesizeHarmonicChime(freq1 = 988.0, freq2 = 1480.0, durationMs = 75, gain = 0.38)
         val tone3 = synthesizeHarmonicChime(freq1 = 1397.0, freq2 = 2093.0, durationMs = 120, gain = 0.42)
         return concatPcm(tone1, gap, tone2, gap, tone3)
+    }
+
+    private fun triggerConnectorLinkVibration(context: Context) {
+        runCatching {
+            val vibrator = resolveVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            val timings = longArrayOf(0L, 12L, 48L, 22L)
+            val amplitudes = intArrayOf(0, 85, 0, 145)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createWaveform(timings, amplitudes, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(timings, -1)
+            }
+        }
+    }
+
+    private fun synthesizeConnectorLinkedChime(): ShortArray {
+        val note1 = synthesizeHarmonicChime(freq1 = 659.25, freq2 = 988.88, durationMs = 62, gain = 0.19)
+        val gap = ShortArray((SAMPLE_RATE * 26) / 1000)
+        val note2 = synthesizeHarmonicChime(freq1 = 880.0, freq2 = 1318.51, durationMs = 96, gain = 0.22)
+        return concatPcm(note1, gap, note2)
     }
 
     private fun concatPcm(vararg chunks: ShortArray): ShortArray {

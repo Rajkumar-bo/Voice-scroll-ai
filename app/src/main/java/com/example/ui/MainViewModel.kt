@@ -1,6 +1,8 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -16,6 +18,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.R
 import com.example.ai.AgentStepCallbacks
 import com.example.ai.AiAgentOrchestrator
 import com.example.ai.AutonomousWorkflowEngine
@@ -86,6 +89,7 @@ import com.example.mcp.WebSocketPingState
 import com.example.mcp.WorkspaceFileManager
 import com.example.security.OAuthManager
 import com.example.security.PiiPrivacyEngine
+import com.example.security.TokenVaultStatus
 import com.example.service.AccessibilityNodeInspector
 import com.example.service.GestureFeedbackEngine
 import com.example.service.GestureMacroJsonExporter
@@ -334,6 +338,14 @@ class MainViewModel(
     private val _securityFeedback = MutableStateFlow<String?>(null)
     val securityFeedback: StateFlow<String?> = _securityFeedback.asStateFlow()
 
+    private val _tokenVaultStatus = MutableStateFlow(TokenVaultStatus())
+    val tokenVaultStatus: StateFlow<TokenVaultStatus> = _tokenVaultStatus.asStateFlow()
+
+    private val _uiToastEvents = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val uiToastEvents: kotlinx.coroutines.flow.SharedFlow<String> = _uiToastEvents
+
+    private var hasAutoCopiedLaunchUrl = false
+
     private val _updateState = MutableStateFlow<UpdateCheckState>(UpdateCheckState.Idle)
     val updateState: StateFlow<UpdateCheckState> = _updateState.asStateFlow()
 
@@ -484,9 +496,48 @@ class MainViewModel(
                     }
                 }
             }
+            OAuthManager.setSessionPersistenceCallback { sessions ->
+                viewModelScope.launch(Dispatchers.IO) {
+                    val status = settingsRepo.saveEncryptedOAuthSessions(sessions)
+                    _tokenVaultStatus.value = status
+                }
+            }
             OAuthManager.loadPersistedClients(settingsRepo.loadOAuthClients())
+            val persistedSessions = withContext(Dispatchers.IO) {
+                settingsRepo.loadEncryptedOAuthSessions()
+            }
+            if (persistedSessions.isNotEmpty()) {
+                OAuthManager.loadPersistedSessions(persistedSessions)
+            }
+            _tokenVaultStatus.value = withContext(Dispatchers.IO) {
+                settingsRepo.readVaultStatus(OAuthManager.getActiveSessions().size)
+            }
             AppStateRegistry.updateRuntimeStats { it.copy(localIp = McpServerService.discoverLocalIpv4()) }
-            if ((loaded.continuousServerEnabled || loaded.continuousAccessibilityEnabled) &&
+            if (loaded.autoStartTunnelOnLaunch) {
+                var needsManagedTunnel = loaded.isManagedOnDeviceTunnel()
+                if (loaded.tunnelMode == TunnelMode.LOCAL_LAN) {
+                    val stableSub = BuiltInTunnelClient.sanitizeSubdomain(loaded.tunnelSubdomain)
+                        .ifBlank { settingsRepo.generateStableSubdomain() }
+                    settingsRepo.saveConfig { cur ->
+                        cur.copy(
+                            tunnelMode = TunnelMode.BUILT_IN_HTTPS,
+                            tunnelSubdomain = BuiltInTunnelClient.sanitizeSubdomain(cur.tunnelSubdomain)
+                                .ifBlank { stableSub }
+                        )
+                    }
+                    needsManagedTunnel = true
+                }
+                if (!AppStateRegistry.runtimeStats.value.isRunning) {
+                    McpServerService.start(appContext)
+                }
+                if (needsManagedTunnel) {
+                    val st = AppStateRegistry.runtimeStats.value
+                    val liveHttps = st.liveTunnelUrl.trim().startsWith("https://")
+                    if (st.tunnelStatus != TunnelStatus.CONNECTED || !liveHttps) {
+                        McpServerService.startTunnel(appContext)
+                    }
+                }
+            } else if ((loaded.continuousServerEnabled || loaded.continuousAccessibilityEnabled) &&
                 ServerPersistenceHelper.shouldKeepAlive(appContext) &&
                 !AppStateRegistry.runtimeStats.value.isRunning
             ) {
@@ -798,12 +849,26 @@ class MainViewModel(
                                 health = ConnectionHealthState.OFFLINE,
                                 lastLatencyMs = null,
                                 lastHttpCode = null,
+                                latestTlsInfo = null,
                                 lastMessage = "Server standby. Start MCP Server or tap Ping to test."
                             )
                         }
                     }
                     else -> {
                         val endpointChanged = baseUrl != lastProbedEndpoint
+                        if (config.value.autoCopyClaudeUrlOnConnect && !hasAutoCopiedLaunchUrl && isRunning) {
+                            val liveHttpsUrl = config.value.claudeHttpsMcpEndpoint(runtimeStats.value.liveTunnelUrl)
+                            if (liveHttpsUrl != null) {
+                                hasAutoCopiedLaunchUrl = true
+                                val universalUrl = config.value.universalConnectorUrl(
+                                    runtimeStats.value.localIp,
+                                    runtimeStats.value.liveTunnelUrl
+                                )
+                                val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("Universal MCP URL", universalUrl))
+                                _uiToastEvents.tryEmit(appContext.getString(R.string.universal_mcp_copied_toast))
+                            }
+                        }
                         _tunnelProbeState.update { current ->
                             if (endpointChanged) {
                                 current.copy(
@@ -814,6 +879,7 @@ class MainViewModel(
                                     consecutiveFailures = 0,
                                     lastMessage = if (isPublic) "HTTPS tunnel connected" else "Local MCP server connected",
                                     history = emptyList(),
+                                    latestTlsInfo = null,
                                     lastLatencyMs = null,
                                     avgLatencyMs = null,
                                     minLatencyMs = null,
@@ -1122,7 +1188,8 @@ class MainViewModel(
                 lastHttpCode = sample.httpCode,
                 lastCheckedAtMs = sample.timestampMs,
                 lastMessage = sample.detail,
-                history = updatedHistory
+                history = updatedHistory,
+                latestTlsInfo = sample.tlsInfo ?: current.latestTlsInfo
             )
         }
     }
@@ -3470,6 +3537,58 @@ class MainViewModel(
             settingsRepo.saveConfig { current ->
                 current.copy(oauthSecurity = transform(current.oauthSecurity))
             }
+            val updatedStatus = withContext(Dispatchers.IO) {
+                settingsRepo.saveEncryptedOAuthSessions(OAuthManager.getActiveSessions())
+            }
+            _tokenVaultStatus.value = updatedStatus
+        }
+    }
+
+    fun rotateVaultMasterKey() {
+        viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) {
+                settingsRepo.rotateVaultMasterKey(OAuthManager.getActiveSessions())
+            }
+            _tokenVaultStatus.value = status
+            _securityFeedback.value = "Rotated Keystore vault master key to v${status.keyVersion} (${status.algorithm})."
+        }
+    }
+
+    fun rotateOAuthSessionToken(sessionId: String) {
+        OAuthManager.rotateSessionToken(sessionId).fold(
+            onSuccess = { rotated ->
+                viewModelScope.launch {
+                    withContext(Dispatchers.IO) {
+                        settingsRepo.markTokenRotatedNow()
+                        _tokenVaultStatus.value = settingsRepo.readVaultStatus(OAuthManager.getActiveSessions().size)
+                    }
+                }
+                dismissedOAuthAlertKeys.update { keys ->
+                    keys.filterNot { it.startsWith("session_${sessionId}:") || it.startsWith("reauth_${rotated.clientId}:") }.toSet()
+                }
+                _securityFeedback.value = "Rotated OAuth 2.1 access token (${rotated.tokenFingerprint}) for ${rotated.clientName}."
+                recomputeOAuthTokenAlerts()
+            },
+            onFailure = { err ->
+                _securityFeedback.value = err.localizedMessage ?: "Unable to rotate session token."
+            }
+        )
+    }
+
+    fun rotateAllOAuthTokens() {
+        val count = OAuthManager.rotateAllActiveTokens()
+        if (count > 0) {
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) {
+                    settingsRepo.markTokenRotatedNow()
+                    _tokenVaultStatus.value = settingsRepo.readVaultStatus(OAuthManager.getActiveSessions().size)
+                }
+            }
+            dismissedOAuthAlertKeys.value = emptySet()
+            _securityFeedback.value = "Rotated $count active OAuth 2.1 token(s) and re-encrypted vault."
+            recomputeOAuthTokenAlerts()
+        } else {
+            _securityFeedback.value = "No active OAuth sessions to rotate."
         }
     }
 
@@ -3580,6 +3699,14 @@ class MainViewModel(
                 while (true) {
                     val hasTrackedTokens = authorizedClients.value.isNotEmpty() || oauthReauthNotices.value.isNotEmpty()
                     if (hasTrackedTokens) {
+                        val rotatedCount = OAuthManager.autoRotateExpiringSessions()
+                        if (rotatedCount > 0) {
+                            withContext(Dispatchers.IO) {
+                                settingsRepo.markTokenRotatedNow()
+                                _tokenVaultStatus.value = settingsRepo.readVaultStatus(OAuthManager.getActiveSessions().size)
+                            }
+                            _securityFeedback.value = "Auto-rotated $rotatedCount expiring OAuth 2.1 token(s)."
+                        }
                         OAuthManager.checkExpiredSessions()
                         recomputeOAuthTokenAlerts()
                         delay(1000L)
@@ -3781,6 +3908,56 @@ class MainViewModel(
 
     fun enableKeylessClaudeAccess() {
         optimizeForClaude(useTunnel = true)
+    }
+
+    fun setAutoStartTunnelOnLaunch(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(autoStartTunnelOnLaunch = enabled) }
+        }
+    }
+
+    fun setAutoCopyClaudeUrlOnConnect(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(autoCopyClaudeUrlOnConnect = enabled) }
+        }
+    }
+
+    fun setConnectorLinkAudioEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(connectorLinkAudioEnabled = enabled) }
+            if (enabled) {
+                com.example.service.GestureFeedbackEngine.playConnectorLinkedFeedback(
+                    context = appContext,
+                    audioEnabled = true,
+                    hapticsEnabled = config.value.connectorLinkHapticsEnabled,
+                    bypassCooldown = true
+                )
+            }
+        }
+    }
+
+    fun setConnectorLinkHapticsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(connectorLinkHapticsEnabled = enabled) }
+            if (enabled) {
+                com.example.service.GestureFeedbackEngine.playConnectorLinkedFeedback(
+                    context = appContext,
+                    audioEnabled = config.value.connectorLinkAudioEnabled,
+                    hapticsEnabled = true,
+                    bypassCooldown = true
+                )
+            }
+        }
+    }
+
+    fun previewConnectorLinkCue() {
+        val cfg = config.value
+        com.example.service.GestureFeedbackEngine.playConnectorLinkedFeedback(
+            context = appContext,
+            audioEnabled = cfg.connectorLinkAudioEnabled,
+            hapticsEnabled = cfg.connectorLinkHapticsEnabled,
+            bypassCooldown = true
+        )
     }
 
     fun regenerateBearerToken() {

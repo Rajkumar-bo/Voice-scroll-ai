@@ -87,6 +87,7 @@ import com.example.data.TunnelMode
 import com.example.data.TunnelReconnectEvent
 import com.example.data.TunnelStatus
 import com.example.mcp.LatencySample
+import com.example.mcp.TlsCertificateInfo
 import com.example.mcp.TunnelLatencyTester
 import com.example.mcp.TunnelProbeState
 import com.example.ui.screens.copyText
@@ -604,6 +605,12 @@ fun LiveTunnelStatusCard(
                 }
             }
 
+            // TLS Certificate Verification Inspector
+            TlsCertificateInspectorBox(
+                activeUrl = activeUrl,
+                tlsInfo = probeState.latestTlsInfo
+            )
+
             // Action Controls Row (48.dp min touch targets)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1102,6 +1109,160 @@ private fun tunnelRttColor(latencyMs: Long?, isPublicTunnel: Boolean): Color {
         latencyMs < fast -> MaterialTheme.colorScheme.secondary
         latencyMs < warn -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.tertiary
+    }
+}
+
+@Composable
+private fun TlsCertificateInspectorBox(
+    activeUrl: String,
+    tlsInfo: TlsCertificateInfo?
+) {
+    val isHttpsUrl = activeUrl.startsWith("https://", ignoreCase = true)
+    val badgeBg: Color
+    val badgeFg: Color
+    val badgeText: String
+
+    when {
+        tlsInfo != null && tlsInfo.isTls && tlsInfo.verified -> {
+            badgeBg = MaterialTheme.colorScheme.secondaryContainer
+            badgeFg = MaterialTheme.colorScheme.secondary
+            badgeText = stringResource(R.string.tls_inspector_verified)
+        }
+        tlsInfo != null && tlsInfo.isTls && !tlsInfo.verified -> {
+            badgeBg = MaterialTheme.colorScheme.errorContainer
+            badgeFg = MaterialTheme.colorScheme.error
+            badgeText = stringResource(R.string.tls_inspector_failed)
+        }
+        !isHttpsUrl -> {
+            badgeBg = MaterialTheme.colorScheme.surfaceVariant
+            badgeFg = MaterialTheme.colorScheme.onSurfaceVariant
+            badgeText = stringResource(R.string.tls_inspector_local_http)
+        }
+        else -> {
+            badgeBg = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
+            badgeFg = MaterialTheme.colorScheme.tertiary
+            badgeText = stringResource(R.string.tls_inspector_pending)
+        }
+    }
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, badgeFg.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("tls_cert_inspector_box")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = if (tlsInfo?.verified == true) Icons.Rounded.CheckCircle else Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = badgeFg,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.tls_inspector_title),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = MonoFontFamily,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = badgeBg
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        color = badgeFg,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            if (tlsInfo != null && tlsInfo.isTls) {
+                val protoCipher = listOfNotNull(
+                    tlsInfo.tlsVersion?.takeIf { it.isNotBlank() },
+                    tlsInfo.cipherSuite?.takeIf { it.isNotBlank() }
+                ).joinToString(" • ")
+                if (protoCipher.isNotBlank()) {
+                    Text(
+                        text = protoCipher,
+                        fontFamily = MonoFontFamily,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                val issuerSubject = buildString {
+                    tlsInfo.issuerName?.takeIf { it.isNotBlank() }?.let { append("Issuer: $it") }
+                    tlsInfo.subjectName?.takeIf { it.isNotBlank() }?.let {
+                        if (isNotEmpty()) append(" • ")
+                        append("SAN/CN: $it")
+                    }
+                }
+                if (issuerSubject.isNotBlank()) {
+                    Text(
+                        text = issuerSubject,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                val expiryLine = tlsInfo.expiresAtMs?.let { exp ->
+                    val dateStr = SimpleDateFormat("MMM dd, yyyy", Locale.US).format(Date(exp))
+                    val days = tlsInfo.daysRemaining
+                    if (days != null) {
+                        val rem = if (days >= 0) "${days}d remaining" else "Expired ${-days}d ago"
+                        "Expires $dateStr ($rem)"
+                    } else {
+                        "Expires $dateStr"
+                    }
+                }
+                val statusDetail = tlsInfo.errorMessage ?: expiryLine
+                if (!statusDetail.isNullOrBlank()) {
+                    Text(
+                        text = statusDetail,
+                        fontFamily = MonoFontFamily,
+                        fontSize = 10.5.sp,
+                        color = if (tlsInfo.errorMessage != null) MaterialTheme.colorScheme.error else badgeFg,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
+                Text(
+                    text = if (isHttpsUrl) {
+                        stringResource(R.string.tls_inspector_pending)
+                    } else {
+                        "Start built-in HTTPS tunnel to inspect live TLS certificate & cipher chain."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }
 

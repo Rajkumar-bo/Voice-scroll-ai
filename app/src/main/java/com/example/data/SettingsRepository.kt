@@ -12,6 +12,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.BuildConfig
+import com.example.security.EncryptedTokenVault
+import com.example.security.TokenVaultStatus
 import com.example.service.ServerPersistenceHelper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -62,6 +64,14 @@ class SettingsRepository(private val context: Context) {
         val OAUTH_ACCESS_TTL_MIN = intPreferencesKey("oauth_access_ttl_minutes")
         val OAUTH_REFRESH_TTL_DAYS = intPreferencesKey("oauth_refresh_ttl_days")
         val OAUTH_ROTATE_REFRESH = booleanPreferencesKey("oauth_rotate_refresh")
+        val OAUTH_ENCRYPT_VAULT = booleanPreferencesKey("oauth_encrypt_vault")
+        val OAUTH_AUTO_ROTATE_EXPIRING = booleanPreferencesKey("oauth_auto_rotate_expiring")
+        val OAUTH_ROTATION_LEAD_MIN = intPreferencesKey("oauth_rotation_lead_min")
+        val OAUTH_ROTATION_SCHEDULE_DAYS = intPreferencesKey("oauth_rotation_schedule_days")
+        val OAUTH_VAULT_KEY_VERSION = intPreferencesKey("oauth_vault_key_version")
+        val OAUTH_LAST_KEY_ROTATION_MS = longPreferencesKey("oauth_last_key_rotation_ms")
+        val OAUTH_LAST_TOKEN_ROTATION_MS = longPreferencesKey("oauth_last_token_rotation_ms")
+        val OAUTH_ENCRYPTED_SESSIONS_BLOB = stringPreferencesKey("oauth_encrypted_sessions_blob")
         val OAUTH_CLIENTS_JSON = stringPreferencesKey("oauth_registered_clients_json")
 
         val GESTURE_AUDIO_ENABLED = booleanPreferencesKey("gesture_audio_enabled")
@@ -88,6 +98,11 @@ class SettingsRepository(private val context: Context) {
         val START_ON_BOOT_ENABLED = booleanPreferencesKey("start_on_boot_enabled")
         val CONTINUOUS_ACCESSIBILITY_ENABLED = booleanPreferencesKey("continuous_accessibility_enabled")
         val LOCK_SERVER_URL = booleanPreferencesKey("lock_server_url")
+        val AUTO_START_TUNNEL_ON_LAUNCH = booleanPreferencesKey("auto_start_tunnel_on_launch")
+        val AUTO_COPY_CLAUDE_URL_ON_CONNECT = booleanPreferencesKey("auto_copy_claude_url_on_connect")
+        val UNIVERSAL_SINGLE_URL_MODE = booleanPreferencesKey("universal_single_url_mode")
+        val CONNECTOR_LINK_AUDIO_ENABLED = booleanPreferencesKey("connector_link_audio_enabled")
+        val CONNECTOR_LINK_HAPTICS_ENABLED = booleanPreferencesKey("connector_link_haptics_enabled")
         val GESTURE_MACROS_JSON = stringPreferencesKey("gesture_macros_json")
         val GESTURE_MACRO_RUN_HISTORY_JSON = stringPreferencesKey("gesture_macro_run_history_json")
         val MACRO_LATENCY_WARNING_ENABLED = booleanPreferencesKey("macro_latency_warning_enabled")
@@ -171,7 +186,13 @@ class SettingsRepository(private val context: Context) {
             allowClientCredentialsGrant = prefs[Keys.OAUTH_ALLOW_CLIENT_CREDS] ?: true,
             accessTokenTtlMinutes = (prefs[Keys.OAUTH_ACCESS_TTL_MIN] ?: 60).coerceIn(5, 1440),
             refreshTokenTtlDays = (prefs[Keys.OAUTH_REFRESH_TTL_DAYS] ?: 14).coerceIn(1, 90),
-            rotateRefreshTokens = prefs[Keys.OAUTH_ROTATE_REFRESH] ?: true
+            rotateRefreshTokens = prefs[Keys.OAUTH_ROTATE_REFRESH] ?: true,
+            encryptTokenVault = prefs[Keys.OAUTH_ENCRYPT_VAULT] ?: true,
+            autoRotateExpiringTokens = prefs[Keys.OAUTH_AUTO_ROTATE_EXPIRING] ?: true,
+            rotationLeadMinutes = (prefs[Keys.OAUTH_ROTATION_LEAD_MIN] ?: 15).coerceIn(5, 60),
+            rotationScheduleDays = (prefs[Keys.OAUTH_ROTATION_SCHEDULE_DAYS] ?: 7).coerceIn(1, 30),
+            vaultKeyVersion = (prefs[Keys.OAUTH_VAULT_KEY_VERSION] ?: 1).coerceAtLeast(1),
+            lastVaultKeyRotationAtMs = prefs[Keys.OAUTH_LAST_KEY_ROTATION_MS]
         )
 
         ServerConfig(
@@ -181,6 +202,11 @@ class SettingsRepository(private val context: Context) {
             startOnBootEnabled = prefs[Keys.START_ON_BOOT_ENABLED] ?: true,
             continuousAccessibilityEnabled = prefs[Keys.CONTINUOUS_ACCESSIBILITY_ENABLED] ?: false,
             lockServerUrl = prefs[Keys.LOCK_SERVER_URL] ?: true,
+            autoStartTunnelOnLaunch = prefs[Keys.AUTO_START_TUNNEL_ON_LAUNCH] ?: true,
+            autoCopyClaudeUrlOnConnect = prefs[Keys.AUTO_COPY_CLAUDE_URL_ON_CONNECT] ?: true,
+            universalSingleUrlMode = prefs[Keys.UNIVERSAL_SINGLE_URL_MODE] ?: true,
+            connectorLinkAudioEnabled = prefs[Keys.CONNECTOR_LINK_AUDIO_ENABLED] ?: true,
+            connectorLinkHapticsEnabled = prefs[Keys.CONNECTOR_LINK_HAPTICS_ENABLED] ?: true,
             authMode = authMode,
             bearerToken = defaultToken,
             tunnelMode = tunnelMode,
@@ -356,6 +382,11 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.START_ON_BOOT_ENABLED] = updated.startOnBootEnabled
             prefs[Keys.CONTINUOUS_ACCESSIBILITY_ENABLED] = updated.continuousAccessibilityEnabled
             prefs[Keys.LOCK_SERVER_URL] = updated.lockServerUrl
+            prefs[Keys.AUTO_START_TUNNEL_ON_LAUNCH] = updated.autoStartTunnelOnLaunch
+            prefs[Keys.AUTO_COPY_CLAUDE_URL_ON_CONNECT] = updated.autoCopyClaudeUrlOnConnect
+            prefs[Keys.UNIVERSAL_SINGLE_URL_MODE] = updated.universalSingleUrlMode
+            prefs[Keys.CONNECTOR_LINK_AUDIO_ENABLED] = updated.connectorLinkAudioEnabled
+            prefs[Keys.CONNECTOR_LINK_HAPTICS_ENABLED] = updated.connectorLinkHapticsEnabled
             prefs[Keys.AUTH_MODE] = updated.authMode.name
             prefs[Keys.BEARER_TOKEN] = updated.bearerToken
             prefs[Keys.TUNNEL_MODE] = updated.tunnelMode.name
@@ -384,6 +415,14 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.OAUTH_ACCESS_TTL_MIN] = updated.oauthSecurity.accessTokenTtlMinutes.coerceIn(5, 1440)
             prefs[Keys.OAUTH_REFRESH_TTL_DAYS] = updated.oauthSecurity.refreshTokenTtlDays.coerceIn(1, 90)
             prefs[Keys.OAUTH_ROTATE_REFRESH] = updated.oauthSecurity.rotateRefreshTokens
+            prefs[Keys.OAUTH_ENCRYPT_VAULT] = updated.oauthSecurity.encryptTokenVault
+            prefs[Keys.OAUTH_AUTO_ROTATE_EXPIRING] = updated.oauthSecurity.autoRotateExpiringTokens
+            prefs[Keys.OAUTH_ROTATION_LEAD_MIN] = updated.oauthSecurity.rotationLeadMinutes.coerceIn(5, 60)
+            prefs[Keys.OAUTH_ROTATION_SCHEDULE_DAYS] = updated.oauthSecurity.rotationScheduleDays.coerceIn(1, 30)
+            prefs[Keys.OAUTH_VAULT_KEY_VERSION] = updated.oauthSecurity.vaultKeyVersion.coerceAtLeast(1)
+            updated.oauthSecurity.lastVaultKeyRotationAtMs?.let {
+                prefs[Keys.OAUTH_LAST_KEY_ROTATION_MS] = it
+            }
             prefs[Keys.GESTURE_AUDIO_ENABLED] = updated.gestureAudioEnabled
             prefs[Keys.GESTURE_HAPTICS_ENABLED] = updated.gestureHapticsEnabled
             prefs[Keys.SCREEN_GESTURE_OVERLAY_ENABLED] = updated.screenGestureOverlayEnabled
@@ -700,6 +739,93 @@ class SettingsRepository(private val context: Context) {
         context.remoteMcpDataStore.edit { prefs ->
             prefs[Keys.OAUTH_CLIENTS_JSON] = arr.toString()
         }
+    }
+
+    suspend fun loadEncryptedOAuthSessions(): List<OAuthAuthorizedClient> {
+        val prefs = context.remoteMcpDataStore.data.first()
+        val blob = prefs[Keys.OAUTH_ENCRYPTED_SESSIONS_BLOB].orEmpty()
+        if (blob.isBlank()) return emptyList()
+        val plaintext = EncryptedTokenVault.decrypt(blob) ?: return emptyList()
+        return EncryptedTokenVault.decodeSessionsJson(plaintext)
+    }
+
+    suspend fun saveEncryptedOAuthSessions(sessions: List<OAuthAuthorizedClient>): TokenVaultStatus {
+        val prefsNow = context.remoteMcpDataStore.data.first()
+        val encryptEnabled = prefsNow[Keys.OAUTH_ENCRYPT_VAULT] ?: true
+        val keyVer = (prefsNow[Keys.OAUTH_VAULT_KEY_VERSION] ?: 1).coerceAtLeast(1)
+        val serialized = EncryptedTokenVault.encodeSessionsJson(sessions)
+        val (storedValue, hardwareBacked) = if (encryptEnabled) {
+            EncryptedTokenVault.encrypt(serialized, keyVer)
+        } else {
+            "" to EncryptedTokenVault.isHardwareKeystoreActive()
+        }
+        context.remoteMcpDataStore.edit { prefs ->
+            prefs[Keys.OAUTH_ENCRYPTED_SESSIONS_BLOB] = storedValue
+        }
+        return TokenVaultStatus(
+            isEncrypted = encryptEnabled,
+            backedByAndroidKeystore = hardwareBacked,
+            algorithm = "AES-256-GCM",
+            keyVersion = keyVer,
+            persistedSessionCount = if (encryptEnabled) sessions.size else 0,
+            lastKeyRotationAtMs = prefsNow[Keys.OAUTH_LAST_KEY_ROTATION_MS],
+            lastTokenRotationAtMs = prefsNow[Keys.OAUTH_LAST_TOKEN_ROTATION_MS]
+        )
+    }
+
+    suspend fun rotateVaultMasterKey(sessions: List<OAuthAuthorizedClient>): TokenVaultStatus {
+        val prefsNow = context.remoteMcpDataStore.data.first()
+        val currentVersion = (prefsNow[Keys.OAUTH_VAULT_KEY_VERSION] ?: 1).coerceAtLeast(1)
+        val encryptEnabled = prefsNow[Keys.OAUTH_ENCRYPT_VAULT] ?: true
+        val now = System.currentTimeMillis()
+        val (blob, nextVer, hardwareBacked) = EncryptedTokenVault.rotateMasterKeyAndReencrypt(
+            currentVersion = currentVersion,
+            sessions = if (encryptEnabled) sessions else emptyList()
+        )
+        context.remoteMcpDataStore.edit { prefs ->
+            prefs[Keys.OAUTH_VAULT_KEY_VERSION] = nextVer
+            prefs[Keys.OAUTH_LAST_KEY_ROTATION_MS] = now
+            prefs[Keys.OAUTH_ENCRYPTED_SESSIONS_BLOB] = if (encryptEnabled) blob else ""
+        }
+        saveConfig { cfg ->
+            cfg.copy(
+                oauthSecurity = cfg.oauthSecurity.copy(
+                    vaultKeyVersion = nextVer,
+                    lastVaultKeyRotationAtMs = now
+                )
+            )
+        }
+        return TokenVaultStatus(
+            isEncrypted = encryptEnabled,
+            backedByAndroidKeystore = hardwareBacked,
+            algorithm = "AES-256-GCM",
+            keyVersion = nextVer,
+            persistedSessionCount = if (encryptEnabled) sessions.size else 0,
+            lastKeyRotationAtMs = now,
+            lastTokenRotationAtMs = prefsNow[Keys.OAUTH_LAST_TOKEN_ROTATION_MS]
+        )
+    }
+
+    suspend fun markTokenRotatedNow() {
+        val now = System.currentTimeMillis()
+        context.remoteMcpDataStore.edit { prefs ->
+            prefs[Keys.OAUTH_LAST_TOKEN_ROTATION_MS] = now
+        }
+    }
+
+    suspend fun readVaultStatus(sessionCount: Int): TokenVaultStatus {
+        val prefs = context.remoteMcpDataStore.data.first()
+        val encryptEnabled = prefs[Keys.OAUTH_ENCRYPT_VAULT] ?: true
+        val keyVer = (prefs[Keys.OAUTH_VAULT_KEY_VERSION] ?: 1).coerceAtLeast(1)
+        return TokenVaultStatus(
+            isEncrypted = encryptEnabled,
+            backedByAndroidKeystore = EncryptedTokenVault.isHardwareKeystoreActive(),
+            algorithm = "AES-256-GCM",
+            keyVersion = keyVer,
+            persistedSessionCount = if (encryptEnabled) sessionCount else 0,
+            lastKeyRotationAtMs = prefs[Keys.OAUTH_LAST_KEY_ROTATION_MS],
+            lastTokenRotationAtMs = prefs[Keys.OAUTH_LAST_TOKEN_ROTATION_MS]
+        )
     }
 
     suspend fun regenerateBearerToken(): String {

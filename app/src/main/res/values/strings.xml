@@ -742,4 +742,57 @@
     <string name="claude_https_web_placeholder">No live https:// URL yet. Tap Enable HTTPS URL for Claude above — Claude will reject http:// LAN addresses.</string>
     <string name="claude_https_copy_btn">Copy HTTPS MCP URL</string>
     <string name="claude_https_start_btn">Start HTTPS for Claude</string>
+
+    <!-- Encrypted OAuth 2.1 Token Vault & Rotation -->
+    <string name="oauth_vault_title">Encrypted Keystore Token Vault</string>
+    <string name="oauth_vault_subtitle">Persist OAuth 2.1 access and refresh tokens across restarts encrypted with AES-256-GCM in Android Keystore.</string>
+    <string name="oauth_vault_encrypt_switch_title">Encrypt Persisted OAuth Sessions</string>
+    <string name="oauth_vault_encrypt_switch_subtitle">Encrypts session blobs under Android Keystore key v%1$d (%2$s).</string>
+    <string name="oauth_vault_auto_rotate_title">Auto-Rotate Expiring Tokens</string>
+    <string name="oauth_vault_auto_rotate_subtitle">Proactively rotates refreshable OAuth 2.1 sessions inside the lead window before expiry.</string>
+    <string name="oauth_vault_lead_window_label">Proactive Rotation Lead Window</string>
+    <string name="oauth_vault_schedule_label">Recommended Key Rotation Cadence</string>
+    <string name="oauth_vault_rotate_key_btn">Rotate Vault Key</string>
+    <string name="oauth_vault_rotate_tokens_btn">Rotate All Tokens</string>
+    <string name="oauth_session_rotate_btn">Rotate</string>
+
+    <!-- Universal Single MCP URL & Instant Connect -->
+    <string name="universal_mcp_title">Universal Single MCP URL</string>
+    <string name="universal_mcp_subtitle">Paste this single URL into any AI custom connector — Claude, ChatGPT, Cursor, Gemini, VS Code, or custom MCP clients.</string>
+    <string name="universal_mcp_copy_btn">Copy Single MCP URL</string>
+    <string name="universal_mcp_verify_btn">Verify Instant Connect</string>
+    <string name="universal_mcp_ready_badge">INSTANT CONNECT READY</string>
+    <string name="universal_mcp_auto_start_title">Auto-Start Server &amp; HTTPS Tunnel</string>
+    <string name="universal_mcp_auto_start_subtitle">Automatically starts the MCP server and HTTPS tunnel whenever you open the app.</string>
+    <string name="universal_mcp_auto_copy_title">Auto-Copy Single URL on Connect</string>
+    <string name="universal_mcp_auto_copy_subtitle">Copies the verified https://.../mcp URL to your clipboard once the tunnel goes live.</string>
+    <string name="universal_mcp_copied_toast">Universal MCP URL copied — paste into any AI custom connector!</string>
+    <string name="universal_mcp_client_guides_title">Client Snippets &amp; Advanced Transport Guides</string>
+    <string name="universal_mcp_snippets_toggle">Client Config Snippets (Desktop / CLI / USB)</string>
+
+    <!-- TLS Certificate Verification Inspector -->
+    <string name="tls_inspector_title">TLS CERTIFICATE VERIFICATION</string>
+    <string name="tls_inspector_verified">TLS VERIFIED</string>
+    <string name="tls_inspector_local_http">LOCAL HTTP (NO TLS)</string>
+    <string name="tls_inspector_failed">TLS ERROR</string>
+    <string name="tls_inspector_pending">Awaiting HTTPS probe…</string>
+
+    <!-- Dashboard Cleanup, Pinned Hero & Shizuku Rebind -->
+    <string name="dashboard_expand_all">Expand All</string>
+    <string name="dashboard_collapse_all">Collapse All</string>
+    <string name="dashboard_pinned_copy_desc">Copy active MCP URL</string>
+    <string name="dashboard_pinned_toggle_desc">Start or stop MCP server</string>
+    <string name="shizuku_rebind_test_btn">Test Rebind</string>
+    <string name="shizuku_rebind_desc">Test manual Shizuku binder and UserService IPC rebind</string>
+    <string name="shizuku_ipc_daemon_label">Daemon</string>
+    <string name="shizuku_ipc_perm_label">Permission</string>
+    <string name="shizuku_ipc_service_label">UserService</string>
+
+    <!-- Connector Link Audio & Haptic Cues -->
+    <string name="universal_mcp_link_audio_title">Link Audio Chime</string>
+    <string name="universal_mcp_link_audio_subtitle">Plays a subtle ascending chime when an external AI connector links via your MCP URL.</string>
+    <string name="universal_mcp_link_haptics_title">Link Haptic Pulse</string>
+    <string name="universal_mcp_link_haptics_subtitle">Triggers a gentle double-tap vibration on external AI connector handshake.</string>
+    <string name="universal_mcp_test_cue_btn">Test Link Cue</string>
+    <string name="universal_mcp_linked_client_badge">Linked: %1$s</string>
 </resources>

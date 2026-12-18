@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +42,8 @@ import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -66,8 +69,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -245,6 +254,7 @@ fun ControlDashboardScreen(
     onRequestShizukuPermission: () -> Unit = {},
     onOpenShizukuApp: () -> Unit = {},
     onRefreshShizukuStatus: () -> Unit = {},
+    onTestShizukuRebind: () -> Unit = {},
     onBoostPermissionsWithShizuku: () -> Unit = {},
     onRunShizukuQuickInspect: (String) -> Unit = {},
     onRunShizukuAdbShell: (String) -> Unit = {},
@@ -290,15 +300,72 @@ fun ControlDashboardScreen(
 ) {
     val context = LocalContext.current
     val endpoint = config.mcpEndpoint(stats.localIp, stats.liveTunnelUrl)
+    val universalUrl = config.universalConnectorUrl(stats.localIp, stats.liveTunnelUrl)
+    val allCollapsibleKeys = remember {
+        listOf(
+            "server_power_hero",
+            "live_tunnel_status",
+            "shizuku_adb_bridge",
+            "ws_turbo_monitor",
+            "device_screen_preview",
+            "gesture_macro_studio",
+            "macro_statistics_dashboard",
+            "autonomous_workflows",
+            "vfs_explorer",
+            "phone_search_access",
+            "termux_shell_bridge",
+            "readiness_checklist",
+            "quick_guardrails",
+            "dashboard_app_update"
+        )
+    }
+    var expandedKeysCsv by rememberSaveable {
+        mutableStateOf("server_power_hero,live_tunnel_status,shizuku_adb_bridge")
+    }
+    val expandedCardKeys = remember(expandedKeysCsv) {
+        expandedKeysCsv.split(",").filter { it.isNotBlank() }.toSet()
+    }
+    val allExpanded = expandedCardKeys.size >= allCollapsibleKeys.size
+    fun toggleCard(key: String) {
+        val next = if (key in expandedCardKeys) {
+            expandedCardKeys - key
+        } else {
+            expandedCardKeys + key
+        }
+        expandedKeysCsv = next.joinToString(",")
+    }
 
-    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Column(
+        modifier = modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        PinnedHeroStatusBar(
+            config = config,
+            stats = stats,
+            universalUrl = universalUrl,
+            allExpanded = allExpanded,
+            onCopyUrl = {
+                copyText(context, "Universal MCP URL", universalUrl)
+                Toast.makeText(context, context.getString(R.string.universal_mcp_copied_toast), Toast.LENGTH_SHORT).show()
+            },
+            onToggleServer = onToggleServer,
+            onToggleExpandAll = {
+                expandedKeysCsv = if (allExpanded) "" else allCollapsibleKeys.joinToString(",")
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 680.dp)
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+        )
+
         LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
                 .widthIn(max = 680.dp)
                 .testTag("dashboard_lazy_column"),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item(key = "account_status_bar") {
                 AccountStatusBar(
@@ -316,29 +383,38 @@ fun ControlDashboardScreen(
             }
 
             item(key = "server_power_hero") {
-                ServerPowerHeroCard(
-                    config = config,
-                    stats = stats,
-                    endpoint = endpoint,
-                    accessibilityEnabled = readiness.accessibilityEnabled,
-                    batteryOptimizationIgnored = readiness.batteryOptimizationIgnored,
-                    onToggleServer = onToggleServer,
-                    onToggleContinuousServer = onToggleContinuousServer,
-                    onToggleStartOnBoot = onToggleStartOnBoot,
-                    onToggleContinuousAccessibility = onToggleContinuousAccessibility,
-                    onToggleLockServerUrl = onToggleLockServerUrl,
-                    onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                    onOpenBatterySettings = onOpenBatterySettings,
-                    onStartTunnel = onStartTunnel,
-                    onCopyEndpoint = { copyText(context, "MCP Tunnel URL", endpoint) },
-                    onCopyBearerToken = { copyText(context, "Bearer Token", config.bearerToken) },
-                    onCopyAuthenticatedUrl = {
-                        val authUrl = if (config.authMode == AuthMode.OPEN_LAN) endpoint else "$endpoint?token=${config.bearerToken}"
-                        copyText(context, "Authenticated MCP URL", authUrl)
-                    },
-                    onEnableKeylessClaude = onEnableKeylessClaude,
-                    onOpenConnectTab = onOpenConnectTab
-                )
+                CollapsibleDashboardCard(
+                    cardKey = "server_power_hero",
+                    title = "MCP Server & Universal URL",
+                    badgeText = if (stats.isRunning) "ONLINE" else "STANDBY",
+                    badgeColor = if (stats.isRunning) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    isExpanded = "server_power_hero" in expandedCardKeys,
+                    onToggle = { toggleCard("server_power_hero") }
+                ) {
+                    ServerPowerHeroCard(
+                        config = config,
+                        stats = stats,
+                        endpoint = endpoint,
+                        accessibilityEnabled = readiness.accessibilityEnabled,
+                        batteryOptimizationIgnored = readiness.batteryOptimizationIgnored,
+                        onToggleServer = onToggleServer,
+                        onToggleContinuousServer = onToggleContinuousServer,
+                        onToggleStartOnBoot = onToggleStartOnBoot,
+                        onToggleContinuousAccessibility = onToggleContinuousAccessibility,
+                        onToggleLockServerUrl = onToggleLockServerUrl,
+                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                        onOpenBatterySettings = onOpenBatterySettings,
+                        onStartTunnel = onStartTunnel,
+                        onCopyEndpoint = { copyText(context, "Universal MCP URL", universalUrl) },
+                        onCopyBearerToken = { copyText(context, "Bearer Token", config.bearerToken) },
+                        onCopyAuthenticatedUrl = {
+                            val authUrl = if (config.authMode == AuthMode.OPEN_LAN) universalUrl else "$universalUrl?token=${config.bearerToken}"
+                            copyText(context, "Authenticated MCP URL", authUrl)
+                        },
+                        onEnableKeylessClaude = onEnableKeylessClaude,
+                        onOpenConnectTab = onOpenConnectTab
+                    )
+                }
             }
 
             item(key = "oauth_pending_approvals") {
@@ -364,238 +440,546 @@ fun ControlDashboardScreen(
             }
 
             item(key = "live_tunnel_status") {
-                LiveTunnelStatusCard(
-                    config = config,
-                    stats = stats,
-                    tunnelMetrics = tunnelMetrics,
-                    probeState = tunnelProbeState,
-                    onPingTunnel = onPingTunnel,
-                    onBurstPingTunnel = onBurstPingTunnel,
-                    onReconnectTunnel = onReconnectTunnel,
-                    onOpenTelemetryLogs = { onOpenTelemetryLogs(TelemetryLogCategory.WS_RECONNECT) }
-                )
-            }
-
-            item(key = "ws_turbo_monitor") {
-                WebSocketTurboDashboardWidget(
-                    config = config,
-                    stats = stats,
-                    wsPingState = wsPingState,
-                    turboState = turboTunnelState,
-                    onToggleWsMonitor = onToggleWsMonitor,
-                    onPingWsNow = onPingWsNow,
-                    onToggleTurboTunnel = onToggleTurboTunnel,
-                    onRescanTurboRelays = onRescanTurboRelays,
-                    onSelectTurboRelay = onSelectTurboRelay,
-                    onOpenWsLogs = { onOpenTelemetryLogs(TelemetryLogCategory.WS_RECONNECT) }
-                )
+                val rttLabel = tunnelProbeState.lastLatencyMs?.let { "${it}ms" } ?: stats.tunnelStatus.label
+                CollapsibleDashboardCard(
+                    cardKey = "live_tunnel_status",
+                    title = "HTTPS Tunnel & TLS Inspector",
+                    badgeText = rttLabel,
+                    badgeColor = if (config.hasPublicHttpsUrl(stats.liveTunnelUrl)) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                    isExpanded = "live_tunnel_status" in expandedCardKeys,
+                    onToggle = { toggleCard("live_tunnel_status") }
+                ) {
+                    LiveTunnelStatusCard(
+                        config = config,
+                        stats = stats,
+                        tunnelMetrics = tunnelMetrics,
+                        probeState = tunnelProbeState,
+                        onPingTunnel = onPingTunnel,
+                        onBurstPingTunnel = onBurstPingTunnel,
+                        onReconnectTunnel = onReconnectTunnel,
+                        onOpenTelemetryLogs = { onOpenTelemetryLogs(TelemetryLogCategory.WS_RECONNECT) }
+                    )
+                }
             }
 
             item(key = "shizuku_adb_bridge") {
-                ShizukuAdbBridgeCard(
-                    shizukuState = shizukuState,
-                    readOnlyMode = config.readOnlyMode,
-                    onRequestPermission = onRequestShizukuPermission,
-                    onOpenShizukuApp = onOpenShizukuApp,
-                    onRefreshStatus = onRefreshShizukuStatus,
-                    onBoostPermissions = onBoostPermissionsWithShizuku,
-                    onQuickInspect = onRunShizukuQuickInspect,
-                    onRunShellCommand = onRunShizukuAdbShell,
-                    onClearOutput = onClearShizukuOutput
-                )
+                val shizukuBadge = when {
+                    shizukuState.isReadyForAdb -> "ADB LIVE"
+                    shizukuState.isBinderAlive -> "AUTHORIZE"
+                    shizukuState.isShizukuInstalled -> "STOPPED"
+                    else -> "MISSING"
+                }
+                CollapsibleDashboardCard(
+                    cardKey = "shizuku_adb_bridge",
+                    title = "Shizuku ADB Bridge",
+                    badgeText = shizukuBadge,
+                    badgeColor = if (shizukuState.isReadyForAdb) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
+                    isExpanded = "shizuku_adb_bridge" in expandedCardKeys,
+                    onToggle = { toggleCard("shizuku_adb_bridge") }
+                ) {
+                    ShizukuAdbBridgeCard(
+                        shizukuState = shizukuState,
+                        readOnlyMode = config.readOnlyMode,
+                        onRequestPermission = onRequestShizukuPermission,
+                        onOpenShizukuApp = onOpenShizukuApp,
+                        onRefreshStatus = onRefreshShizukuStatus,
+                        onTestRebind = onTestShizukuRebind,
+                        onBoostPermissions = onBoostPermissionsWithShizuku,
+                        onQuickInspect = onRunShizukuQuickInspect,
+                        onRunShellCommand = onRunShizukuAdbShell,
+                        onClearOutput = onClearShizukuOutput
+                    )
+                }
+            }
+
+            item(key = "ws_turbo_monitor") {
+                CollapsibleDashboardCard(
+                    cardKey = "ws_turbo_monitor",
+                    title = "WebSocket & Turbo Relay",
+                    badgeText = wsPingState.lastRttMs?.let { "${it}ms" } ?: wsPingState.status.label,
+                    badgeColor = MaterialTheme.colorScheme.primary,
+                    isExpanded = "ws_turbo_monitor" in expandedCardKeys,
+                    onToggle = { toggleCard("ws_turbo_monitor") }
+                ) {
+                    WebSocketTurboDashboardWidget(
+                        config = config,
+                        stats = stats,
+                        wsPingState = wsPingState,
+                        turboState = turboTunnelState,
+                        onToggleWsMonitor = onToggleWsMonitor,
+                        onPingWsNow = onPingWsNow,
+                        onToggleTurboTunnel = onToggleTurboTunnel,
+                        onRescanTurboRelays = onRescanTurboRelays,
+                        onSelectTurboRelay = onSelectTurboRelay,
+                        onOpenWsLogs = { onOpenTelemetryLogs(TelemetryLogCategory.WS_RECONNECT) }
+                    )
+                }
             }
 
             item(key = "device_screen_preview") {
-                DeviceScreenPreviewCard(
-                    telemetry = accessibilityTelemetry,
-                    snapshot = latestScreenSnapshot,
-                    gestureEvents = gestureVisualEvents,
-                    gestureAudioEnabled = config.gestureAudioEnabled,
-                    gestureHapticsEnabled = config.gestureHapticsEnabled,
-                    screenGestureOverlayEnabled = config.screenGestureOverlayEnabled,
-                    onToggleGestureAudio = onToggleGestureAudio,
-                    onToggleGestureHaptics = onToggleGestureHaptics,
-                    onToggleScreenOverlay = onToggleScreenOverlay,
-                    onScanScreen = onScanLiveScreen,
-                    onPreviewTap = onPreviewTap,
-                    onPreviewSwipe = onPreviewSwipe,
-                    onPreviewPinch = onPreviewPinch,
-                    onScrollLive = onScrollLive,
-                    onTriggerBack = onTriggerBack,
-                    onTapLiveNode = onTapLiveNode,
-                    onClearGestures = onClearGestureTrails,
-                    onOpenInspector = onOpenAccessibilityInspector,
-                    onOpenVisualizer = onOpenAccessibilityVisualizer
-                )
+                CollapsibleDashboardCard(
+                    cardKey = "device_screen_preview",
+                    title = "Live Screen Preview & Inspector",
+                    badgeText = if (readiness.accessibilityEnabled) "A11Y ON" else "A11Y OFF",
+                    badgeColor = if (readiness.accessibilityEnabled) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+                    isExpanded = "device_screen_preview" in expandedCardKeys,
+                    onToggle = { toggleCard("device_screen_preview") }
+                ) {
+                    DeviceScreenPreviewCard(
+                        telemetry = accessibilityTelemetry,
+                        snapshot = latestScreenSnapshot,
+                        gestureEvents = gestureVisualEvents,
+                        gestureAudioEnabled = config.gestureAudioEnabled,
+                        gestureHapticsEnabled = config.gestureHapticsEnabled,
+                        screenGestureOverlayEnabled = config.screenGestureOverlayEnabled,
+                        onToggleGestureAudio = onToggleGestureAudio,
+                        onToggleGestureHaptics = onToggleGestureHaptics,
+                        onToggleScreenOverlay = onToggleScreenOverlay,
+                        onScanScreen = onScanLiveScreen,
+                        onPreviewTap = onPreviewTap,
+                        onPreviewSwipe = onPreviewSwipe,
+                        onPreviewPinch = onPreviewPinch,
+                        onScrollLive = onScrollLive,
+                        onTriggerBack = onTriggerBack,
+                        onTapLiveNode = onTapLiveNode,
+                        onClearGestures = onClearGestureTrails,
+                        onOpenInspector = onOpenAccessibilityInspector,
+                        onOpenVisualizer = onOpenAccessibilityVisualizer
+                    )
+                }
             }
 
             item(key = "gesture_macro_studio") {
-                GestureMacroStudioCard(
-                    macros = gestureMacros,
-                    playbackState = gestureMacroPlayback,
-                    runHistory = gestureMacroRunHistory,
-                    voiceState = voiceMacroState,
-                    transferFeedback = gestureMacroTransferFeedback,
-                    readOnlyMode = config.readOnlyMode,
-                    autoRetryOnSpike = config.autoRetryFailedMacrosOnLatencySpike,
-                    maxRetries = config.macroMaxLatencyRetries,
-                    backoffStrategy = config.macroBackoffStrategy,
-                    initialBackoffMs = config.macroInitialBackoffMs,
-                    wsPingThresholdMs = config.wsPingWarningThresholdMs,
-                    macroLatencyWarnMs = config.macroLatencyWarningMs,
-                    onOpenRecorder = onOpenGestureRecorder,
-                    onPlayMacro = onPlayGestureMacro,
-                    onStopPlayback = onStopGesturePlayback,
-                    onClearRunHistory = onClearGestureRunHistory,
-                    onToggleVoiceListening = onToggleVoiceListening,
-                    onToggleVoiceContinuous = onToggleVoiceContinuous,
-                    onToggleVoiceConfirmation = onToggleVoiceConfirmation,
-                    onClearVoiceCommands = onClearVoiceCommands,
-                    onUpdateRetrySettings = onUpdateMacroRetrySettings,
-                    onOpenRetryConfig = onOpenMacroRetryConfig,
-                    onEditTimeline = onEditGestureTimeline,
-                    onExportMacros = onExportGestureMacros,
-                    onImportMacrosJson = onImportGestureMacrosJson,
-                    onDismissTransferFeedback = onDismissMacroTransferFeedback,
-                    onRunMacroWithAgent = onRunGestureMacroWithAgent,
-                    onDeleteMacro = onDeleteGestureMacro
-                )
+                CollapsibleDashboardCard(
+                    cardKey = "gesture_macro_studio",
+                    title = "Gesture Macro Studio",
+                    badgeText = "${gestureMacros.size} macros",
+                    badgeColor = MaterialTheme.colorScheme.primary,
+                    isExpanded = "gesture_macro_studio" in expandedCardKeys,
+                    onToggle = { toggleCard("gesture_macro_studio") }
+                ) {
+                    GestureMacroStudioCard(
+                        macros = gestureMacros,
+                        playbackState = gestureMacroPlayback,
+                        runHistory = gestureMacroRunHistory,
+                        voiceState = voiceMacroState,
+                        transferFeedback = gestureMacroTransferFeedback,
+                        readOnlyMode = config.readOnlyMode,
+                        autoRetryOnSpike = config.autoRetryFailedMacrosOnLatencySpike,
+                        maxRetries = config.macroMaxLatencyRetries,
+                        backoffStrategy = config.macroBackoffStrategy,
+                        initialBackoffMs = config.macroInitialBackoffMs,
+                        wsPingThresholdMs = config.wsPingWarningThresholdMs,
+                        macroLatencyWarnMs = config.macroLatencyWarningMs,
+                        onOpenRecorder = onOpenGestureRecorder,
+                        onPlayMacro = onPlayGestureMacro,
+                        onStopPlayback = onStopGesturePlayback,
+                        onClearRunHistory = onClearGestureRunHistory,
+                        onToggleVoiceListening = onToggleVoiceListening,
+                        onToggleVoiceContinuous = onToggleVoiceContinuous,
+                        onToggleVoiceConfirmation = onToggleVoiceConfirmation,
+                        onClearVoiceCommands = onClearVoiceCommands,
+                        onUpdateRetrySettings = onUpdateMacroRetrySettings,
+                        onOpenRetryConfig = onOpenMacroRetryConfig,
+                        onEditTimeline = onEditGestureTimeline,
+                        onExportMacros = onExportGestureMacros,
+                        onImportMacrosJson = onImportGestureMacrosJson,
+                        onDismissTransferFeedback = onDismissMacroTransferFeedback,
+                        onRunMacroWithAgent = onRunGestureMacroWithAgent,
+                        onDeleteMacro = onDeleteGestureMacro
+                    )
+                }
             }
 
             item(key = "macro_statistics_dashboard") {
-                MacroStatisticsDashboardCard(
-                    runHistory = gestureMacroRunHistory,
-                    onClearHistory = onClearGestureRunHistory,
-                    latencyWarningEnabled = config.macroLatencyWarningEnabled,
-                    latencyWarningMs = config.macroLatencyWarningMs,
-                    latencyCriticalMs = config.macroLatencyCriticalMs,
-                    latencyAudioAlertEnabled = config.macroLatencyAudioAlertEnabled,
-                    latencyVibrationAlertEnabled = config.macroLatencyVibrationAlertEnabled,
-                    autoRetryOnSpike = config.autoRetryFailedMacrosOnLatencySpike,
-                    maxRetries = config.macroMaxLatencyRetries,
-                    onUpdateLatencyThresholds = onUpdateMacroLatencyThresholds,
-                    onUpdateRetrySettings = onUpdateMacroRetrySettings,
-                    onOpenRetryConfig = onOpenMacroRetryConfig,
-                    onResetLatencyThresholds = onResetMacroLatencyThresholds,
-                    onOpenLogs = onOpenTelemetryLogs
-                )
+                CollapsibleDashboardCard(
+                    cardKey = "macro_statistics_dashboard",
+                    title = "Macro Latency & Run Analytics",
+                    badgeText = "${gestureMacroRunHistory.size} runs",
+                    badgeColor = MaterialTheme.colorScheme.primary,
+                    isExpanded = "macro_statistics_dashboard" in expandedCardKeys,
+                    onToggle = { toggleCard("macro_statistics_dashboard") }
+                ) {
+                    MacroStatisticsDashboardCard(
+                        runHistory = gestureMacroRunHistory,
+                        onClearHistory = onClearGestureRunHistory,
+                        latencyWarningEnabled = config.macroLatencyWarningEnabled,
+                        latencyWarningMs = config.macroLatencyWarningMs,
+                        latencyCriticalMs = config.macroLatencyCriticalMs,
+                        latencyAudioAlertEnabled = config.macroLatencyAudioAlertEnabled,
+                        latencyVibrationAlertEnabled = config.macroLatencyVibrationAlertEnabled,
+                        autoRetryOnSpike = config.autoRetryFailedMacrosOnLatencySpike,
+                        maxRetries = config.macroMaxLatencyRetries,
+                        onUpdateLatencyThresholds = onUpdateMacroLatencyThresholds,
+                        onUpdateRetrySettings = onUpdateMacroRetrySettings,
+                        onOpenRetryConfig = onOpenMacroRetryConfig,
+                        onResetLatencyThresholds = onResetMacroLatencyThresholds,
+                        onOpenLogs = onOpenTelemetryLogs
+                    )
+                }
             }
 
             item(key = "autonomous_workflows") {
-                AutonomousWorkflowCard(
-                    workflowRuns = workflowRuns,
-                    readOnlyMode = config.readOnlyMode,
-                    workflowBackend = workflowBackend,
-                    firebaseImportFeedback = firebaseImportFeedback,
-                    onLaunchWorkflow = onLaunchAutonomousWorkflow,
-                    onCancelWorkflow = onCancelAutonomousWorkflow,
-                    onClearFinished = onClearFinishedWorkflows,
-                    onImportGoogleServicesJson = onImportGoogleServicesJson,
-                    onDismissFirebaseFeedback = onDismissFirebaseImportFeedback,
-                    onOpenAiKeys = onOpenConnectTab
-                )
+                CollapsibleDashboardCard(
+                    cardKey = "autonomous_workflows",
+                    title = "Autonomous AI Workflows",
+                    badgeText = "${workflowRuns.size} tasks",
+                    badgeColor = MaterialTheme.colorScheme.primary,
+                    isExpanded = "autonomous_workflows" in expandedCardKeys,
+                    onToggle = { toggleCard("autonomous_workflows") }
+                ) {
+                    AutonomousWorkflowCard(
+                        workflowRuns = workflowRuns,
+                        readOnlyMode = config.readOnlyMode,
+                        workflowBackend = workflowBackend,
+                        firebaseImportFeedback = firebaseImportFeedback,
+                        onLaunchWorkflow = onLaunchAutonomousWorkflow,
+                        onCancelWorkflow = onCancelAutonomousWorkflow,
+                        onClearFinished = onClearFinishedWorkflows,
+                        onImportGoogleServicesJson = onImportGoogleServicesJson,
+                        onDismissFirebaseFeedback = onDismissFirebaseImportFeedback,
+                        onOpenAiKeys = onOpenConnectTab
+                    )
+                }
             }
 
             item(key = "vfs_explorer") {
-                VfsExplorerCard(
-                    vfsState = vfsState,
-                    currentPath = vfsCurrentPath,
-                    entries = vfsEntries,
-                    previewFile = vfsPreviewFile,
-                    feedbackMessage = vfsFeedback,
-                    onRefresh = onRefreshVfs,
-                    onSelectPath = onSelectVfsPath,
-                    onNavigateUp = onNavigateVfsUp,
-                    onOpenFilePreview = onOpenVfsPreview,
-                    onCloseFilePreview = onCloseVfsPreview,
-                    onCreateSnapshot = onCreateVfsSnapshot,
-                    onRestoreSnapshot = onRestoreVfsSnapshot,
-                    onDeleteSnapshot = onDeleteVfsSnapshot,
-                    onExportZip = onExportVfsZip,
-                    onClearScratch = onClearVfsScratch,
-                    onDismissFeedback = onDismissVfsFeedback
-                )
+                CollapsibleDashboardCard(
+                    cardKey = "vfs_explorer",
+                    title = "Virtual Filesystem Explorer",
+                    badgeText = vfsCurrentPath.ifBlank { "/" },
+                    badgeColor = MaterialTheme.colorScheme.primary,
+                    isExpanded = "vfs_explorer" in expandedCardKeys,
+                    onToggle = { toggleCard("vfs_explorer") }
+                ) {
+                    VfsExplorerCard(
+                        vfsState = vfsState,
+                        currentPath = vfsCurrentPath,
+                        entries = vfsEntries,
+                        previewFile = vfsPreviewFile,
+                        feedbackMessage = vfsFeedback,
+                        onRefresh = onRefreshVfs,
+                        onSelectPath = onSelectVfsPath,
+                        onNavigateUp = onNavigateVfsUp,
+                        onOpenFilePreview = onOpenVfsPreview,
+                        onCloseFilePreview = onCloseVfsPreview,
+                        onCreateSnapshot = onCreateVfsSnapshot,
+                        onRestoreSnapshot = onRestoreVfsSnapshot,
+                        onDeleteSnapshot = onDeleteVfsSnapshot,
+                        onExportZip = onExportVfsZip,
+                        onClearScratch = onClearVfsScratch,
+                        onDismissFeedback = onDismissVfsFeedback
+                    )
+                }
             }
 
             item(key = "phone_search_access") {
-                PhoneSearchAccessCard(
-                    deviceDownloads = deviceDownloads,
-                    mountedFolders = config.mountedPhoneFolders,
-                    isScanningDownloads = isScanningDownloads,
-                    downloadsLastSyncedMs = downloadsLastSyncedMs,
-                    isSearching = isPhoneSearching,
-                    searchResultText = phoneSearchResult,
-                    previewFileTitle = phoneFilePreviewTitle,
-                    previewFileContent = phoneFilePreviewContent,
-                    isLoadingPreview = isLoadingPhoneFilePreview,
-                    rendererConfig = config.downloadsRenderer3D,
-                    onRefreshDownloads = onRefreshDeviceDownloads,
-                    onPickPhoneFiles = onPickPhoneFiles,
-                    onPreviewDownload = onPreviewDeviceDownload,
-                    onCloseFilePreview = onClosePhoneFilePreview,
-                    onRemoveDownload = onRemoveDeviceDownload,
-                    onMountPhoneFolder = onMountPhoneFolder,
-                    onRemovePhoneFolder = onRemovePhoneFolder,
-                    onOpenSafGuide = onOpenSafGuide,
-                    onRunPhoneSearch = onRunPhoneSearch,
-                    onClearSearchResult = onClearPhoneSearchResult,
-                    onCommitRendererConfig = onCommitDownloadsRenderer3D,
-                    onResetRendererConfig = onResetDownloadsRenderer3D
-                )
+                CollapsibleDashboardCard(
+                    cardKey = "phone_search_access",
+                    title = "Phone Files & Downloads Bridge",
+                    badgeText = "${deviceDownloads.size} files",
+                    badgeColor = MaterialTheme.colorScheme.primary,
+                    isExpanded = "phone_search_access" in expandedCardKeys,
+                    onToggle = { toggleCard("phone_search_access") }
+                ) {
+                    PhoneSearchAccessCard(
+                        deviceDownloads = deviceDownloads,
+                        mountedFolders = config.mountedPhoneFolders,
+                        isScanningDownloads = isScanningDownloads,
+                        downloadsLastSyncedMs = downloadsLastSyncedMs,
+                        isSearching = isPhoneSearching,
+                        searchResultText = phoneSearchResult,
+                        previewFileTitle = phoneFilePreviewTitle,
+                        previewFileContent = phoneFilePreviewContent,
+                        isLoadingPreview = isLoadingPhoneFilePreview,
+                        rendererConfig = config.downloadsRenderer3D,
+                        onRefreshDownloads = onRefreshDeviceDownloads,
+                        onPickPhoneFiles = onPickPhoneFiles,
+                        onPreviewDownload = onPreviewDeviceDownload,
+                        onCloseFilePreview = onClosePhoneFilePreview,
+                        onRemoveDownload = onRemoveDeviceDownload,
+                        onMountPhoneFolder = onMountPhoneFolder,
+                        onRemovePhoneFolder = onRemovePhoneFolder,
+                        onOpenSafGuide = onOpenSafGuide,
+                        onRunPhoneSearch = onRunPhoneSearch,
+                        onClearSearchResult = onClearPhoneSearchResult,
+                        onCommitRendererConfig = onCommitDownloadsRenderer3D,
+                        onResetRendererConfig = onResetDownloadsRenderer3D
+                    )
+                }
             }
 
             item(key = "termux_shell_bridge") {
-                TermuxShellBridgeCard(
-                    bridgeConfig = config.termuxBridge,
-                    bridgeStatus = termuxBridgeStatus,
-                    packetLogs = termuxPacketLogs,
-                    commandHistory = termuxCommandHistory,
-                    readOnlyMode = config.readOnlyMode,
-                    onToggleEnabled = onToggleTermuxBridgeEnabled,
-                    onToggleAutoMonitor = onToggleTermuxAutoMonitor,
-                    onTestConnection = onTestTermuxBridge,
-                    onOpenTermux = onOpenTermuxApp,
-                    onRegenerateToken = onRegenerateTermuxToken,
-                    onRunShellCommand = onRunTermuxOrPhoneShell,
-                    onClearOutput = onClearTermuxOutput,
-                    onClearPackets = onClearTermuxPackets,
-                    onRemoveHistoryItem = onRemoveTermuxHistoryItem,
-                    onClearHistory = onClearTermuxHistory
-                )
+                CollapsibleDashboardCard(
+                    cardKey = "termux_shell_bridge",
+                    title = "Termux & Shell Bridge",
+                    badgeText = termuxBridgeStatus.linkState.name,
+                    badgeColor = MaterialTheme.colorScheme.primary,
+                    isExpanded = "termux_shell_bridge" in expandedCardKeys,
+                    onToggle = { toggleCard("termux_shell_bridge") }
+                ) {
+                    TermuxShellBridgeCard(
+                        bridgeConfig = config.termuxBridge,
+                        bridgeStatus = termuxBridgeStatus,
+                        packetLogs = termuxPacketLogs,
+                        commandHistory = termuxCommandHistory,
+                        readOnlyMode = config.readOnlyMode,
+                        onToggleEnabled = onToggleTermuxBridgeEnabled,
+                        onToggleAutoMonitor = onToggleTermuxAutoMonitor,
+                        onTestConnection = onTestTermuxBridge,
+                        onOpenTermux = onOpenTermuxApp,
+                        onRegenerateToken = onRegenerateTermuxToken,
+                        onRunShellCommand = onRunTermuxOrPhoneShell,
+                        onClearOutput = onClearTermuxOutput,
+                        onClearPackets = onClearTermuxPackets,
+                        onRemoveHistoryItem = onRemoveTermuxHistoryItem,
+                        onClearHistory = onClearTermuxHistory
+                    )
+                }
             }
 
             item(key = "readiness_checklist") {
-                ReadinessChecklistCard(
-                    readiness = readiness,
-                    accessibilityTelemetry = accessibilityTelemetry,
-                    onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                    onOpenAccessibilityInspector = onOpenAccessibilityInspector,
-                    onOpenNotificationSettings = onOpenNotificationSettings,
-                    onOpenBatterySettings = onOpenBatterySettings,
-                    onRequestPostNotifications = onRequestPostNotifications
-                )
+                val readyCount = listOf(
+                    readiness.accessibilityEnabled,
+                    readiness.notificationListenerEnabled,
+                    readiness.batteryOptimizationIgnored,
+                    readiness.postNotificationsGranted
+                ).count { it }
+                CollapsibleDashboardCard(
+                    cardKey = "readiness_checklist",
+                    title = "Device Readiness Checklist",
+                    badgeText = "$readyCount/4 ready",
+                    badgeColor = if (readyCount == 4) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
+                    isExpanded = "readiness_checklist" in expandedCardKeys,
+                    onToggle = { toggleCard("readiness_checklist") }
+                ) {
+                    ReadinessChecklistCard(
+                        readiness = readiness,
+                        accessibilityTelemetry = accessibilityTelemetry,
+                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                        onOpenAccessibilityInspector = onOpenAccessibilityInspector,
+                        onOpenNotificationSettings = onOpenNotificationSettings,
+                        onOpenBatterySettings = onOpenBatterySettings,
+                        onRequestPostNotifications = onRequestPostNotifications
+                    )
+                }
             }
 
             item(key = "quick_guardrails") {
-                QuickGuardrailsCard(
-                    config = config,
-                    onToggleReadOnly = onToggleReadOnly,
-                    onTogglePrivacy = onTogglePrivacy,
-                    onSelectTokenOptimization = onSelectTokenOptimization
-                )
+                CollapsibleDashboardCard(
+                    cardKey = "quick_guardrails",
+                    title = "Quick Guardrails & Privacy",
+                    badgeText = if (config.readOnlyMode) "READ-ONLY" else "FULL",
+                    badgeColor = if (config.readOnlyMode) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
+                    isExpanded = "quick_guardrails" in expandedCardKeys,
+                    onToggle = { toggleCard("quick_guardrails") }
+                ) {
+                    QuickGuardrailsCard(
+                        config = config,
+                        onToggleReadOnly = onToggleReadOnly,
+                        onTogglePrivacy = onTogglePrivacy,
+                        onSelectTokenOptimization = onSelectTokenOptimization
+                    )
+                }
             }
 
             item(key = "dashboard_app_update") {
-                DashboardAppUpdateCard(
-                    config = config,
-                    updateState = updateState,
-                    onCheckForUpdates = onCheckForUpdates,
-                    onOpenUpdatesSection = onOpenUpdatesSection,
-                    onOpenUpdatePrompt = onOpenUpdatePrompt
-                )
+                val updBadge = when (updateState) {
+                    is UpdateCheckState.UpdateAvailable -> "UPDATE READY"
+                    is UpdateCheckState.UpToDate -> "LATEST"
+                    is UpdateCheckState.Checking -> "CHECKING"
+                    else -> "IDLE"
+                }
+                CollapsibleDashboardCard(
+                    cardKey = "dashboard_app_update",
+                    title = "App Releases & Auto-Update",
+                    badgeText = updBadge,
+                    badgeColor = if (updateState is UpdateCheckState.UpdateAvailable) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    isExpanded = "dashboard_app_update" in expandedCardKeys,
+                    onToggle = { toggleCard("dashboard_app_update") }
+                ) {
+                    DashboardAppUpdateCard(
+                        config = config,
+                        updateState = updateState,
+                        onCheckForUpdates = onCheckForUpdates,
+                        onOpenUpdatesSection = onOpenUpdatesSection,
+                        onOpenUpdatePrompt = onOpenUpdatePrompt
+                    )
+                }
             }
 
             item(key = "bottom_spacer") { Spacer(Modifier.height(12.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun PinnedHeroStatusBar(
+    config: ServerConfig,
+    stats: ServerRuntimeStats,
+    universalUrl: String,
+    allExpanded: Boolean,
+    onCopyUrl: () -> Unit,
+    onToggleServer: () -> Unit,
+    onToggleExpandAll: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isHttps = config.hasPublicHttpsUrl(stats.liveTunnelUrl)
+    val dotColor = when {
+        stats.isRunning && isHttps -> MaterialTheme.colorScheme.secondary
+        stats.isRunning -> MaterialTheme.colorScheme.primary
+        stats.tunnelStatus == TunnelStatus.CONNECTING -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Surface(
+        modifier = modifier.testTag("pinned_hero_status_bar"),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, dotColor.copy(alpha = 0.45f)),
+        tonalElevation = 4.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable(onClick = onCopyUrl)
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .testTag("pinned_hero_copy_button"),
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = if (isHttps) "LIVE HTTPS • TAP TO COPY MCP URL" else if (stats.isRunning) "SERVER LIVE • TAP TO COPY URL" else "STANDBY • TAP TO COPY URL",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 9.5.sp,
+                    color = dotColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = universalUrl,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(
+                onClick = onToggleExpandAll,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("dashboard_expand_collapse_all_button")
+            ) {
+                Text(
+                    text = stringResource(
+                        if (allExpanded) R.string.dashboard_collapse_all else R.string.dashboard_expand_all
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1
+                )
+            }
+            IconButton(
+                onClick = onToggleServer,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("pinned_hero_toggle_button")
+            ) {
+                Icon(
+                    imageVector = if (stats.isRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                    contentDescription = stringResource(R.string.dashboard_pinned_toggle_desc),
+                    tint = if (stats.isRunning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleDashboardCard(
+    cardKey: String,
+    title: String,
+    badgeText: String,
+    badgeColor: Color,
+    isExpanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(MaterialTheme.shapes.medium)
+                .clickable(onClick = onToggle)
+                .testTag("collapse_toggle_$cardKey"),
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.9f),
+            border = BorderStroke(
+                1.dp,
+                if (isExpanded) badgeColor.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant
+            )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = badgeColor.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = MonoFontFamily,
+                        fontSize = 10.sp,
+                        color = badgeColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (isExpanded) "Collapse $title" else "Expand $title",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = isExpanded,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            content()
         }
     }
 }
