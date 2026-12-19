@@ -794,7 +794,7 @@ private fun SavedGestureMacroItemCard(
                     Canvas(modifier = Modifier.fillMaxSize().padding(5.dp)) {
                         val w = size.width
                         val h = size.height
-                        macro.steps.forEach { step ->
+                        macro.steps.forEachIndexed { idx, step ->
                             val sx = step.startXNorm * w
                             val sy = step.startYNorm * h
                             val ex = step.endXNorm * w
@@ -803,25 +803,53 @@ private fun SavedGestureMacroItemCard(
                                 GestureMacroStepType.TAP, GestureMacroStepType.DOUBLE_TAP -> secondaryColor
                                 GestureMacroStepType.LONG_PRESS -> tertiaryColor
                                 GestureMacroStepType.SWIPE -> primaryColor
+                                GestureMacroStepType.MULTI_TOUCH -> tertiaryColor
                             }
-                            if (step.type == GestureMacroStepType.SWIPE) {
-                                val path = Path()
-                                if (step.pointsNorm.size >= 2) {
-                                    path.moveTo(step.pointsNorm.first().x * w, step.pointsNorm.first().y * h)
-                                    for (i in 1 until step.pointsNorm.size) {
-                                        path.lineTo(step.pointsNorm[i].x * w, step.pointsNorm[i].y * h)
+                            if (step.type == GestureMacroStepType.MULTI_TOUCH) {
+                                val palette = listOf(primaryColor, secondaryColor, tertiaryColor)
+                                step.resolvedStrokes().forEachIndexed { sIdx, stroke ->
+                                    val pts = stroke.points
+                                    if (pts.isEmpty()) return@forEachIndexed
+                                    val sColor = palette[(idx + sIdx) % palette.size]
+                                    if (pts.size >= 2) {
+                                        val path = Path().apply {
+                                            moveTo(pts.first().x * w, pts.first().y * h)
+                                            for (i in 1 until pts.size) {
+                                                lineTo(pts[i].x * w, pts[i].y * h)
+                                            }
+                                        }
+                                        drawPath(
+                                            path = path,
+                                            color = sColor,
+                                            style = Stroke(width = 2.4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                        )
                                     }
-                                } else {
-                                    path.moveTo(sx, sy)
-                                    path.lineTo(ex, ey)
+                                    drawCircle(
+                                        color = sColor,
+                                        radius = 3.2f,
+                                        center = Offset(pts.first().x * w, pts.first().y * h)
+                                    )
                                 }
-                                drawPath(
-                                    path = path,
-                                    color = color,
-                                    style = Stroke(width = 2.6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                )
+                            } else {
+                                if (step.type == GestureMacroStepType.SWIPE) {
+                                    val path = Path()
+                                    if (step.pointsNorm.size >= 2) {
+                                        path.moveTo(step.pointsNorm.first().x * w, step.pointsNorm.first().y * h)
+                                        for (i in 1 until step.pointsNorm.size) {
+                                            path.lineTo(step.pointsNorm[i].x * w, step.pointsNorm[i].y * h)
+                                        }
+                                    } else {
+                                        path.moveTo(sx, sy)
+                                        path.lineTo(ex, ey)
+                                    }
+                                    drawPath(
+                                        path = path,
+                                        color = color,
+                                        style = Stroke(width = 2.6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                    )
+                                }
+                                drawCircle(color = color, radius = 3.6f, center = Offset(sx, sy))
                             }
-                            drawCircle(color = color, radius = 3.6f, center = Offset(sx, sy))
                         }
                     }
                 }

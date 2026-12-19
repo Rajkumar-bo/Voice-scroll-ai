@@ -1,10 +1,6 @@
 package com.example.ui
 
-import android.Manifest
-import android.content.Intent
-import android.os.Build
 import android.provider.Settings
-import androidx.activity.result.ActivityResultLauncher
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember

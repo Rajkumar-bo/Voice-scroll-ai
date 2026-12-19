@@ -9,12 +9,16 @@ enum class GestureMacroStepType(val id: String, val label: String) {
     TAP("tap", "Tap"),
     DOUBLE_TAP("double_tap", "Double Tap"),
     LONG_PRESS("long_press", "Long Press"),
-    SWIPE("swipe", "Swipe");
+    SWIPE("swipe", "Swipe"),
+    MULTI_TOUCH("multi_touch", "Multi-Point");
 
     companion object {
         fun fromId(raw: String?): GestureMacroStepType {
             val clean = raw?.trim()?.lowercase().orEmpty()
-            return entries.firstOrNull { it.id == clean } ?: TAP
+            return when (clean) {
+                "multipoint", "multi-touch", "multi_point", "chord", "pinch", "custom_path" -> MULTI_TOUCH
+                else -> entries.firstOrNull { it.id == clean } ?: TAP
+            }
         }
     }
 }
@@ -25,7 +29,21 @@ data class NormalizedTouchPoint(
 )
 
 /**
- * Resolution-independent single step in a recorded multi-tap/swipe touch gesture macro.
+ * Resolution-independent single pointer stroke within a multi-point / multi-finger step.
+ * [startTimeOffsetMs] defines when this finger touches down relative to step start.
+ */
+data class NormalizedGestureStroke(
+    val points: List<NormalizedTouchPoint>,
+    val startTimeOffsetMs: Long = 0L,
+    val durationMs: Long = 280L,
+    val pointerLabel: String = ""
+) {
+    fun effectiveEndOffsetMs(): Long =
+        startTimeOffsetMs.coerceIn(0L, 15_000L) + durationMs.coerceIn(40L, 10_000L)
+}
+
+/**
+ * Resolution-independent single step in a recorded multi-tap/swipe/multi-point touch gesture macro.
  * All coordinates are normalized to [0f, 1f] so macros replay accurately across display sizes
  * and orientations.
  */
@@ -39,8 +57,40 @@ data class GestureMacroStep(
     val endXNorm: Float = startXNorm,
     val endYNorm: Float = startYNorm,
     val pointsNorm: List<NormalizedTouchPoint> = emptyList(),
+    val strokes: List<NormalizedGestureStroke> = emptyList(),
     val label: String = ""
 ) {
+    fun resolvedStrokes(): List<NormalizedGestureStroke> {
+        if (strokes.isNotEmpty()) {
+            return strokes.filter { it.points.isNotEmpty() }
+        }
+        val pts = when {
+            pointsNorm.isNotEmpty() -> pointsNorm
+            type == GestureMacroStepType.SWIPE -> listOf(
+                NormalizedTouchPoint(startXNorm, startYNorm),
+                NormalizedTouchPoint(endXNorm, endYNorm)
+            )
+            else -> listOf(NormalizedTouchPoint(startXNorm, startYNorm))
+        }
+        return listOf(
+            NormalizedGestureStroke(
+                points = pts,
+                startTimeOffsetMs = 0L,
+                durationMs = durationMs.coerceIn(40L, 10_000L)
+            )
+        )
+    }
+
+    fun strokeCount(): Int = resolvedStrokes().size
+
+    fun effectiveDurationMs(): Long {
+        if (type == GestureMacroStepType.MULTI_TOUCH && strokes.isNotEmpty()) {
+            val maxStrokeEnd = strokes.maxOfOrNull { it.effectiveEndOffsetMs() } ?: durationMs
+            return maxOf(durationMs, maxStrokeEnd).coerceIn(40L, 25_000L)
+        }
+        return durationMs.coerceIn(40L, 10_000L)
+    }
+
     fun displayLabel(): String {
         if (label.isNotBlank()) return label
         val px = (startXNorm * 100f).roundToInt()
@@ -53,6 +103,14 @@ data class GestureMacroStep(
                 val ex = (endXNorm * 100f).roundToInt()
                 val ey = (endYNorm * 100f).roundToInt()
                 "Swipe #$index ($px%,$py% -> $ex%,$ey%)"
+            }
+            GestureMacroStepType.MULTI_TOUCH -> {
+                val resolved = resolvedStrokes()
+                val totalPts = resolved.sumOf { it.points.size }
+                val hasMotion = resolved.any { it.points.size >= 2 }
+                val kind = if (resolved.size >= 2) "${resolved.size}-Finger" else "$totalPts-Pt"
+                val verb = if (hasMotion) "Path" else "Chord"
+                "Multi-Point #$index ($kind $verb, ${effectiveDurationMs()}ms)"
             }
         }
     }
@@ -73,13 +131,15 @@ data class GestureMacro(
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {
     val totalDurationMs: Long
-        get() = steps.sumOf { it.delayBeforeMs.coerceAtLeast(0L) + it.durationMs.coerceAtLeast(40L) }
+        get() = steps.sumOf { it.delayBeforeMs.coerceAtLeast(0L) + it.effectiveDurationMs() }
 
     fun compactSummary(): String {
+        val multiCount = steps.count { it.type == GestureMacroStepType.MULTI_TOUCH }
         val tapCount = steps.count { it.type == GestureMacroStepType.TAP || it.type == GestureMacroStepType.DOUBLE_TAP }
         val holdCount = steps.count { it.type == GestureMacroStepType.LONG_PRESS }
         val swipeCount = steps.count { it.type == GestureMacroStepType.SWIPE }
         val parts = buildList {
+            if (multiCount > 0) add("$multiCount multi-pt")
             if (tapCount > 0) add("$tapCount tap${if (tapCount == 1) "" else "s"}")
             if (holdCount > 0) add("$holdCount hold${if (holdCount == 1) "" else "s"}")
             if (swipeCount > 0) add("$swipeCount swipe${if (swipeCount == 1) "" else "s"}")
@@ -111,8 +171,22 @@ data class GestureStepTelemetry(
     val endXNorm: Float = 0.5f,
     val endYNorm: Float = 0.5f,
     val pointsNorm: List<NormalizedTouchPoint> = emptyList(),
+    val strokes: List<NormalizedGestureStroke> = emptyList(),
     val errorMessage: String? = null
-)
+) {
+    fun resolvedStrokes(): List<NormalizedGestureStroke> {
+        if (strokes.isNotEmpty()) return strokes.filter { it.points.isNotEmpty() }
+        val pts = when {
+            pointsNorm.isNotEmpty() -> pointsNorm
+            type == GestureMacroStepType.SWIPE -> listOf(
+                NormalizedTouchPoint(startXNorm, startYNorm),
+                NormalizedTouchPoint(endXNorm, endYNorm)
+            )
+            else -> listOf(NormalizedTouchPoint(startXNorm, startYNorm))
+        }
+        return listOf(NormalizedGestureStroke(points = pts, startTimeOffsetMs = 0L, durationMs = targetDurationMs))
+    }
+}
 
 data class GestureMacroRunRecord(
     val runId: String = "grun_${UUID.randomUUID().toString().replace("-", "").take(10)}",
@@ -215,6 +289,7 @@ object GestureMacroCodec {
 
     const val MAX_STEPS = 30
     const val MAX_POINTS_PER_STEP = 20
+    const val MAX_STROKES_PER_STEP = 10
     const val MAX_MACROS = 50
     const val MAX_RUN_HISTORY = 60
     private val VALID_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]{1,128}$")
@@ -403,8 +478,8 @@ object GestureMacroCodec {
             val obj = JSONObject().apply {
                 put("i", idx + 1)
                 put("t", step.type.id)
-                put("d", step.delayBeforeMs.coerceIn(0L, 10_000L))
-                put("dur", step.durationMs.coerceIn(40L, 5_000L))
+                put("d", step.delayBeforeMs.coerceIn(0L, 30_000L))
+                put("dur", step.durationMs.coerceIn(40L, 10_000L))
                 put("sx", round4(step.startXNorm.coerceIn(0f, 1f)))
                 put("sy", round4(step.startYNorm.coerceIn(0f, 1f)))
                 put("ex", round4(step.endXNorm.coerceIn(0f, 1f)))
@@ -416,6 +491,25 @@ object GestureMacroCodec {
                         pts.put(JSONArray().put(round4(pt.x.coerceIn(0f, 1f))).put(round4(pt.y.coerceIn(0f, 1f))))
                     }
                     put("p", pts)
+                }
+                if (step.strokes.isNotEmpty()) {
+                    val skArr = JSONArray()
+                    step.strokes.take(MAX_STROKES_PER_STEP).forEach { stroke ->
+                        if (stroke.points.isEmpty()) return@forEach
+                        skArr.put(
+                            JSONObject().apply {
+                                val pts = JSONArray()
+                                stroke.points.take(MAX_POINTS_PER_STEP).forEach { pt ->
+                                    pts.put(JSONArray().put(round4(pt.x.coerceIn(0f, 1f))).put(round4(pt.y.coerceIn(0f, 1f))))
+                                }
+                                put("pts", pts)
+                                if (stroke.startTimeOffsetMs > 0L) put("so", stroke.startTimeOffsetMs.coerceIn(0L, 15_000L))
+                                put("dur", stroke.durationMs.coerceIn(40L, 10_000L))
+                                if (stroke.pointerLabel.isNotBlank()) put("lbl", stroke.pointerLabel.trim().take(24))
+                            }
+                        )
+                    }
+                    if (skArr.length() > 0) put("sk", skArr)
                 }
             }
             arr.put(obj)
@@ -434,38 +528,86 @@ object GestureMacroCodec {
                     val sy = obj.optDouble("sy", obj.optDouble("y", 0.5)).toFloat().coerceIn(0f, 1f)
                     val ex = obj.optDouble("ex", sx.toDouble()).toFloat().coerceIn(0f, 1f)
                     val ey = obj.optDouble("ey", sy.toDouble()).toFloat().coerceIn(0f, 1f)
-                    val pts = mutableListOf<NormalizedTouchPoint>()
-                    val ptsArr = obj.optJSONArray("p")
-                    if (ptsArr != null) {
-                        for (j in 0 until ptsArr.length().coerceAtMost(MAX_POINTS_PER_STEP)) {
-                            val pair = ptsArr.optJSONArray(j)
-                            if (pair != null && pair.length() >= 2) {
-                                pts.add(
-                                    NormalizedTouchPoint(
-                                        x = pair.optDouble(0, sx.toDouble()).toFloat().coerceIn(0f, 1f),
-                                        y = pair.optDouble(1, sy.toDouble()).toFloat().coerceIn(0f, 1f)
-                                    )
-                                )
-                            }
-                        }
-                    }
+                    val pts = decodePointArray(obj.optJSONArray("p"), sx, sy)
+                    val defaultDur = obj.optLong("dur", obj.optLong("duration_ms", 85L)).coerceIn(40L, 10_000L)
+                    val strokes = decodeStrokeArray(obj.optJSONArray("sk") ?: obj.optJSONArray("strokes"), defaultDur)
                     add(
                         GestureMacroStep(
                             index = obj.optInt("i", size + 1).coerceAtLeast(1),
                             type = GestureMacroStepType.fromId(obj.optString("t", obj.optString("type", "tap"))),
-                            delayBeforeMs = obj.optLong("d", obj.optLong("delay_ms", 0L)).coerceIn(0L, 10_000L),
-                            durationMs = obj.optLong("dur", obj.optLong("duration_ms", 85L)).coerceIn(40L, 5_000L),
+                            delayBeforeMs = obj.optLong("d", obj.optLong("delay_ms", 0L)).coerceIn(0L, 30_000L),
+                            durationMs = defaultDur,
                             startXNorm = sx,
                             startYNorm = sy,
                             endXNorm = ex,
                             endYNorm = ey,
                             pointsNorm = pts,
-                            label = obj.optString("l", obj.optString("label", "")).trim().take(48)
+                            strokes = strokes,
+                            label = obj.optString("l", obj.optString("label", "")).trim().take(60)
                         )
                     )
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    private fun decodePointArray(
+        ptsArr: JSONArray?,
+        fallbackX: Float = 0.5f,
+        fallbackY: Float = 0.5f
+    ): List<NormalizedTouchPoint> {
+        if (ptsArr == null) return emptyList()
+        return buildList {
+            for (j in 0 until ptsArr.length().coerceAtMost(MAX_POINTS_PER_STEP)) {
+                val pair = ptsArr.optJSONArray(j)
+                if (pair != null && pair.length() >= 2) {
+                    add(
+                        NormalizedTouchPoint(
+                            x = pair.optDouble(0, fallbackX.toDouble()).toFloat().coerceIn(0f, 1f),
+                            y = pair.optDouble(1, fallbackY.toDouble()).toFloat().coerceIn(0f, 1f)
+                        )
+                    )
+                } else {
+                    val ptObj = ptsArr.optJSONObject(j)
+                    if (ptObj != null && ptObj.has("x") && ptObj.has("y")) {
+                        add(
+                            NormalizedTouchPoint(
+                                x = ptObj.optDouble("x", fallbackX.toDouble()).toFloat().coerceIn(0f, 1f),
+                                y = ptObj.optDouble("y", fallbackY.toDouble()).toFloat().coerceIn(0f, 1f)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun decodeStrokeArray(skArr: JSONArray?, fallbackDurMs: Long): List<NormalizedGestureStroke> {
+        if (skArr == null) return emptyList()
+        return buildList {
+            for (k in 0 until skArr.length().coerceAtMost(MAX_STROKES_PER_STEP)) {
+                val sObj = skArr.optJSONObject(k) ?: continue
+                val ptsArr = sObj.optJSONArray("pts")
+                    ?: sObj.optJSONArray("pointsNorm")
+                    ?: sObj.optJSONArray("points")
+                val sPts = decodePointArray(ptsArr)
+                if (sPts.isEmpty()) continue
+                add(
+                    NormalizedGestureStroke(
+                        points = sPts,
+                        startTimeOffsetMs = sObj.optLong(
+                            "so",
+                            sObj.optLong("startTimeOffsetMs", sObj.optLong("start_time_ms", 0L))
+                        ).coerceIn(0L, 15_000L),
+                        durationMs = sObj.optLong(
+                            "dur",
+                            sObj.optLong("durationMs", sObj.optLong("duration_ms", fallbackDurMs))
+                        ).coerceIn(40L, 10_000L),
+                        pointerLabel = sObj.optString("lbl", sObj.optString("pointerLabel", "")).trim().take(24)
+                    )
+                )
+            }
+        }
     }
 
     const val MAX_TAGS_PER_MACRO = 8
@@ -647,7 +789,7 @@ object GestureMacroCodec {
                                     put("index", idx + 1)
                                     put("type", st.type.id)
                                     put("delayBeforeMs", st.delayBeforeMs.coerceIn(0L, 30_000L))
-                                    put("durationMs", st.durationMs.coerceIn(40L, 5_000L))
+                                    put("durationMs", st.durationMs.coerceIn(40L, 10_000L))
                                     put("startXNorm", round4(st.startXNorm.coerceIn(0f, 1f)))
                                     put("startYNorm", round4(st.startYNorm.coerceIn(0f, 1f)))
                                     put("endXNorm", round4(st.endXNorm.coerceIn(0f, 1f)))
@@ -664,6 +806,32 @@ object GestureMacroCodec {
                                             )
                                         }
                                         put("pointsNorm", ptsArr)
+                                    }
+                                    if (st.strokes.isNotEmpty()) {
+                                        val skArr = JSONArray()
+                                        st.strokes.take(MAX_STROKES_PER_STEP).forEach { stroke ->
+                                            if (stroke.points.isEmpty()) return@forEach
+                                            skArr.put(
+                                                JSONObject().apply {
+                                                    put("startTimeOffsetMs", stroke.startTimeOffsetMs.coerceIn(0L, 15_000L))
+                                                    put("durationMs", stroke.durationMs.coerceIn(40L, 10_000L))
+                                                    if (stroke.pointerLabel.isNotBlank()) {
+                                                        put("pointerLabel", stroke.pointerLabel.trim().take(24))
+                                                    }
+                                                    val ptsArr = JSONArray()
+                                                    stroke.points.take(MAX_POINTS_PER_STEP).forEach { pt ->
+                                                        ptsArr.put(
+                                                            JSONArray().apply {
+                                                                put(round4(pt.x.coerceIn(0f, 1f)))
+                                                                put(round4(pt.y.coerceIn(0f, 1f)))
+                                                            }
+                                                        )
+                                                    }
+                                                    put("pointsNorm", ptsArr)
+                                                }
+                                            )
+                                        }
+                                        if (skArr.length() > 0) put("strokes", skArr)
                                     }
                                 }
                             )
@@ -745,21 +913,12 @@ object GestureMacroCodec {
                 .toFloat().coerceIn(0f, 1f)
             val ey = obj.optDouble("endYNorm", obj.optDouble("end_y_norm", obj.optDouble("ey", sy.toDouble())))
                 .toFloat().coerceIn(0f, 1f)
-            val pts = mutableListOf<NormalizedTouchPoint>()
-            val ptsArr = obj.optJSONArray("pointsNorm") ?: obj.optJSONArray("p")
-            if (ptsArr != null) {
-                for (j in 0 until ptsArr.length().coerceAtMost(MAX_POINTS_PER_STEP)) {
-                    val pair = ptsArr.optJSONArray(j)
-                    if (pair != null && pair.length() >= 2) {
-                        pts.add(
-                            NormalizedTouchPoint(
-                                x = pair.optDouble(0, sx.toDouble()).toFloat().coerceIn(0f, 1f),
-                                y = pair.optDouble(1, sy.toDouble()).toFloat().coerceIn(0f, 1f)
-                            )
-                        )
-                    }
-                }
-            }
+            val pts = decodePointArray(obj.optJSONArray("pointsNorm") ?: obj.optJSONArray("p"), sx, sy)
+            val parsedDuration = obj.optLong(
+                "durationMs",
+                obj.optLong("duration_ms", obj.optLong("dur", 85L))
+            ).coerceIn(40L, 10_000L)
+            val strokes = decodeStrokeArray(obj.optJSONArray("strokes") ?: obj.optJSONArray("sk"), parsedDuration)
             add(
                 GestureMacroStep(
                     index = obj.optInt("index", obj.optInt("i", size + 1)).coerceAtLeast(1),
@@ -768,15 +927,13 @@ object GestureMacroCodec {
                         "delayBeforeMs",
                         obj.optLong("delay_before_ms", obj.optLong("d", 0L))
                     ).coerceIn(0L, 30_000L),
-                    durationMs = obj.optLong(
-                        "durationMs",
-                        obj.optLong("duration_ms", obj.optLong("dur", 85L))
-                    ).coerceIn(40L, 5_000L),
+                    durationMs = parsedDuration,
                     startXNorm = sx,
                     startYNorm = sy,
                     endXNorm = ex,
                     endYNorm = ey,
                     pointsNorm = pts,
+                    strokes = strokes,
                     label = obj.optString("label", obj.optString("l", "")).trim().take(60)
                 )
             )
@@ -837,11 +994,30 @@ object GestureMacroCodec {
                     put("index", st.index)
                     put("type", st.type.id)
                     put("delay_before_ms", st.delayBeforeMs)
-                    put("duration_ms", st.durationMs)
+                    put("duration_ms", st.effectiveDurationMs())
                     put("start_x_norm", round4(st.startXNorm))
                     put("start_y_norm", round4(st.startYNorm))
                     put("end_x_norm", round4(st.endXNorm))
                     put("end_y_norm", round4(st.endYNorm))
+                    put("stroke_count", st.strokeCount())
+                    if (st.strokes.isNotEmpty()) {
+                        val skArr = JSONArray()
+                        st.strokes.forEach { sk ->
+                            val pts = JSONArray()
+                            sk.points.forEach { p ->
+                                pts.put(JSONObject().put("x", round4(p.x)).put("y", round4(p.y)))
+                            }
+                            skArr.put(
+                                JSONObject().apply {
+                                    put("start_time_ms", sk.startTimeOffsetMs)
+                                    put("duration_ms", sk.durationMs)
+                                    if (sk.pointerLabel.isNotBlank()) put("pointer_label", sk.pointerLabel)
+                                    put("points", pts)
+                                }
+                            )
+                        }
+                        put("strokes", skArr)
+                    }
                     put("label", st.displayLabel())
                 }
             )
@@ -860,7 +1036,7 @@ object GestureMacroTimelineOps {
     const val MIN_DELAY_MS = 0L
     const val MAX_DELAY_MS = 30_000L
     const val MIN_DURATION_MS = 40L
-    const val MAX_DURATION_MS = 5_000L
+    const val MAX_DURATION_MS = 10_000L
 
     fun reindex(steps: List<GestureMacroStep>): List<GestureMacroStep> =
         steps.mapIndexed { idx, step -> step.copy(index = idx + 1) }
@@ -918,7 +1094,21 @@ object GestureMacroTimelineOps {
         if (index !in steps.indices) return steps
         val clamped = durationMs.coerceIn(MIN_DURATION_MS, MAX_DURATION_MS)
         return steps.mapIndexed { i, step ->
-            if (i == index) step.copy(durationMs = clamped) else step
+            if (i != index) {
+                step
+            } else if (step.strokes.isNotEmpty()) {
+                val oldBase = step.effectiveDurationMs().coerceAtLeast(1L)
+                val ratio = clamped.toFloat() / oldBase.toFloat()
+                val scaledStrokes = step.strokes.map { stroke ->
+                    stroke.copy(
+                        startTimeOffsetMs = (stroke.startTimeOffsetMs * ratio).roundToInt().toLong().coerceIn(0L, 15_000L),
+                        durationMs = (stroke.durationMs * ratio).roundToInt().toLong().coerceIn(MIN_DURATION_MS, MAX_DURATION_MS)
+                    )
+                }
+                step.copy(durationMs = clamped, strokes = scaledStrokes)
+            } else {
+                step.copy(durationMs = clamped)
+            }
         }
     }
 

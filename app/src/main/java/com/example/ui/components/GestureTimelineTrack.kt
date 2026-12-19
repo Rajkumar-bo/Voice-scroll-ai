@@ -144,6 +144,7 @@ fun TimelineTrajectoryPreviewCanvas(
                     GestureMacroStepType.TAP, GestureMacroStepType.DOUBLE_TAP -> secondaryColor
                     GestureMacroStepType.LONG_PRESS -> tertiaryColor
                     GestureMacroStepType.SWIPE -> primaryColor
+                    GestureMacroStepType.MULTI_TOUCH -> tertiaryColor
                 }
                 val alpha = when {
                     isPreviewActive -> 1f
@@ -158,7 +159,44 @@ fun TimelineTrajectoryPreviewCanvas(
                 val ex = step.endXNorm * w
                 val ey = step.endYNorm * h
 
-                if (step.type == GestureMacroStepType.SWIPE) {
+                if (step.type == GestureMacroStepType.MULTI_TOUCH) {
+                    step.resolvedStrokes().forEach { stroke ->
+                        val pts = stroke.points
+                        if (pts.isEmpty()) return@forEach
+                        val fx = pts.first().x * w
+                        val fy = pts.first().y * h
+                        if (pts.size >= 2) {
+                            val path = Path().apply {
+                                moveTo(fx, fy)
+                                for (p in 1 until pts.size) {
+                                    lineTo(pts[p].x * w, pts[p].y * h)
+                                }
+                            }
+                            drawPath(
+                                path = path,
+                                color = color,
+                                style = Stroke(
+                                    width = if (isSelected || isPreviewActive) 4f else 2.5f,
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round
+                                )
+                            )
+                        }
+                        drawCircle(color = color, radius = 6f, center = Offset(fx, fy))
+                        if (isPreviewActive) {
+                            val lx = pts.last().x * w
+                            val ly = pts.last().y * h
+                            val curX = fx + (lx - fx) * previewProgress
+                            val curY = fy + (ly - fy) * previewProgress
+                            drawCircle(
+                                color = baseColor.copy(alpha = (1f - previewProgress) * 0.55f),
+                                radius = 10f + 16f * previewProgress,
+                                center = Offset(curX, curY),
+                                style = Stroke(width = 2.6f)
+                            )
+                        }
+                    }
+                } else if (step.type == GestureMacroStepType.SWIPE) {
                     val path = Path()
                     if (step.pointsNorm.size >= 2) {
                         path.moveTo(step.pointsNorm.first().x * w, step.pointsNorm.first().y * h)
@@ -219,7 +257,7 @@ fun TimelineTrajectoryPreviewCanvas(
                 }
 
                 // Active dry-run preview animated pulse / traveling bead
-                if (isPreviewActive) {
+                if (isPreviewActive && step.type != GestureMacroStepType.MULTI_TOUCH) {
                     val curX = sx + (ex - sx) * previewProgress
                     val curY = sy + (ey - sy) * previewProgress
                     drawCircle(
@@ -367,10 +405,12 @@ fun InteractiveProportionalTimelineTrack(
                             GestureMacroStepType.TAP, GestureMacroStepType.DOUBLE_TAP -> secondaryColor
                             GestureMacroStepType.LONG_PRESS -> tertiaryColor
                             GestureMacroStepType.SWIPE -> primaryColor
+                            GestureMacroStepType.MULTI_TOUCH -> tertiaryColor
                         }
-                        val stepTotalMs = (step.delayBeforeMs + step.durationMs).coerceAtLeast(60L)
+                        val stepDur = step.effectiveDurationMs()
+                        val stepTotalMs = (step.delayBeforeMs + stepDur).coerceAtLeast(60L)
                         val delayWeight = (step.delayBeforeMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
-                        val actionWeight = (step.durationMs.toFloat() / totalMs.toFloat()).coerceIn(0.05f, 1f)
+                        val actionWeight = (stepDur.toFloat() / totalMs.toFloat()).coerceIn(0.05f, 1f)
 
                         // Delay gap pill (visible when delay > 0ms)
                         if (step.delayBeforeMs > 0L) {
@@ -577,6 +617,7 @@ private fun shortStepTag(type: GestureMacroStepType): String = when (type) {
     GestureMacroStepType.DOUBLE_TAP -> "2xTAP"
     GestureMacroStepType.LONG_PRESS -> "HOLD"
     GestureMacroStepType.SWIPE -> "SWIPE"
+    GestureMacroStepType.MULTI_TOUCH -> "MULTI"
 }
 
 internal fun formatDurationCompact(ms: Long): String {

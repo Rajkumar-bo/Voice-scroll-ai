@@ -620,51 +620,100 @@ private fun LivePlaybackTrajectoryCanvas(
                 GestureStepExecutionStatus.CANCELLED -> mutedColor.copy(alpha = 0.25f)
             }
 
-            if (step.type == GestureMacroStepType.SWIPE) {
-                val path = Path()
-                if (step.pointsNorm.size >= 2) {
-                    path.moveTo(step.pointsNorm.first().x * w, step.pointsNorm.first().y * h)
-                    for (p in 1 until step.pointsNorm.size) {
-                        path.lineTo(step.pointsNorm[p].x * w, step.pointsNorm[p].y * h)
+            if (step.type == GestureMacroStepType.MULTI_TOUCH) {
+                step.resolvedStrokes().forEachIndexed { sIdx, stroke ->
+                    val pts = stroke.points
+                    if (pts.isEmpty()) return@forEachIndexed
+                    val fx = pts.first().x * w
+                    val fy = pts.first().y * h
+                    if (pts.size >= 2) {
+                        val path = Path().apply {
+                            moveTo(fx, fy)
+                            for (p in 1 until pts.size) {
+                                lineTo(pts[p].x * w, pts[p].y * h)
+                            }
+                        }
+                        drawPath(
+                            path = path,
+                            color = color,
+                            style = Stroke(
+                                width = if (step.status == GestureStepExecutionStatus.EXECUTING) 3.8f else 2.2f,
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
+                            )
+                        )
                     }
-                } else {
-                    path.moveTo(sx, sy)
-                    path.lineTo(ex, ey)
-                }
-                drawPath(
-                    path = path,
-                    color = color,
-                    style = Stroke(
-                        width = if (step.status == GestureStepExecutionStatus.EXECUTING) 4f else 2.4f,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
+                    if (step.status == GestureStepExecutionStatus.EXECUTING ||
+                        step.status == GestureStepExecutionStatus.WAITING_DELAY
+                    ) {
+                        drawCircle(
+                            color = color.copy(alpha = (1f - pulseProgress) * 0.72f),
+                            radius = 9f + pulseProgress * 14f,
+                            center = Offset(fx, fy),
+                            style = Stroke(width = 2.2f)
+                        )
+                    }
+                    drawCircle(
+                        color = color,
+                        radius = if (step.status == GestureStepExecutionStatus.EXECUTING) 8.5f else 6.5f,
+                        center = Offset(fx, fy)
                     )
-                )
-            }
+                    if (sIdx == 0) {
+                        drawContext.canvas.nativeCanvas.drawText(
+                            step.stepIndex.toString(),
+                            fx,
+                            fy + 5f,
+                            numPaint
+                        )
+                    }
+                }
+            } else {
+                if (step.type == GestureMacroStepType.SWIPE) {
+                    val path = Path()
+                    if (step.pointsNorm.size >= 2) {
+                        path.moveTo(step.pointsNorm.first().x * w, step.pointsNorm.first().y * h)
+                        for (p in 1 until step.pointsNorm.size) {
+                            path.lineTo(step.pointsNorm[p].x * w, step.pointsNorm[p].y * h)
+                        }
+                    } else {
+                        path.moveTo(sx, sy)
+                        path.lineTo(ex, ey)
+                    }
+                    drawPath(
+                        path = path,
+                        color = color,
+                        style = Stroke(
+                            width = if (step.status == GestureStepExecutionStatus.EXECUTING) 4f else 2.4f,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+                }
 
-            if (step.status == GestureStepExecutionStatus.EXECUTING ||
-                step.status == GestureStepExecutionStatus.WAITING_DELAY
-            ) {
-                val ringRadius = 10f + pulseProgress * 16f
+                if (step.status == GestureStepExecutionStatus.EXECUTING ||
+                    step.status == GestureStepExecutionStatus.WAITING_DELAY
+                ) {
+                    val ringRadius = 10f + pulseProgress * 16f
+                    drawCircle(
+                        color = color.copy(alpha = (1f - pulseProgress) * 0.78f),
+                        radius = ringRadius,
+                        center = Offset(sx, sy),
+                        style = Stroke(width = 2.5f)
+                    )
+                }
+
                 drawCircle(
-                    color = color.copy(alpha = (1f - pulseProgress) * 0.78f),
-                    radius = ringRadius,
-                    center = Offset(sx, sy),
-                    style = Stroke(width = 2.5f)
+                    color = color,
+                    radius = if (step.status == GestureStepExecutionStatus.EXECUTING) 10f else 8f,
+                    center = Offset(sx, sy)
+                )
+                drawContext.canvas.nativeCanvas.drawText(
+                    step.stepIndex.toString(),
+                    sx,
+                    sy + 5.5f,
+                    numPaint
                 )
             }
-
-            drawCircle(
-                color = color,
-                radius = if (step.status == GestureStepExecutionStatus.EXECUTING) 10f else 8f,
-                center = Offset(sx, sy)
-            )
-            drawContext.canvas.nativeCanvas.drawText(
-                step.stepIndex.toString(),
-                sx,
-                sy + 5.5f,
-                numPaint
-            )
         }
     }
 }

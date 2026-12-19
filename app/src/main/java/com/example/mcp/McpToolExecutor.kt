@@ -1678,29 +1678,85 @@ class McpToolExecutor(private val context: Context) {
         val parsedSteps = buildList {
             for (i in 0 until stepsArr.length().coerceAtMost(GestureMacroCodec.MAX_STEPS)) {
                 val obj = stepsArr.optJSONObject(i) ?: continue
-                val sx = obj.optDouble("x", Double.NaN)
-                val sy = obj.optDouble("y", Double.NaN)
-                if (sx.isNaN() || sy.isNaN()) continue
-                val ex = obj.optDouble("end_x", sx).toFloat().coerceIn(0f, 1f)
-                val ey = obj.optDouble("end_y", sy).toFloat().coerceIn(0f, 1f)
                 val type = GestureMacroStepType.fromId(obj.optString("type", "tap"))
+                val strokesArr = obj.optJSONArray("strokes")
+                val parsedStrokes = if (strokesArr != null) {
+                    buildList {
+                        for (sIdx in 0 until strokesArr.length().coerceAtMost(GestureMacroCodec.MAX_STROKES_PER_STEP)) {
+                            val sObj = strokesArr.optJSONObject(sIdx) ?: continue
+                            val ptsArr = sObj.optJSONArray("points") ?: continue
+                            val sPts = buildList {
+                                for (pIdx in 0 until ptsArr.length().coerceAtMost(GestureMacroCodec.MAX_POINTS_PER_STEP)) {
+                                    val pObj = ptsArr.optJSONObject(pIdx)
+                                    if (pObj != null && pObj.has("x") && pObj.has("y")) {
+                                        add(
+                                            com.example.data.NormalizedTouchPoint(
+                                                x = pObj.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f),
+                                                y = pObj.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
+                                            )
+                                        )
+                                    } else {
+                                        val pair = ptsArr.optJSONArray(pIdx)
+                                        if (pair != null && pair.length() >= 2) {
+                                            add(
+                                                com.example.data.NormalizedTouchPoint(
+                                                    x = pair.optDouble(0, 0.5).toFloat().coerceIn(0f, 1f),
+                                                    y = pair.optDouble(1, 0.5).toFloat().coerceIn(0f, 1f)
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (sPts.isNotEmpty()) {
+                                add(
+                                    com.example.data.NormalizedGestureStroke(
+                                        points = sPts,
+                                        startTimeOffsetMs = sObj.optLong("start_time_ms", 0L).coerceIn(0L, 15_000L),
+                                        durationMs = sObj.optLong("duration_ms", 280L).coerceIn(40L, 10_000L),
+                                        pointerLabel = sObj.optString("pointer_label", "").trim().take(24)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+                val firstPt = parsedStrokes.firstOrNull()?.points?.firstOrNull()
+                val lastPt = parsedStrokes.firstOrNull()?.points?.lastOrNull()
+                val sxRaw = obj.optDouble("x", firstPt?.x?.toDouble() ?: Double.NaN)
+                val syRaw = obj.optDouble("y", firstPt?.y?.toDouble() ?: Double.NaN)
+                if (sxRaw.isNaN() || syRaw.isNaN()) continue
+                val sx = sxRaw.toFloat().coerceIn(0f, 1f)
+                val sy = syRaw.toFloat().coerceIn(0f, 1f)
+                val ex = obj.optDouble("end_x", lastPt?.x?.toDouble() ?: sx.toDouble()).toFloat().coerceIn(0f, 1f)
+                val ey = obj.optDouble("end_y", lastPt?.y?.toDouble() ?: sy.toDouble()).toFloat().coerceIn(0f, 1f)
+                val resolvedType = if (parsedStrokes.size >= 2) GestureMacroStepType.MULTI_TOUCH else type
+                val defaultDur = when (resolvedType) {
+                    GestureMacroStepType.LONG_PRESS -> 650L
+                    GestureMacroStepType.SWIPE -> 280L
+                    GestureMacroStepType.MULTI_TOUCH -> parsedStrokes.maxOfOrNull { it.effectiveEndOffsetMs() } ?: 360L
+                    else -> 85L
+                }
                 add(
                     GestureMacroStep(
                         index = size + 1,
-                        type = type,
-                        delayBeforeMs = obj.optLong("delay_before_ms", if (size == 0) 0L else 180L).coerceIn(0L, 10_000L),
-                        durationMs = obj.optLong("duration_ms", if (type == GestureMacroStepType.LONG_PRESS) 650L else if (type == GestureMacroStepType.SWIPE) 280L else 85L).coerceIn(40L, 5_000L),
-                        startXNorm = sx.toFloat().coerceIn(0f, 1f),
-                        startYNorm = sy.toFloat().coerceIn(0f, 1f),
+                        type = resolvedType,
+                        delayBeforeMs = obj.optLong("delay_before_ms", if (size == 0) 0L else 180L).coerceIn(0L, 30_000L),
+                        durationMs = obj.optLong("duration_ms", defaultDur).coerceIn(40L, 10_000L),
+                        startXNorm = sx,
+                        startYNorm = sy,
                         endXNorm = ex,
                         endYNorm = ey,
-                        label = obj.optString("label", "").trim().take(48)
+                        strokes = parsedStrokes,
+                        label = obj.optString("label", "").trim().take(60)
                     )
                 )
             }
         }
         if (parsedSteps.isEmpty()) {
-            return ToolExecutionResult(false, "No valid gesture steps provided. Each step requires normalized x and y between 0.0 and 1.0.")
+            return ToolExecutionResult(false, "No valid gesture steps provided. Provide normalized x/y or strokes with points between 0.0 and 1.0.")
         }
         val existing = ensureGestureMacrosLoaded().firstOrNull { it.name.equals(name, ignoreCase = true) }
         val now = System.currentTimeMillis()

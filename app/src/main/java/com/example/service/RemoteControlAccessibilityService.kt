@@ -641,30 +641,48 @@ class RemoteControlAccessibilityService : AccessibilityService() {
 
         for (spec in limited) {
             if (spec.points.isEmpty()) continue
+            val rawClamped = spec.points.map { GesturePoint(clampX(it.x), clampY(it.y)) }
+            val distinctPts = ArrayList<GesturePoint>(rawClamped.size)
+            for (pt in rawClamped) {
+                val prev = distinctPts.lastOrNull()
+                if (prev == null ||
+                    kotlin.math.abs(pt.x - prev.x) >= 0.5f ||
+                    kotlin.math.abs(pt.y - prev.y) >= 0.5f
+                ) {
+                    distinctPts.add(pt)
+                }
+            }
+            if (distinctPts.isEmpty()) {
+                distinctPts.add(rawClamped.first())
+            }
+
             val path = Path()
-            val clampedPts = spec.points.map { GesturePoint(clampX(it.x), clampY(it.y)) }
-            val first = clampedPts.first()
+            val first = distinctPts.first()
             path.moveTo(first.x, first.y)
-            for (i in 1 until clampedPts.size) {
-                val pt = clampedPts[i]
+            for (i in 1 until distinctPts.size) {
+                val pt = distinctPts[i]
                 path.lineTo(pt.x, pt.y)
             }
-            val startMs = spec.startTimeMs.coerceIn(0L, 5000L)
-            val durMs = spec.durationMs.coerceIn(40L, 5000L)
+            val startMs = spec.startTimeMs.coerceIn(0L, 15_000L)
+            val durMs = spec.durationMs.coerceIn(40L, 10_000L)
             maxEndTime = maxOf(maxEndTime, startMs + durMs)
-            clampedStrokes.add(GestureStrokeSpec(clampedPts, startMs, durMs))
+            clampedStrokes.add(GestureStrokeSpec(distinctPts, startMs, durMs))
             builder.addStroke(GestureDescription.StrokeDescription(path, startMs, durMs))
         }
-        if (maxEndTime == 0L) return false
+        if (clampedStrokes.isEmpty() || maxEndTime <= 0L) return false
 
-        val label = "Custom gesture (${limited.size} stroke${if (limited.size == 1) "" else "s"}, ${maxEndTime}ms)"
+        val label = if (clampedStrokes.size >= 2) {
+            "Multi-Point (${clampedStrokes.size} fingers, ${maxEndTime}ms)"
+        } else {
+            "Custom gesture (${clampedStrokes.first().points.size} pts, ${maxEndTime}ms)"
+        }
         val visualId = emitLiveGestureVisual(
             type = GestureVisualType.MULTI_TOUCH,
             label = label,
             strokes = clampedStrokes,
             durationMs = maxEndTime
         )
-        val ok = dispatchGestureSerialized(builder.build(), label, maxEndTime + 2500L)
+        val ok = dispatchGestureSerialized(builder.build(), label, (maxEndTime + 2500L).coerceAtMost(20_000L))
         AppStateRegistry.completeGestureVisualEvent(visualId, ok)
         return ok
     }

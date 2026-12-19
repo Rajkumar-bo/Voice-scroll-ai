@@ -60,14 +60,15 @@ object GestureMacroPlayer {
                 type = step.type,
                 label = step.displayLabel(),
                 status = GestureStepExecutionStatus.PENDING,
-                delayBeforeMs = (step.delayBeforeMs / speed).toLong().coerceIn(0L, 10_000L),
-                targetDurationMs = (step.durationMs / speed).toLong().coerceIn(45L, 5_000L),
+                delayBeforeMs = (step.delayBeforeMs / speed).toLong().coerceIn(0L, 30_000L),
+                targetDurationMs = (step.effectiveDurationMs() / speed).toLong().coerceIn(45L, 15_000L),
                 actualDurationMs = 0L,
                 startXNorm = step.startXNorm,
                 startYNorm = step.startYNorm,
                 endXNorm = step.endXNorm,
                 endYNorm = step.endYNorm,
-                pointsNorm = step.pointsNorm
+                pointsNorm = step.pointsNorm,
+                strokes = step.strokes
             )
         }
     }
@@ -460,8 +461,11 @@ object GestureMacroPlayer {
         val totalPlannedSteps = macro.steps.size * repeats
 
         try {
-            if (launchTargetApp && macro.targetPackage.isNotBlank()) {
-                val launchIntent = context.packageManager.getLaunchIntentForPackage(macro.targetPackage.trim())
+            val pkg = macro.targetPackage.trim()
+            val alreadyForeground = pkg.equals(context.packageName, ignoreCase = true) ||
+                AppStateRegistry.accessibilityTelemetry.value.foregroundPackage.equals(pkg, ignoreCase = true)
+            if (launchTargetApp && pkg.isNotBlank() && !alreadyForeground) {
+                val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg)
                 if (launchIntent != null) {
                     launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     runCatching { context.startActivity(launchIntent) }
@@ -654,13 +658,13 @@ object GestureMacroPlayer {
         val sy = (step.startYNorm.coerceIn(0f, 1f) * screenH).coerceIn(1f, (screenH - 1).toFloat())
         val ex = (step.endXNorm.coerceIn(0f, 1f) * screenW).coerceIn(1f, (screenW - 1).toFloat())
         val ey = (step.endYNorm.coerceIn(0f, 1f) * screenH).coerceIn(1f, (screenH - 1).toFloat())
-        val scaledDur = (step.durationMs / speed).toLong().coerceIn(45L, 5_000L)
+        val scaledDur = (step.effectiveDurationMs() / speed).toLong().coerceIn(45L, 15_000L)
 
         if (a11y != null) {
             return when (step.type) {
                 GestureMacroStepType.TAP -> a11y.performTap(sx, sy, scaledDur.coerceIn(45L, 350L))
                 GestureMacroStepType.DOUBLE_TAP -> a11y.performDoubleTap(sx, sy)
-                GestureMacroStepType.LONG_PRESS -> a11y.performTap(sx, sy, scaledDur.coerceIn(420L, 4_000L))
+                GestureMacroStepType.LONG_PRESS -> a11y.performTap(sx, sy, scaledDur.coerceIn(420L, 10_000L))
                 GestureMacroStepType.SWIPE -> {
                     if (step.pointsNorm.size >= 3) {
                         val pts = step.pointsNorm.map { pt ->
@@ -670,11 +674,26 @@ object GestureMacroPlayer {
                             )
                         }
                         a11y.performCustomGesture(
-                            listOf(GestureStrokeSpec(points = pts, startTimeMs = 0L, durationMs = scaledDur.coerceIn(80L, 4_500L)))
+                            listOf(GestureStrokeSpec(points = pts, startTimeMs = 0L, durationMs = scaledDur.coerceIn(80L, 10_000L)))
                         )
                     } else {
-                        a11y.performSwipe(sx, sy, ex, ey, scaledDur.coerceIn(80L, 4_500L))
+                        a11y.performSwipe(sx, sy, ex, ey, scaledDur.coerceIn(80L, 10_000L))
                     }
+                }
+                GestureMacroStepType.MULTI_TOUCH -> {
+                    val specs = step.resolvedStrokes().map { stroke ->
+                        GestureStrokeSpec(
+                            points = stroke.points.map { pt ->
+                                GesturePoint(
+                                    x = (pt.x.coerceIn(0f, 1f) * screenW).coerceIn(1f, (screenW - 1).toFloat()),
+                                    y = (pt.y.coerceIn(0f, 1f) * screenH).coerceIn(1f, (screenH - 1).toFloat())
+                                )
+                            },
+                            startTimeMs = (stroke.startTimeOffsetMs / speed).toLong().coerceIn(0L, 15_000L),
+                            durationMs = (stroke.durationMs / speed).toLong().coerceIn(45L, 10_000L)
+                        )
+                    }
+                    a11y.performCustomGesture(specs)
                 }
             }
         }
@@ -690,12 +709,38 @@ object GestureMacroPlayer {
             }
             GestureMacroStepType.LONG_PRESS -> ShizukuAdbBridge.injectInputSwipe(
                 sx.roundToInt(), sy.roundToInt(), sx.roundToInt(), sy.roundToInt(),
-                scaledDur.toInt().coerceIn(450, 4000)
+                scaledDur.toInt().coerceIn(450, 10_000)
             ).success
             GestureMacroStepType.SWIPE -> ShizukuAdbBridge.injectInputSwipe(
                 sx.roundToInt(), sy.roundToInt(), ex.roundToInt(), ey.roundToInt(),
-                scaledDur.toInt().coerceIn(80, 4500)
+                scaledDur.toInt().coerceIn(80, 10_000)
             ).success
+            GestureMacroStepType.MULTI_TOUCH -> {
+                val sorted = step.resolvedStrokes().sortedBy { it.startTimeOffsetMs }
+                var allOk = true
+                var lastStartMs = 0L
+                for (stroke in sorted) {
+                    if (cancelRequested.get()) return false
+                    val startMs = (stroke.startTimeOffsetMs / speed).toLong().coerceIn(0L, 15_000L)
+                    val waitGap = (startMs - lastStartMs).coerceAtLeast(0L)
+                    if (waitGap > 0L) delay(waitGap)
+                    lastStartMs = startMs
+                    val first = stroke.points.first()
+                    val last = stroke.points.last()
+                    val fx = (first.x.coerceIn(0f, 1f) * screenW).roundToInt().coerceIn(1, screenW - 1)
+                    val fy = (first.y.coerceIn(0f, 1f) * screenH).roundToInt().coerceIn(1, screenH - 1)
+                    val lx = (last.x.coerceIn(0f, 1f) * screenW).roundToInt().coerceIn(1, screenW - 1)
+                    val ly = (last.y.coerceIn(0f, 1f) * screenH).roundToInt().coerceIn(1, screenH - 1)
+                    val durMs = (stroke.durationMs / speed).toInt().coerceIn(45, 10_000)
+                    val ok = if (stroke.points.size <= 1 && durMs <= 220) {
+                        ShizukuAdbBridge.injectInputTap(fx, fy).success
+                    } else {
+                        ShizukuAdbBridge.injectInputSwipe(fx, fy, lx, ly, durMs).success
+                    }
+                    allOk = allOk && ok
+                }
+                allOk
+            }
         }
     }
 

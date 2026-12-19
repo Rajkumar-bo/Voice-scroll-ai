@@ -2764,9 +2764,54 @@ class MainViewModel(
         repeatCount: Int,
         speedMultiplier: Float
     ) {
+        persistNewGestureMacro(
+            name = name,
+            description = description,
+            targetPackage = targetPackage,
+            tags = tags,
+            voiceTriggerPhrase = voiceTriggerPhrase,
+            steps = steps,
+            repeatCount = repeatCount,
+            speedMultiplier = speedMultiplier
+        )
+    }
+
+    fun saveAndReplayGestureMacro(
+        name: String,
+        description: String,
+        targetPackage: String,
+        tags: List<String> = emptyList(),
+        voiceTriggerPhrase: String = "",
+        steps: List<GestureMacroStep>,
+        repeatCount: Int,
+        speedMultiplier: Float
+    ) {
+        val saved = persistNewGestureMacro(
+            name = name,
+            description = description,
+            targetPackage = targetPackage,
+            tags = tags,
+            voiceTriggerPhrase = voiceTriggerPhrase,
+            steps = steps,
+            repeatCount = repeatCount,
+            speedMultiplier = speedMultiplier
+        ) ?: return
+        playGestureMacro(saved)
+    }
+
+    private fun persistNewGestureMacro(
+        name: String,
+        description: String,
+        targetPackage: String,
+        tags: List<String>,
+        voiceTriggerPhrase: String,
+        steps: List<GestureMacroStep>,
+        repeatCount: Int,
+        speedMultiplier: Float
+    ): GestureMacro? {
         val cleanName = name.trim().take(80)
         val boundedSteps = steps.take(GestureMacroCodec.MAX_STEPS)
-        if (cleanName.isEmpty() || boundedSteps.isEmpty()) return
+        if (cleanName.isEmpty() || boundedSteps.isEmpty()) return null
 
         val now = System.currentTimeMillis()
         val macro = GestureMacro(
@@ -2803,6 +2848,7 @@ class MainViewModel(
                     }
             }
         }
+        return macro
     }
 
     fun openGestureTimelineEditor(macro: GestureMacro) {

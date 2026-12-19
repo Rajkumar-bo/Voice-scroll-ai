@@ -10,13 +10,23 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -866,5 +876,514 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("header_theme_style_button").performClick()
     composeTestRule.waitForIdle()
     org.junit.Assert.assertTrue(opened)
+  }
+
+  @Test
+  fun `verify multi-point gesture serialization shareable export and timeline duration scaling`() {
+    val pinchStep = com.example.data.GestureMacroStep(
+      index = 1,
+      type = com.example.data.GestureMacroStepType.MULTI_TOUCH,
+      delayBeforeMs = 0L,
+      durationMs = 400L,
+      startXNorm = 0.25f,
+      startYNorm = 0.50f,
+      endXNorm = 0.45f,
+      endYNorm = 0.50f,
+      strokes = listOf(
+        com.example.data.NormalizedGestureStroke(
+          points = listOf(
+            com.example.data.NormalizedTouchPoint(0.25f, 0.50f),
+            com.example.data.NormalizedTouchPoint(0.45f, 0.50f)
+          ),
+          startTimeOffsetMs = 0L,
+          durationMs = 400L,
+          pointerLabel = "F1"
+        ),
+        com.example.data.NormalizedGestureStroke(
+          points = listOf(
+            com.example.data.NormalizedTouchPoint(0.75f, 0.50f),
+            com.example.data.NormalizedTouchPoint(0.55f, 0.50f)
+          ),
+          startTimeOffsetMs = 120L,
+          durationMs = 400L,
+          pointerLabel = "F2"
+        )
+      ),
+      label = "Staggered Pinch"
+    )
+    assertEquals(2, pinchStep.strokeCount())
+    assertEquals(520L, pinchStep.effectiveDurationMs())
+
+    val encoded = com.example.data.GestureMacroCodec.encodeStepsJson(listOf(pinchStep))
+    val decoded = com.example.data.GestureMacroCodec.decodeStepsJson(encoded)
+    assertEquals(1, decoded.size)
+    val dStep = decoded.first()
+    assertEquals(com.example.data.GestureMacroStepType.MULTI_TOUCH, dStep.type)
+    assertEquals(2, dStep.strokes.size)
+    assertEquals("F2", dStep.strokes[1].pointerLabel)
+    assertEquals(120L, dStep.strokes[1].startTimeOffsetMs)
+    assertEquals(0.75f, dStep.strokes[1].points.first().x, 0.002f)
+
+    // Shareable JSON export -> import round-trip
+    val macro = com.example.data.GestureMacro(
+      id = "gmacro_test_multipoint",
+      name = "Multi Pinch",
+      steps = listOf(pinchStep)
+    )
+    val bundleJson = com.example.data.GestureMacroCodec.encodeShareableExportJson(listOf(macro))
+    val imported = com.example.data.GestureMacroCodec.decodeShareableImportJson(bundleJson)
+    org.junit.Assert.assertTrue(imported.isNotEmpty())
+    val importedMacro = imported.first()
+    assertEquals(1, importedMacro.steps.size)
+    assertEquals(2, importedMacro.steps.first().strokeCount())
+    assertEquals(120L, importedMacro.steps.first().strokes[1].startTimeOffsetMs)
+
+    // Timeline duration scaling proportionally scales stroke start offsets & durations
+    val scaled = com.example.data.GestureMacroTimelineOps.updateStepDuration(
+      steps = listOf(pinchStep),
+      index = 0,
+      durationMs = 1040L // 2x effectiveDurationMs (520 -> 1040)
+    )
+    assertEquals(1040L, scaled.first().durationMs)
+    assertEquals(240L, scaled.first().strokes[1].startTimeOffsetMs)
+    assertEquals(800L, scaled.first().strokes[1].durationMs)
+  }
+
+  @Test
+  fun `verify save_gesture_macro and list_gesture_macros MCP tools with multi_touch strokes`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.data.AppStateRegistry.setGestureMacros(emptyList())
+    val executor = com.example.mcp.McpToolExecutor(context)
+
+    val args = JSONObject().apply {
+      put("name", "MCP Two Finger Zoom")
+      put("description", "Zoom canvas with synchronized multi-touch strokes")
+      put(
+        "steps",
+        JSONArray().put(
+          JSONObject().apply {
+            put("type", "multi_touch")
+            put("label", "Zoom Out")
+            put(
+              "strokes",
+              JSONArray()
+                .put(
+                  JSONObject().apply {
+                    put("start_time_ms", 0)
+                    put("duration_ms", 360)
+                    put("pointer_label", "F1")
+                    put(
+                      "points",
+                      JSONArray()
+                        .put(JSONObject().put("x", 0.44).put("y", 0.5))
+                        .put(JSONObject().put("x", 0.22).put("y", 0.5))
+                    )
+                  }
+                )
+                .put(
+                  JSONObject().apply {
+                    put("start_time_ms", 80)
+                    put("duration_ms", 360)
+                    put("pointer_label", "F2")
+                    put(
+                      "points",
+                      JSONArray()
+                        .put(JSONObject().put("x", 0.56).put("y", 0.5))
+                        .put(JSONObject().put("x", 0.78).put("y", 0.5))
+                    )
+                  }
+                )
+            )
+          }
+        )
+      )
+    }
+
+    runBlocking {
+      val saveRes = executor.execute("save_gesture_macro", args, "robolectric-test")
+      org.junit.Assert.assertTrue("save_gesture_macro should succeed: ${saveRes.text}", saveRes.success)
+      val saveJson = JSONObject(saveRes.text)
+      org.junit.Assert.assertTrue(saveJson.getBoolean("saved"))
+      val savedStep = saveJson.getJSONObject("macro").getJSONArray("steps").getJSONObject(0)
+      assertEquals("multi_touch", savedStep.getString("type"))
+      assertEquals(2, savedStep.getInt("stroke_count"))
+
+      val listRes = executor.execute("list_gesture_macros", JSONObject(), "robolectric-test")
+      org.junit.Assert.assertTrue(listRes.success)
+      val macrosArr = JSONObject(listRes.text).getJSONArray("macros")
+      org.junit.Assert.assertTrue(macrosArr.length() >= 1)
+      val listed = macrosArr.getJSONObject(0).getJSONArray("steps").getJSONObject(0)
+      assertEquals(2, listed.getJSONArray("strokes").length())
+      assertEquals(80L, listed.getJSONArray("strokes").getJSONObject(1).getLong("start_time_ms"))
+    }
+  }
+
+  @Test
+  fun `verify GestureMacroRecorderDialog live multi-finger capture presets preview and save`() {
+    var savedName = ""
+    var savedSteps: List<com.example.data.GestureMacroStep> = emptyList()
+    var dismissed = false
+
+    val fakeSnapshot = com.example.service.ScreenSnapshot(
+      packageName = "com.example.canvas",
+      screenWidth = 1080,
+      screenHeight = 2400,
+      compactText = "Canvas",
+      nodeCount = 1,
+      rawCharEstimate = 64,
+      compactChars = 32,
+      nodes = listOf(
+        com.example.service.IndexedUiNode(
+          refId = "n1",
+          centerX = 540,
+          centerY = 1200,
+          bounds = android.graphics.Rect(100, 300, 980, 1900),
+          text = "Drawing Surface",
+          contentDesc = "Drawing Surface",
+          viewId = "canvas_view",
+          className = "View",
+          clickable = true,
+          editable = false,
+          scrollable = false,
+          checked = null,
+          focused = false
+        )
+      )
+    )
+
+    composeTestRule.setContent {
+      com.example.ui.theme.RemoteMcpTheme {
+        com.example.ui.components.GestureMacroRecorderDialog(
+          latestScreenSnapshot = fakeSnapshot,
+          existingLibraryTags = listOf("multi-touch", "canvas"),
+          onSaveMacro = { name, _, _, _, _, steps, _, _ ->
+            savedName = name
+            savedSteps = steps
+          },
+          onDismiss = { dismissed = true }
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("gesture_macro_recorder_dialog").assertIsDisplayed()
+
+    // Inject simultaneous 2-finger pinch on the live studio touch pad
+    composeTestRule.onNodeWithTag("gesture_recorder_touch_pad")
+      .performScrollTo()
+      .performTouchInput {
+        val w = visibleSize.width.toFloat()
+        val h = visibleSize.height.toFloat()
+        down(0, Offset(w * 0.20f, h * 0.50f))
+        down(1, Offset(w * 0.80f, h * 0.50f))
+        moveBy(0, Offset(w * 0.20f, 0f))
+        moveBy(1, Offset(-w * 0.20f, 0f))
+        up(0)
+        up(1)
+      }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("gesture_recorder_undo_button")
+      .performScrollTo()
+      .assertIsEnabled()
+
+    // Toggle A11y Wireframe overlay and append 3-Finger Swipe preset
+    composeTestRule.onNodeWithTag("studio_wireframe_chip")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.onNodeWithTag("studio_preset_3f_swipe")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    // Run dry-run animated preview across both multi-point steps
+    composeTestRule.onNodeWithTag("gesture_recorder_preview_button")
+      .performScrollTo()
+      .assertIsEnabled()
+      .performClick()
+    composeTestRule.mainClock.advanceTimeBy(600)
+    composeTestRule.waitForIdle()
+
+    // Enter name and save macro
+    composeTestRule.onNodeWithTag("gesture_recorder_name_input")
+      .performScrollTo()
+      .performTextInput("Two Finger Pinch + 3F Swipe")
+    composeTestRule.onNodeWithTag("gesture_recorder_save_button")
+      .performScrollTo()
+      .assertIsEnabled()
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    org.junit.Assert.assertTrue(dismissed)
+    assertEquals("Two Finger Pinch + 3F Swipe", savedName)
+    assertEquals(2, savedSteps.size)
+    assertEquals(com.example.data.GestureMacroStepType.MULTI_TOUCH, savedSteps[0].type)
+    assertEquals(2, savedSteps[0].strokeCount())
+    assertEquals(com.example.data.GestureMacroStepType.MULTI_TOUCH, savedSteps[1].type)
+    assertEquals(3, savedSteps[1].strokeCount())
+  }
+
+  @Test
+  fun `verify GestureMacroRecorderDialog Point Composer staggered chord and Save & Replay`() {
+    var replayedName = ""
+    var replayedSteps: List<com.example.data.GestureMacroStep> = emptyList()
+    var dismissed = false
+
+    composeTestRule.setContent {
+      com.example.ui.theme.RemoteMcpTheme {
+        com.example.ui.components.GestureMacroRecorderDialog(
+          latestScreenSnapshot = null,
+          onSaveMacro = { _, _, _, _, _, _, _, _ -> },
+          onSaveAndReplayMacro = { name, _, _, _, _, steps, _, _ ->
+            replayedName = name
+            replayedSteps = steps
+          },
+          onDismiss = { dismissed = true }
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    // Switch to Point Composer mode, choose +120ms stagger and 320ms hold
+    composeTestRule.onNodeWithTag("studio_mode_composer_chip")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.mainClock.advanceTimeBy(350)
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("studio_stagger_120ms")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("studio_stagger_120ms").assertIsSelected()
+    composeTestRule.onNodeWithTag("studio_hold_320ms")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    // Tap 3 distinct points on the pad to build a staggered 3-point chord
+    composeTestRule.onNodeWithTag("gesture_recorder_touch_pad")
+      .performScrollTo()
+      .performTouchInput {
+        val w = visibleSize.width.toFloat()
+        val h = visibleSize.height.toFloat()
+        click(Offset(w * 0.25f, h * 0.30f))
+        click(Offset(w * 0.75f, h * 0.30f))
+        click(Offset(w * 0.50f, h * 0.70f))
+      }
+    composeTestRule.waitForIdle()
+
+    // Commit the drafted 3-point chord, add a 1-point draft that auto-commits on Save & Replay, then replay
+    composeTestRule.onNodeWithTag("studio_commit_chord_button")
+      .performScrollTo()
+      .assertIsEnabled()
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("gesture_recorder_name_input")
+      .performScrollTo()
+      .performTextInput("Staggered 3-Point Chord")
+    composeTestRule.onNodeWithTag("gesture_recorder_save_replay_button")
+      .performScrollTo()
+      .assertIsEnabled()
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    org.junit.Assert.assertTrue(dismissed)
+    assertEquals("Staggered 3-Point Chord", replayedName)
+    assertEquals(1, replayedSteps.size)
+    val step = replayedSteps.first()
+    assertEquals(com.example.data.GestureMacroStepType.MULTI_TOUCH, step.type)
+    assertEquals(3, step.strokes.size)
+    assertEquals(0L, step.strokes[0].startTimeOffsetMs)
+    assertEquals(120L, step.strokes[1].startTimeOffsetMs)
+    assertEquals(240L, step.strokes[2].startTimeOffsetMs)
+    assertEquals(320L, step.strokes[0].durationMs)
+    assertEquals(320L, step.strokes[2].durationMs)
+  }
+
+  @Test
+  fun `verify Multi-Point PlaybackMonitor StudioCard and TimelineEditor UI render and edit`() {
+    val multiStep = com.example.data.GestureMacroStep(
+      index = 1,
+      type = com.example.data.GestureMacroStepType.MULTI_TOUCH,
+      delayBeforeMs = 0L,
+      durationMs = 420L,
+      startXNorm = 0.28f,
+      startYNorm = 0.70f,
+      endXNorm = 0.28f,
+      endYNorm = 0.28f,
+      strokes = listOf(
+        com.example.data.NormalizedGestureStroke(
+          points = listOf(
+            com.example.data.NormalizedTouchPoint(0.28f, 0.70f),
+            com.example.data.NormalizedTouchPoint(0.28f, 0.28f)
+          ),
+          startTimeOffsetMs = 0L,
+          durationMs = 420L,
+          pointerLabel = "F1"
+        ),
+        com.example.data.NormalizedGestureStroke(
+          points = listOf(
+            com.example.data.NormalizedTouchPoint(0.50f, 0.70f),
+            com.example.data.NormalizedTouchPoint(0.50f, 0.28f)
+          ),
+          startTimeOffsetMs = 0L,
+          durationMs = 420L,
+          pointerLabel = "F2"
+        ),
+        com.example.data.NormalizedGestureStroke(
+          points = listOf(
+            com.example.data.NormalizedTouchPoint(0.72f, 0.70f),
+            com.example.data.NormalizedTouchPoint(0.72f, 0.28f)
+          ),
+          startTimeOffsetMs = 0L,
+          durationMs = 420L,
+          pointerLabel = "F3"
+        )
+      ),
+      label = "3F Screenshot"
+    )
+    val macro = com.example.data.GestureMacro(
+      id = "gmacro_render_multi",
+      name = "3F Screenshot Macro",
+      steps = listOf(multiStep)
+    )
+    val liveTelemetry = com.example.data.GestureStepTelemetry(
+      stepIndex = 1,
+      type = com.example.data.GestureMacroStepType.MULTI_TOUCH,
+      label = "3F Screenshot",
+      status = com.example.data.GestureStepExecutionStatus.EXECUTING,
+      targetDurationMs = 420L,
+      strokes = multiStep.strokes
+    )
+    var playbackState by mutableStateOf(
+      com.example.data.GestureMacroPlaybackState(
+        isPlaying = true,
+        activeMacroId = macro.id,
+        activeMacroName = macro.name,
+        currentStepIndex = 1,
+        totalSteps = 1,
+        currentRepeat = 1,
+        totalRepeats = 1,
+        backendUsed = "Accessibility",
+        statusMessage = "Running multi-point step",
+        stepStatuses = listOf(liveTelemetry)
+      )
+    )
+
+    var showEditor by mutableStateOf(false)
+    var editedMacro: com.example.data.GestureMacro? = null
+
+    composeTestRule.setContent {
+      com.example.ui.theme.RemoteMcpTheme {
+        Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
+          com.example.ui.components.GestureMacroStudioCard(
+            macros = listOf(macro),
+            playbackState = playbackState,
+            readOnlyMode = false,
+            onOpenRecorder = {},
+            onPlayMacro = {},
+            onStopPlayback = { playbackState = playbackState.copy(isPlaying = false) },
+            onEditTimeline = { showEditor = true },
+            onRunMacroWithAgent = {},
+            onDeleteMacro = {}
+          )
+        }
+        if (showEditor) {
+          com.example.ui.components.GestureMacroTimelineEditorDialog(
+            macro = macro,
+            onSaveMacro = {
+              editedMacro = it
+              showEditor = false
+            },
+            onDismiss = { showEditor = false }
+          )
+        }
+      }
+    }
+
+    composeTestRule.mainClock.advanceTimeBy(350)
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("gesture_playback_monitor").assertIsDisplayed()
+    composeTestRule.onNodeWithText("3F Screenshot Macro")
+      .performScrollTo()
+      .assertIsDisplayed()
+
+    // Stop playback so timeline edit unlocks, then open Timeline Editor and verify multi-point readout
+    composeTestRule.onNodeWithTag("gesture_macro_stop_button")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("edit_gesture_timeline_${macro.id}")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("gesture_macro_timeline_editor_dialog").assertIsDisplayed()
+    composeTestRule.onNodeWithText("MULTI-POINT • 3 STROKES").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("timeline_save_button").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+
+    org.junit.Assert.assertNotNull(editedMacro)
+    assertEquals(3, editedMacro?.steps?.firstOrNull()?.strokeCount())
+  }
+
+  @Test
+  fun `verify GestureMacroPlayer reports clean failure and preserves strokes without active backend`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.data.AppStateRegistry.clearGestureMacroRunHistory()
+    val macro = com.example.data.GestureMacro(
+      id = "gmacro_player_multi",
+      name = "Multi Pinch Play Check",
+      steps = listOf(
+        com.example.data.GestureMacroStep(
+          index = 1,
+          type = com.example.data.GestureMacroStepType.MULTI_TOUCH,
+          delayBeforeMs = 0L,
+          durationMs = 300L,
+          startXNorm = 0.25f,
+          startYNorm = 0.50f,
+          endXNorm = 0.45f,
+          endYNorm = 0.50f,
+          strokes = listOf(
+            com.example.data.NormalizedGestureStroke(
+              points = listOf(
+                com.example.data.NormalizedTouchPoint(0.25f, 0.50f),
+                com.example.data.NormalizedTouchPoint(0.45f, 0.50f)
+              ),
+              startTimeOffsetMs = 0L,
+              durationMs = 300L,
+              pointerLabel = "F1"
+            ),
+            com.example.data.NormalizedGestureStroke(
+              points = listOf(
+                com.example.data.NormalizedTouchPoint(0.75f, 0.50f),
+                com.example.data.NormalizedTouchPoint(0.55f, 0.50f)
+              ),
+              startTimeOffsetMs = 0L,
+              durationMs = 300L,
+              pointerLabel = "F2"
+            )
+          )
+        )
+      )
+    )
+
+    val result = runBlocking {
+      com.example.service.GestureMacroPlayer.play(context = context, macro = macro)
+    }
+
+    org.junit.Assert.assertFalse(result.success)
+    assertEquals(1, result.totalSteps)
+    org.junit.Assert.assertTrue(
+      "Expected helpful backend error message, got: ${result.message}",
+      result.message.contains("Accessibility", ignoreCase = true) ||
+        result.message.contains("Shizuku", ignoreCase = true) ||
+        result.message.contains("unavailable", ignoreCase = true)
+    )
+    val state = com.example.data.AppStateRegistry.gestureMacroPlayback.value
+    org.junit.Assert.assertFalse(state.isPlaying)
+    assertEquals(1, state.stepStatuses.size)
+    assertEquals(2, state.stepStatuses.first().resolvedStrokes().size)
+    assertEquals(1, com.example.data.AppStateRegistry.gestureMacroRunHistory.value.size)
   }
 }

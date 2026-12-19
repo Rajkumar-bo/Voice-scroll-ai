@@ -552,24 +552,111 @@ class SystemGestureOverlayView(context: Context) : View(context) {
         fade: Float,
         color: Int
     ) {
-        for (stroke in visual.strokes) {
+        val elapsedMs = (motion * visual.durationMs.toFloat())
+        val fingerColors = intArrayOf(
+            color,
+            COLOR_VIOLET,
+            COLOR_AMBER,
+            COLOR_GREEN,
+            Color.parseColor("#EC4899")
+        )
+        var centroidXSum = 0f
+        var centroidYSum = 0f
+        var centroidCount = 0
+
+        visual.strokes.forEachIndexed { idx, stroke ->
             val pts = stroke.points
-            if (pts.isEmpty()) continue
+            if (pts.isEmpty()) return@forEachIndexed
+            val strokeColor = if (visual.isFailed) COLOR_RED else fingerColors[idx % fingerColors.size]
+            val startMs = stroke.startTimeMs.toFloat().coerceAtLeast(0f)
+            val durMs = stroke.durationMs.toFloat().coerceAtLeast(40f)
+            val localProgress = ((elapsedMs - startMs) / durMs).coerceIn(0f, 1f)
+
+            if (elapsedMs < startMs) {
+                // Waiting ghost halo at upcoming touch point
+                val first = pts.first()
+                strokePaint.color = strokeColor
+                strokePaint.strokeWidth = dp(2f)
+                strokePaint.alpha = (fade * 0.45f * 255).toInt().coerceIn(0, 255)
+                canvas.drawCircle(first.x, first.y, dp(12f), strokePaint)
+                centroidXSum += first.x
+                centroidYSum += first.y
+                centroidCount++
+                return@forEachIndexed
+            }
+
             if (pts.size == 1) {
-                fillPaint.color = color
+                val p = pts.first()
+                val ringR = dp(8f) + dp(30f) * localProgress
+                val ringAlpha = (1f - localProgress * 0.8f) * fade * 0.85f
+                strokePaint.color = strokeColor
+                strokePaint.strokeWidth = dp(2.8f)
+                strokePaint.alpha = (ringAlpha * 255).toInt().coerceIn(0, 255)
+                canvas.drawCircle(p.x, p.y, ringR, strokePaint)
+
+                fillPaint.color = strokeColor
+                fillPaint.alpha = (fade * 0.92f * 255).toInt().coerceIn(0, 255)
+                canvas.drawCircle(p.x, p.y, dp(9f), fillPaint)
+                fillPaint.color = COLOR_WHITE
                 fillPaint.alpha = (fade * 255).toInt().coerceIn(0, 255)
-                canvas.drawCircle(pts[0].x, pts[0].y, dp(8f), fillPaint)
+                canvas.drawCircle(p.x, p.y, dp(4f), fillPaint)
+
+                centroidXSum += p.x
+                centroidYSum += p.y
+                centroidCount++
             } else {
+                // Draw full trajectory softly
                 tempPath.reset()
                 tempPath.moveTo(pts[0].x, pts[0].y)
                 for (i in 1 until pts.size) {
                     tempPath.lineTo(pts[i].x, pts[i].y)
                 }
-                strokePaint.color = color
-                strokePaint.strokeWidth = dp(3.5f)
-                strokePaint.alpha = (fade * 255).toInt().coerceIn(0, 255)
+                glowStrokePaint.color = strokeColor
+                glowStrokePaint.strokeWidth = dp(8f)
+                glowStrokePaint.alpha = (fade * 0.25f * 255).toInt().coerceIn(0, 255)
+                canvas.drawPath(tempPath, glowStrokePaint)
+
+                strokePaint.color = strokeColor
+                strokePaint.strokeWidth = dp(3.2f)
+                strokePaint.alpha = (fade * 0.85f * 255).toInt().coerceIn(0, 255)
                 canvas.drawPath(tempPath, strokePaint)
+
+                // Interpolate current finger orb along polyline
+                val segFloat = localProgress * (pts.size - 1)
+                val segIdx = segFloat.toInt().coerceIn(0, pts.size - 2)
+                val segFrac = (segFloat - segIdx).coerceIn(0f, 1f)
+                val a = pts[segIdx]
+                val b = pts[segIdx + 1]
+                val curX = a.x + (b.x - a.x) * segFrac
+                val curY = a.y + (b.y - a.y) * segFrac
+
+                fillPaint.color = strokeColor
+                fillPaint.alpha = (fade * 0.95f * 255).toInt().coerceIn(0, 255)
+                canvas.drawCircle(curX, curY, dp(10f), fillPaint)
+                fillPaint.color = COLOR_WHITE
+                fillPaint.alpha = (fade * 255).toInt().coerceIn(0, 255)
+                canvas.drawCircle(curX, curY, dp(4.5f), fillPaint)
+
+                centroidXSum += curX
+                centroidYSum += curY
+                centroidCount++
             }
+        }
+
+        if (centroidCount > 0) {
+            val tag = if (visual.strokes.size >= 2) {
+                "AI Multi-Point (${visual.strokes.size}F)"
+            } else {
+                visual.label.take(28)
+            }
+            drawFloatingPill(
+                canvas = canvas,
+                text = tag,
+                targetX = centroidXSum / centroidCount,
+                targetY = (centroidYSum / centroidCount) - dp(28f),
+                fade = fade,
+                color = color
+            )
         }
     }
 

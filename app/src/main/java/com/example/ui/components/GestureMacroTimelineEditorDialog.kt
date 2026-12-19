@@ -156,10 +156,10 @@ fun GestureMacroTimelineEditorDialog(
             return@LaunchedEffect
         }
         val snapshot = steps
-        val fullTotalMs = snapshot.sumOf { it.delayBeforeMs + it.durationMs }.coerceAtLeast(1L)
+        val fullTotalMs = snapshot.sumOf { it.delayBeforeMs + it.effectiveDurationMs() }.coerceAtLeast(1L)
         var elapsedBeforeStep = 0L
         for (i in 0 until trimStart.coerceIn(0, snapshot.size)) {
-            elapsedBeforeStep += snapshot[i].delayBeforeMs + snapshot[i].durationMs
+            elapsedBeforeStep += snapshot[i].delayBeforeMs + snapshot[i].effectiveDurationMs()
         }
         for (idx in trimStart.coerceIn(0, snapshot.lastIndex)..trimEnd.coerceIn(0, snapshot.lastIndex)) {
             if (!isPreviewing) break
@@ -175,17 +175,18 @@ fun GestureMacroTimelineEditorDialog(
                 }
             }
             previewStepIdx = idx
-            val animDur = (step.durationMs / speedMultiplier).toLong().coerceIn(160L, 1400L)
+            val stepEffDur = step.effectiveDurationMs()
+            val animDur = (stepEffDur / speedMultiplier).toLong().coerceIn(160L, 1400L)
             val actionFrames = 14
             for (f in 0..actionFrames) {
                 if (!isPreviewing) break
                 val p = f / actionFrames.toFloat()
                 previewProgress = p
-                val frac = (elapsedBeforeStep + step.delayBeforeMs + step.durationMs * p) / fullTotalMs.toFloat()
+                val frac = (elapsedBeforeStep + step.delayBeforeMs + stepEffDur * p) / fullTotalMs.toFloat()
                 previewPlayheadFraction = frac.coerceIn(0f, 1f)
                 delay((animDur / actionFrames).coerceAtLeast(12L))
             }
-            elapsedBeforeStep += step.delayBeforeMs + step.durationMs
+            elapsedBeforeStep += step.delayBeforeMs + stepEffDur
         }
         isPreviewing = false
         previewStepIdx = -1
@@ -193,7 +194,7 @@ fun GestureMacroTimelineEditorDialog(
         previewPlayheadFraction = null
     }
 
-    val totalDurationMs = steps.sumOf { it.delayBeforeMs + it.durationMs }
+    val totalDurationMs = steps.sumOf { it.delayBeforeMs + it.effectiveDurationMs() }
     val selectedStep = steps.getOrNull(selectedIndex)
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
@@ -683,7 +684,11 @@ private fun StepTimingInspectorCard(
                         color = primaryColor
                     )
                     Text(
-                        text = step.type.label.uppercase(),
+                        text = if (step.type == GestureMacroStepType.MULTI_TOUCH) {
+                            "${step.type.label.uppercase()} • ${step.strokeCount()} STROKES"
+                        } else {
+                            step.type.label.uppercase()
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = MonoFontFamily,
                         color = tertiaryColor
@@ -920,6 +925,7 @@ private fun TimelineReorderStepRow(
         GestureMacroStepType.TAP, GestureMacroStepType.DOUBLE_TAP -> secondaryColor
         GestureMacroStepType.LONG_PRESS -> tertiaryColor
         GestureMacroStepType.SWIPE -> primaryColor
+        GestureMacroStepType.MULTI_TOUCH -> tertiaryColor
     }
 
     Surface(

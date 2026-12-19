@@ -552,6 +552,7 @@ private fun RemoteMcpAppShell(
             latestScreenSnapshot = accessibilitySnapshot ?: latestScreenSnapshot,
             existingLibraryTags = existingLibraryTags,
             onSaveMacro = vm::saveGestureMacro,
+            onSaveAndReplayMacro = vm::saveAndReplayGestureMacro,
             onDismiss = vm::closeGestureMacroRecorder
         )
     }
