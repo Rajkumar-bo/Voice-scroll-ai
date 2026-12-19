@@ -837,4 +837,18 @@
     <string name="connector_diag_clear_history">Clear</string>
     <string name="connector_diag_expand_trace">Wire Trace</string>
     <string name="connector_diag_copy_trace">Copy Trace</string>
+
+    <!-- Spatial 3D Command Deck & Zero-Install Hot-Sync -->
+    <string name="spatial_3d_title">3D Command Deck</string>
+    <string name="spatial_3d_subtitle">Stereoscopic depth • Orbiting nodes • Volumetric charts</string>
+    <string name="spatial_3d_back_desc">Return from 3D Command Deck</string>
+    <string name="spatial_3d_launch_btn">Open 3D Command Deck</string>
+    <string name="a11y_3d_grid_title">3D Accessibility Matrix</string>
+    <string name="a11y_3d_grid_subtitle">Extruded tactile buttons with tilt-parallax on touch</string>
+    <string name="hot_sync_card_title">Zero-Install Live Hot-Sync</string>
+    <string name="hot_sync_card_badge">AUTO-UPDATE • NO APK NEEDED</string>
+    <string name="hot_sync_card_desc">Automatically updates release feeds, relay profiles, latency thresholds, and playbook presets in the background without downloading or installing an APK. Native binary code changes still require Android Package Installer for OS security.</string>
+    <string name="hot_sync_auto_toggle_title">Continuous background hot-sync</string>
+    <string name="hot_sync_auto_toggle_subtitle">Polls lightweight JSON manifest (&lt;64 KB) every 5 min</string>
+    <string name="hot_sync_now_btn">Hot-Sync Now</string>
 </resources>

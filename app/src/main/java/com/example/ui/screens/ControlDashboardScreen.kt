@@ -71,6 +71,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -118,8 +119,10 @@ import com.example.mcp.WebSocketPingState
 import com.example.service.GestureVisualEvent
 import com.example.service.IndexedUiNode
 import com.example.service.ScreenSnapshot
+import com.example.service.FloatingHolographicHudService
 import com.example.service.VoiceMacroUiState
 import com.example.shizuku.ShizukuBridgeState
+import com.example.ui.components.Accessibility3DActionGrid
 import com.example.ui.components.AutonomousWorkflowCard
 import com.example.ui.components.DeviceScreenPreviewCard
 import com.example.ui.components.Emoji3DAnimated
@@ -302,6 +305,7 @@ fun ControlDashboardScreen(
     onOpenMacroRetryConfig: () -> Unit = {},
     onEnableKeylessClaude: () -> Unit = {},
     onOpenPlaybookFlowchart: () -> Unit = {},
+    onOpenSpatial3DDashboard: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -316,6 +320,7 @@ fun ControlDashboardScreen(
             "device_screen_preview",
             "gesture_macro_studio",
             "macro_statistics_dashboard",
+            "accessibility_3d_grid",
             "playbook_flowcharts",
             "autonomous_workflows",
             "vfs_explorer",
@@ -327,7 +332,7 @@ fun ControlDashboardScreen(
         )
     }
     var expandedKeysCsv by rememberSaveable {
-        mutableStateOf("server_power_hero,live_tunnel_status,shizuku_adb_bridge,playbook_flowcharts")
+        mutableStateOf("server_power_hero,live_tunnel_status,accessibility_3d_grid,playbook_flowcharts")
     }
     val expandedCardKeys = remember(expandedKeysCsv) {
         expandedKeysCsv.split(",").filter { it.isNotBlank() }.toSet()
@@ -375,12 +380,38 @@ fun ControlDashboardScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item(key = "hero_3d_motion_showcase") {
-                Hero3DMotionShowcaseCard(
-                    isServerLive = stats.isRunning,
-                    onOpenPlaybook = onOpenPlaybookFlowchart,
-                    onOpenVisualizer = onOpenAccessibilityVisualizer,
-                    onOpenUpdates = onOpenUpdatesSection
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Hero3DMotionShowcaseCard(
+                        isServerLive = stats.isRunning,
+                        onOpenPlaybook = onOpenPlaybookFlowchart,
+                        onOpenVisualizer = onOpenAccessibilityVisualizer,
+                        onOpenUpdates = onOpenUpdatesSection
+                    )
+                    Button(
+                        onClick = onOpenSpatial3DDashboard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .press3D(pressScale = 0.96f)
+                            .testTag("open_spatial_3d_dashboard_button"),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary
+                        )
+                    ) {
+                        Emoji3DAnimated(
+                            emoji = "🧊",
+                            size = 24.dp,
+                            fontSize = 13.sp,
+                            accentColor = MaterialTheme.colorScheme.secondary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.spatial_3d_launch_btn),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
 
             item(key = "account_status_bar") {
@@ -631,6 +662,48 @@ fun ControlDashboardScreen(
                         onOpenRetryConfig = onOpenMacroRetryConfig,
                         onResetLatencyThresholds = onResetMacroLatencyThresholds,
                         onOpenLogs = onOpenTelemetryLogs
+                    )
+                }
+            }
+
+            item(key = "accessibility_3d_grid") {
+                CollapsibleDashboardCard(
+                    cardKey = "accessibility_3d_grid",
+                    title = stringResource(R.string.a11y_3d_grid_title),
+                    badgeText = if (accessibilityTelemetry.connected) "3D READY" else "OFFLINE",
+                    badgeColor = if (accessibilityTelemetry.connected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+                    isExpanded = "accessibility_3d_grid" in expandedCardKeys,
+                    onToggle = { toggleCard("accessibility_3d_grid") }
+                ) {
+                    val isHudLive = com.example.data.AppStateRegistry.isFloatingHudActive.value
+                    Accessibility3DActionGrid(
+                        accessibilityConnected = accessibilityTelemetry.connected,
+                        cachedNodeCount = accessibilityTelemetry.cachedNodeCount,
+                        gestureCount = accessibilityTelemetry.gesturesDispatched,
+                        floatingHudActive = isHudLive,
+                        onScanLiveScreen = onScanLiveScreen,
+                        onOpenVisualizer = onOpenAccessibilityVisualizer,
+                        onTapCenter = { onPreviewTap(0.5f, 0.5f) },
+                        onScrollDown = { onScrollLive("down") },
+                        onScrollUp = { onScrollLive("up") },
+                        onTriggerBack = onTriggerBack,
+                        onSwipeRight = { onPreviewSwipe(0.18f, 0.5f, 0.82f, 0.5f) },
+                        onPinchZoom = { onPreviewPinch(true) },
+                        onToggleFloatingHud = {
+                            if (isHudLive) {
+                                FloatingHolographicHudService.stop(context)
+                            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M &&
+                                !android.provider.Settings.canDrawOverlays(context)
+                            ) {
+                                FloatingHolographicHudService.requestOverlayPermission(context)
+                            } else {
+                                FloatingHolographicHudService.start(context)
+                            }
+                        },
+                        onOpenInspector = onOpenAccessibilityInspector,
+                        onClearTrails = onClearGestureTrails,
+                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                        modifier = Modifier.padding(top = 4.dp)
                     )
                 }
             }

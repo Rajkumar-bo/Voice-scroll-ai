@@ -90,9 +90,16 @@ import com.example.update.GitHubReleaseInfo
 import com.example.update.InstallCompatibilityStatus
 import com.example.update.UpdateCheckState
 import com.example.update.VersionPackageZipExporter
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.res.stringResource
+import com.example.update.HotSyncStatus
+import com.example.update.LiveAppHotSyncEngine
 import kotlinx.coroutines.launch
 
 @Composable
@@ -141,6 +148,14 @@ fun AppUpdatesTab(
                 onOpenUpdatePrompt = onOpenUpdatePrompt,
                 onClearSkippedVersion = onClearSkippedVersion,
                 onOpenUrl = { url -> openGitHubUrl(url, "Could not open GitHub link.") }
+            )
+        }
+
+        // 1a. Zero-Install Live Hot-Sync Updater Card (No APK Download / Install)
+        item {
+            LiveHotSyncCard(
+                repo = config.githubUpdateRepo,
+                token = config.githubUpdateToken
             )
         }
 
@@ -527,6 +542,173 @@ fun AppUpdatesTab(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun LiveHotSyncCard(
+    repo: String,
+    token: String
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snapshot by LiveAppHotSyncEngine.snapshot.collectAsState()
+    val isSyncing = snapshot.status is HotSyncStatus.Syncing
+    val synced = snapshot.status as? HotSyncStatus.Synced
+
+    Floating3DDepthCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("live_hot_sync_card"),
+        accentColor = MaterialTheme.colorScheme.secondary,
+        tiltMultiplier = 0.75f
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon3DAnimated(
+                        imageVector = if (synced != null) Icons.Rounded.CloudDone else Icons.Rounded.CloudSync,
+                        contentDescription = null,
+                        containerSize = 38.dp,
+                        iconSize = 18.dp,
+                        accentColor = MaterialTheme.colorScheme.secondary,
+                        secondaryColor = MaterialTheme.colorScheme.primary,
+                        showOrbitRing = isSyncing,
+                        active = snapshot.autoSyncEnabled
+                    )
+                    Column {
+                        Text3DAnimated(
+                            text = stringResource(R.string.hot_sync_card_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            layers = 2,
+                            depthStepDp = 0.7.dp
+                        )
+                        Text(
+                            text = stringResource(R.string.hot_sync_card_badge),
+                            fontFamily = MonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                }
+                Emoji3DAnimated(
+                    emoji = "⚡",
+                    size = 30.dp,
+                    fontSize = 15.sp,
+                    accentColor = MaterialTheme.colorScheme.secondary
+                )
+            }
+
+            Text(
+                text = stringResource(R.string.hot_sync_card_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = when (val s = snapshot.status) {
+                            HotSyncStatus.Syncing -> "Checking live GitHub JSON manifest…"
+                            is HotSyncStatus.Synced -> "Synced • ${s.sourceLabel} • Rev ${s.config.manifestRevision} (#${s.config.contentHashShort})"
+                            is HotSyncStatus.NotConfigured -> s.message
+                            is HotSyncStatus.Error -> s.message
+                            HotSyncStatus.Idle -> "Ready for automatic zero-install sync."
+                        },
+                        fontFamily = MonoFontFamily,
+                        fontSize = 10.5.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (snapshot.appliedConfig.binaryUpdateRequired) {
+                        Text(
+                            text = "Note: A newer native APK release (${snapshot.appliedConfig.remoteLatestTag}) is also available above for optional binary install.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.hot_sync_auto_toggle_title),
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        text = stringResource(R.string.hot_sync_auto_toggle_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = snapshot.autoSyncEnabled,
+                    onCheckedChange = { enabled ->
+                        LiveAppHotSyncEngine.setAutoSyncEnabled(
+                            context = context,
+                            enabled = enabled,
+                            repoProvider = { repo.ifBlank { BuildConfig.DEFAULT_GITHUB_REPO } },
+                            tokenProvider = { token }
+                        )
+                    },
+                    modifier = Modifier.testTag("hot_sync_auto_switch")
+                )
+            }
+
+            Button(
+                onClick = {
+                    scope.launch {
+                        LiveAppHotSyncEngine.syncNow(context, repo, token)
+                    }
+                },
+                enabled = !isSyncing,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .press3D()
+                    .testTag("hot_sync_now_button")
+            ) {
+                if (isSyncing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                } else {
+                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.hot_sync_now_btn))
+            }
+        }
     }
 }
 

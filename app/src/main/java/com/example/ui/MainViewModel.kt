@@ -114,6 +114,8 @@ import com.example.shizuku.ShizukuAdbBridge
 import com.example.shizuku.ShizukuBridgeState
 import com.example.update.AppUpdateChecker
 import com.example.update.GitHubReleaseInfo
+import com.example.update.LiveAppHotSyncEngine
+import com.example.update.LiveHotSyncSnapshot
 import com.example.update.OtaDownloadState
 import com.example.update.OtaUpdateDownloader
 import com.example.update.UpdateCheckState
@@ -158,7 +160,8 @@ enum class AppDestination(val route: String) {
     MACRO_RETRY_CONFIG("macro_retry_config"),
     ACCESSIBILITY_VISUALIZER("accessibility_visualizer"),
     CONNECTOR_DIAGNOSTICS("connector_diagnostics"),
-    PLAYBOOK_FLOWCHART("playbook_flowchart")
+    PLAYBOOK_FLOWCHART("playbook_flowchart"),
+    SPATIAL_3D_DASHBOARD("spatial_3d_dashboard")
 }
 
 enum class PlaygroundLogLevel {
@@ -371,6 +374,8 @@ class MainViewModel(
     val showUpdatePromptDialog: StateFlow<Boolean> = _showUpdatePromptDialog.asStateFlow()
 
     val otaDownloadState: StateFlow<OtaDownloadState> = OtaUpdateDownloader.downloadState
+
+    val hotSyncSnapshot: StateFlow<LiveHotSyncSnapshot> = LiveAppHotSyncEngine.snapshot
 
     private var dismissedUpdateTagThisSession: String? = null
 
@@ -587,6 +592,12 @@ class MainViewModel(
             ) {
                 setContinuousUpdateChecking(true)
             }
+            LiveAppHotSyncEngine.initialize(appContext)
+            LiveAppHotSyncEngine.startAutoPolling(
+                context = appContext,
+                repoProvider = { config.value.githubUpdateRepo.ifBlank { BuildConfig.DEFAULT_GITHUB_REPO } },
+                tokenProvider = { config.value.githubUpdateToken }
+            )
 
             settingsRepo.configFlow.collect { latest ->
                 AppStateRegistry.updateConfig(latest)
@@ -1550,6 +1561,31 @@ class MainViewModel(
 
     fun openPlaybookScreen() {
         _selectedDestination.value = AppDestination.PLAYBOOK_FLOWCHART
+    }
+
+    fun openSpatial3DDashboard() {
+        _selectedDestination.value = AppDestination.SPATIAL_3D_DASHBOARD
+    }
+
+    fun closeSpatial3DDashboard() {
+        _selectedDestination.value = AppDestination.CONTROL
+    }
+
+    fun triggerHotSyncNow() {
+        viewModelScope.launch {
+            val cfg = config.value
+            val repo = cfg.githubUpdateRepo.ifBlank { BuildConfig.DEFAULT_GITHUB_REPO }
+            LiveAppHotSyncEngine.syncNow(appContext, repo, cfg.githubUpdateToken)
+        }
+    }
+
+    fun setHotSyncAutoEnabled(enabled: Boolean) {
+        LiveAppHotSyncEngine.setAutoSyncEnabled(
+            context = appContext,
+            enabled = enabled,
+            repoProvider = { config.value.githubUpdateRepo.ifBlank { BuildConfig.DEFAULT_GITHUB_REPO } },
+            tokenProvider = { config.value.githubUpdateToken }
+        )
     }
 
     fun refreshReadiness() {

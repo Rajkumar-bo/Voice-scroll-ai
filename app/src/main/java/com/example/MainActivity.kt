@@ -111,6 +111,7 @@ import com.example.ui.screens.McpPlaygroundScreen
 import com.example.ui.screens.PrivacyAndLogsScreen
 import com.example.ui.screens.PlaybookFlowchartScreen
 import com.example.ui.screens.SecurityAndTokensScreen
+import com.example.ui.screens.Spatial3DDashboardScreen
 import com.example.ui.screens.TelemetryLogsScreen
 import com.example.ui.theme.RemoteMcpTheme
 import com.example.mcp.DownloadsBridgeHelper
@@ -325,6 +326,7 @@ private fun RemoteMcpAppShell(
     val isAgentBusy by vm.isAgentBusy.collectAsStateWithLifecycle()
     val updateState by vm.updateState.collectAsStateWithLifecycle()
     val otaDownloadState by vm.otaDownloadState.collectAsStateWithLifecycle()
+    val hotSyncSnapshot by vm.hotSyncSnapshot.collectAsStateWithLifecycle()
     val showUpdatePrompt by vm.showUpdatePromptDialog.collectAsStateWithLifecycle()
     val selectedConnectSubTab by vm.selectedConnectSubTab.collectAsStateWithLifecycle()
     val hasAppUpdate = updateState is UpdateCheckState.UpdateAvailable
@@ -518,6 +520,7 @@ private fun RemoteMcpAppShell(
                 AppDestination.ACCESSIBILITY_VISUALIZER -> vm.closeAccessibilityVisualizer()
                 AppDestination.CONNECTOR_DIAGNOSTICS -> vm.closeConnectorDiagnostics()
                 AppDestination.PLAYBOOK_FLOWCHART -> vm.selectDestination(AppDestination.CONTROL)
+                AppDestination.SPATIAL_3D_DASHBOARD -> vm.closeSpatial3DDashboard()
                 else -> vm.selectDestination(AppDestination.CONTROL)
             }
         }
@@ -894,7 +897,8 @@ private fun RemoteMcpAppShell(
                             onOpenTelemetryLogs = vm::openTelemetryLogsScreen,
                             onOpenMacroRetryConfig = vm::openMacroRetryConfigScreen,
                             onEnableKeylessClaude = vm::enableKeylessClaudeAccess,
-                            onOpenPlaybookFlowchart = vm::openPlaybookScreen
+                            onOpenPlaybookFlowchart = vm::openPlaybookScreen,
+                            onOpenSpatial3DDashboard = vm::openSpatial3DDashboard
                         )
 
                         AppDestination.AGENT -> AiAgentScreen(
@@ -1015,6 +1019,31 @@ private fun RemoteMcpAppShell(
 
                         AppDestination.PLAYBOOK_FLOWCHART -> PlaybookFlowchartScreen(
                             onBack = { vm.selectDestination(AppDestination.CONTROL) }
+                        )
+
+                        AppDestination.SPATIAL_3D_DASHBOARD -> Spatial3DDashboardScreen(
+                            config = config,
+                            stats = stats,
+                            tunnelMetrics = tunnelMetrics,
+                            accessibilityTelemetry = accessibilityTelemetry,
+                            activeClientCount = authorizedClients.size + pendingApprovals.size,
+                            hotSyncSnapshot = hotSyncSnapshot,
+                            onToggleServer = vm::toggleServer,
+                            onTriggerHotSync = vm::triggerHotSyncNow,
+                            onScanLiveScreen = vm::scanLiveAccessibilityNodes,
+                            onOpenVisualizer = vm::openAccessibilityVisualizer,
+                            onTapCenter = { vm.dispatchPreviewTap(0.5f, 0.5f) },
+                            onScrollDown = { vm.dispatchLiveScroll("down") },
+                            onScrollUp = { vm.dispatchLiveScroll("up") },
+                            onTriggerBack = vm::dispatchLiveBack,
+                            onSwipeRight = { vm.dispatchPreviewSwipe(0.18f, 0.5f, 0.82f, 0.5f) },
+                            onPinchZoom = { vm.dispatchPreviewPinch(true) },
+                            onOpenInspector = vm::openAccessibilityInspector,
+                            onClearTrails = vm::clearGestureVisualEvents,
+                            onOpenAccessibilitySettings = { launchSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
+                            onOpenPlaybookFlowchart = vm::openPlaybookScreen,
+                            onOpenUpdatesSection = vm::openUpdatesSection,
+                            onBack = vm::closeSpatial3DDashboard
                         )
                         }
                         }
