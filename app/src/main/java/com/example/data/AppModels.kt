@@ -128,12 +128,12 @@ enum class TunnelMode(val label: String, val hint: String) {
         "Permanent HTTPS URL via Tailscale Funnel or your own always-on reverse proxy"
     ),
     BUILT_IN_HTTPS(
-        "Temporary loca.lt",
-        "Quick zero-setup https://*.loca.lt URL (temporary — goes offline if phone stops)"
+        "Universal HTTPS",
+        "Zero-config splash-free https:// URL (Pinggy / localhost.run) — works on Gemini, Claude, ChatGPT & all clients"
     ),
     LOCAL_LAN(
         "Local Wi-Fi / ADB",
-        "Direct http://<LAN-IP>:<port>/mcp or USB adb reverse (no internet relay)"
+        "Direct https://<LAN-IP>:<port>/mcp or USB adb reverse (no internet relay)"
     )
 }
 
@@ -141,7 +141,7 @@ enum class EndpointDurability(val badge: String, val isTemporary: Boolean) {
     PERMANENT_CLOUD_RELAY("PERMANENT RELAY", false),
     PERMANENT_CUSTOM_HTTPS("PERMANENT HTTPS", false),
     TEMPORARY_LOCA_LT("TEMP loca.lt", true),
-    TEMPORARY_QUICK_TUNNEL("TEMP TUNNEL", true),
+    TEMPORARY_QUICK_TUNNEL("AUTO-RENEW HTTPS", true),
     LOCAL_LAN_ONLY("LOCAL LAN", false)
 }
 
@@ -160,32 +160,32 @@ enum class TunnelTransportProfile(
     AUTO_ADAPTIVE(
         label = "Auto Adaptive",
         badge = "AUTO",
-        summary = "Automatically cascades HTTPS, loca.lt Alt-SNI, TLS 1.2, Port-80 Lease & DoH IPv4"
+        summary = "Automatically cascades Pinggy Port-443, Pinggy Edge & localhost.run SSH with DoH IPv4"
     ),
     ALT_SNI_LOCA_LT(
-        label = "Alt SNI (loca.lt)",
-        badge = "LOCA.LT",
-        summary = "Prioritizes loca.lt SNI over DoH to bypass localtunnel.me DPI socket resets"
+        label = "Pinggy Edge 443",
+        badge = "PINGGY",
+        summary = "Prioritizes free.pinggy.io:443 SSH-HTTPS edge route"
     ),
     TLS_1_2_STRICT(
-        label = "TLS 1.2 + DoH",
-        badge = "TLS 1.2",
-        summary = "Forces TLS 1.2 HTTP/1.1 via DoH to bypass TLS 1.3 middlebox resets"
+        label = "localhost.run SSH",
+        badge = "LHR.LIFE",
+        summary = "Prioritizes nokey@localhost.run port-22/443 splash-free HTTPS forwarding"
     ),
     PORT_80_LEASE(
-        label = "Port-80 Lease",
-        badge = "PORT 80",
-        summary = "Acquires lease over port 80 (zero TLS SNI) while serving public HTTPS URL"
+        label = "Pinggy Direct DoH",
+        badge = "PINGGY DoH",
+        summary = "Resolves Pinggy port-443 endpoint via 1.1.1.1 DoH IPv4 to bypass carrier DNS hijacking"
     ),
     DIRECT_DOH_IPV4(
         label = "Direct DoH IPv4",
         badge = "DIRECT IP",
-        summary = "Connects straight to DoH-verified IPv4 to defeat carrier DNS hijacking"
+        summary = "Connects straight to DoH-verified IPv4 without ISP DNS interference"
     ),
     UPSTREAM_PROXY(
         label = "HTTP / SOCKS5 Proxy",
         badge = "PROXY",
-        summary = "Routes tunnel handshakes and reverse TCP workers through a custom proxy"
+        summary = "Routes SSH HTTPS tunnel handshakes and traffic through a custom proxy"
     )
 }
 
@@ -577,6 +577,127 @@ object MacroRetryDefaults {
     }
 }
 
+object TouchFeedbackDefaults {
+    const val DEFAULT_HAPTIC_INTENSITY: Float = 0.65f
+    const val MIN_HAPTIC_INTENSITY: Float = 0.15f
+    const val MAX_HAPTIC_INTENSITY: Float = 1.0f
+
+    const val DEFAULT_CLICK_FREQ_HZ: Int = 1420
+    const val MIN_CLICK_FREQ_HZ: Int = 500
+    const val MAX_CLICK_FREQ_HZ: Int = 2600
+
+    fun normalizeHapticIntensity(value: Float): Float =
+        value.coerceIn(MIN_HAPTIC_INTENSITY, MAX_HAPTIC_INTENSITY)
+
+    fun normalizeClickFrequencyHz(value: Int): Int =
+        value.coerceIn(MIN_CLICK_FREQ_HZ, MAX_CLICK_FREQ_HZ)
+}
+
+enum class AppThemeMode(
+    val label: String,
+    val shortBadge: String,
+    val summary: String
+) {
+    DARK(
+        label = "Obsidian Dark",
+        shortBadge = "DARK",
+        summary = "Deep space obsidian panels with glowing cyan/emerald glass rims"
+    ),
+    LIGHT(
+        label = "Prism Light",
+        shortBadge = "LIGHT",
+        summary = "Luminous frosted slate-crystal panels with high-contrast ink"
+    ),
+    SYSTEM(
+        label = "Auto System",
+        shortBadge = "AUTO",
+        summary = "Matches Android system night mode automatically"
+    )
+}
+
+enum class GlassmorphismStyle(
+    val label: String,
+    val shortBadge: String,
+    val summary: String,
+    val panelAlphaDark: Float,
+    val panelAlphaLight: Float,
+    val innerAlphaDark: Float,
+    val innerAlphaLight: Float,
+    val chromeAlphaDark: Float,
+    val chromeAlphaLight: Float,
+    val borderGlowAlpha: Float,
+    val specularAlpha: Float,
+    val accentTintAlpha: Float
+) {
+    CRYSTAL_GLASS(
+        label = "Crystal Glass",
+        shortBadge = "CRYSTAL",
+        summary = "High-translucency frosted panes with luminous cyan bevels",
+        panelAlphaDark = 0.62f,
+        panelAlphaLight = 0.68f,
+        innerAlphaDark = 0.46f,
+        innerAlphaLight = 0.56f,
+        chromeAlphaDark = 0.72f,
+        chromeAlphaLight = 0.78f,
+        borderGlowAlpha = 0.58f,
+        specularAlpha = 0.17f,
+        accentTintAlpha = 0.11f
+    ),
+    AURORA_FROST(
+        label = "Aurora Frost",
+        shortBadge = "AURORA",
+        summary = "Balanced translucent frosted glass with crisp contrast",
+        panelAlphaDark = 0.78f,
+        panelAlphaLight = 0.82f,
+        innerAlphaDark = 0.62f,
+        innerAlphaLight = 0.72f,
+        chromeAlphaDark = 0.84f,
+        chromeAlphaLight = 0.88f,
+        borderGlowAlpha = 0.44f,
+        specularAlpha = 0.12f,
+        accentTintAlpha = 0.08f
+    ),
+    LIQUID_NEON(
+        label = "Liquid Prism",
+        shortBadge = "LIQUID",
+        summary = "Deep holographic glass with vivid spectral edge refraction",
+        panelAlphaDark = 0.52f,
+        panelAlphaLight = 0.58f,
+        innerAlphaDark = 0.36f,
+        innerAlphaLight = 0.46f,
+        chromeAlphaDark = 0.66f,
+        chromeAlphaLight = 0.72f,
+        borderGlowAlpha = 0.76f,
+        specularAlpha = 0.24f,
+        accentTintAlpha = 0.17f
+    ),
+    SOLID_SLATE(
+        label = "Crisp Solid",
+        shortBadge = "SOLID",
+        summary = "High-opacity matte control panels for bright daylight readability",
+        panelAlphaDark = 0.96f,
+        panelAlphaLight = 0.98f,
+        innerAlphaDark = 0.92f,
+        innerAlphaLight = 0.95f,
+        chromeAlphaDark = 0.96f,
+        chromeAlphaLight = 0.98f,
+        borderGlowAlpha = 0.24f,
+        specularAlpha = 0.04f,
+        accentTintAlpha = 0.02f
+    )
+}
+
+object ThemeGlassDefaults {
+    val DEFAULT_THEME_MODE: AppThemeMode = AppThemeMode.DARK
+    val DEFAULT_GLASS_STYLE: GlassmorphismStyle = GlassmorphismStyle.AURORA_FROST
+
+    fun nextThemeMode(current: AppThemeMode): AppThemeMode = when (current) {
+        AppThemeMode.DARK -> AppThemeMode.LIGHT
+        AppThemeMode.LIGHT -> AppThemeMode.SYSTEM
+        AppThemeMode.SYSTEM -> AppThemeMode.DARK
+    }
+}
+
 data class NetworkLatencyTelemetry(
     val wsStatusLabel: String = "STANDBY",
     val lastRttMs: Long? = null,
@@ -622,6 +743,8 @@ data class ServerConfig(
     val oauthSecurity: OAuthSecurityPolicy = OAuthSecurityPolicy(),
     val gestureAudioEnabled: Boolean = true,
     val gestureHapticsEnabled: Boolean = true,
+    val gestureHapticIntensity: Float = TouchFeedbackDefaults.DEFAULT_HAPTIC_INTENSITY,
+    val gestureClickFrequencyHz: Int = TouchFeedbackDefaults.DEFAULT_CLICK_FREQ_HZ,
     val screenGestureOverlayEnabled: Boolean = true,
     val gestureTrailsEnabled: Boolean = true,
     val macroLatencyWarningEnabled: Boolean = true,
@@ -656,7 +779,9 @@ data class ServerConfig(
     val tunnelProxyPort: Int = TunnelProxyType.SOCKS5.defaultPort,
     val tunnelBackoffBaseMs: Long = TunnelReconnectDefaults.DEFAULT_BASE_MS,
     val tunnelBackoffMaxMs: Long = TunnelReconnectDefaults.DEFAULT_MAX_MS,
-    val tunnelBackoffJitterPct: Int = TunnelReconnectDefaults.DEFAULT_JITTER_PCT
+    val tunnelBackoffJitterPct: Int = TunnelReconnectDefaults.DEFAULT_JITTER_PCT,
+    val themeMode: AppThemeMode = ThemeGlassDefaults.DEFAULT_THEME_MODE,
+    val glassStyle: GlassmorphismStyle = ThemeGlassDefaults.DEFAULT_GLASS_STYLE
 ) {
     fun toMacroRetryPolicy(): MacroRetryPolicyConfig {
         val safeRetries = MacroRetryDefaults.normalizeRetries(macroMaxLatencyRetries)
@@ -700,21 +825,25 @@ data class ServerConfig(
         }
     }
 
-    fun pinnedTunnelBaseUrl(): String {
-        val cleanSub = tunnelSubdomain.trim().lowercase()
-        return if (tunnelMode == TunnelMode.BUILT_IN_HTTPS && cleanSub.isNotBlank()) {
-            "https://$cleanSub.loca.lt"
+    fun pinnedTunnelBaseUrl(liveTunnelUrl: String = ""): String {
+        val active = normalizePublicHttpsUrl(liveTunnelUrl)
+        return if (tunnelMode == TunnelMode.BUILT_IN_HTTPS && active.startsWith("https://")) {
+            active
         } else {
             ""
         }
     }
 
+    /**
+     * Canonical user-facing base URL displayed and copied across the app.
+     * Always enforces `https://` scheme everywhere in the UI and connector snippets.
+     */
     fun effectiveBaseUrl(localIp: String, liveTunnelUrl: String = ""): String {
         if (tunnelMode == TunnelMode.PERSISTENT_RELAY) {
             val activeRelay = normalizePublicHttpsUrl(liveTunnelUrl)
-            if (activeRelay.startsWith("https://") || activeRelay.startsWith("http://")) return activeRelay
+            if (activeRelay.startsWith("https://")) return activeRelay
             val configuredRelay = normalizedPersistentRelayBase()
-            if (configuredRelay.startsWith("https://") || configuredRelay.startsWith("http://")) return configuredRelay
+            if (configuredRelay.startsWith("https://")) return configuredRelay
         }
         val activeBuiltIn = normalizePublicHttpsUrl(liveTunnelUrl)
         if (tunnelMode == TunnelMode.BUILT_IN_HTTPS && activeBuiltIn.startsWith("https://")) {
@@ -724,9 +853,22 @@ data class ServerConfig(
         if (tunnelMode != TunnelMode.LOCAL_LAN &&
             tunnelMode != TunnelMode.BUILT_IN_HTTPS &&
             tunnelMode != TunnelMode.PERSISTENT_RELAY &&
-            (normalizedCustom.startsWith("https://") || normalizedCustom.startsWith("http://"))
+            normalizedCustom.startsWith("https://")
         ) {
             return normalizedCustom
+        }
+        val host = if (bindAllInterfaces && localIp.isNotBlank()) localIp else "127.0.0.1"
+        return "https://$host:$port"
+    }
+
+    /**
+     * Internal OkHttp / WebSocket monitor target URL. Uses the live public `https://` tunnel URL
+     * whenever active, and falls back to the unencrypted `http://127.0.0.1:<port>` loopback socket
+     * only while waiting for the tunnel or in local-only mode.
+     */
+    fun probeTargetBaseUrl(localIp: String, liveTunnelUrl: String = ""): String {
+        if (hasPublicHttpsUrl(liveTunnelUrl)) {
+            return effectiveBaseUrl(localIp, liveTunnelUrl)
         }
         val host = if (bindAllInterfaces && localIp.isNotBlank()) localIp else "127.0.0.1"
         return "http://$host:$port"
@@ -767,7 +909,10 @@ data class ServerConfig(
         val candidate = effectiveBaseUrl("", liveTunnelUrl).lowercase()
         return when (tunnelMode) {
             TunnelMode.LOCAL_LAN -> EndpointDurability.LOCAL_LAN_ONLY
-            TunnelMode.BUILT_IN_HTTPS -> EndpointDurability.TEMPORARY_LOCA_LT
+            TunnelMode.BUILT_IN_HTTPS -> when {
+                candidate.contains(".loca.lt") -> EndpointDurability.TEMPORARY_LOCA_LT
+                else -> EndpointDurability.TEMPORARY_QUICK_TUNNEL
+            }
             TunnelMode.PERSISTENT_RELAY -> when {
                 candidate.contains(".loca.lt") -> EndpointDurability.TEMPORARY_LOCA_LT
                 candidate.contains(".trycloudflare.com") -> EndpointDurability.TEMPORARY_QUICK_TUNNEL
@@ -786,6 +931,9 @@ data class ServerConfig(
     fun isUsingTemporaryTunnel(liveTunnelUrl: String = ""): Boolean =
         endpointDurability(liveTunnelUrl).isTemporary
 
+    fun isSplashWallBlocked(liveTunnelUrl: String = ""): Boolean =
+        endpointDurability(liveTunnelUrl) == EndpointDurability.TEMPORARY_LOCA_LT
+
     fun isManagedOnDeviceTunnel(): Boolean =
         tunnelMode == TunnelMode.BUILT_IN_HTTPS || tunnelMode == TunnelMode.PERSISTENT_RELAY
 
@@ -798,8 +946,7 @@ data class ServerConfig(
     /**
      * Canonical single MCP URL for pasting into ANY AI custom connector (Claude, ChatGPT,
      * Gemini, Cursor, Windsurf, VS Code, Zapier, n8n, or custom MCP clients).
-     * Prefers the verified https://.../mcp tunnel endpoint when live, and embeds ?token=
-     * automatically only when Bearer auth is active so 1-paste always succeeds.
+     * Always begins with https:// and embeds ?token= automatically when Bearer auth is active.
      */
     fun universalConnectorUrl(localIp: String, liveTunnelUrl: String = ""): String {
         val baseMcp = claudeHttpsMcpEndpoint(liveTunnelUrl) ?: mcpEndpoint(localIp, liveTunnelUrl)
@@ -811,15 +958,9 @@ data class ServerConfig(
     }
 
     companion object {
-        private val PRIVATE_HOST_REGEX = Regex(
-            pattern = "^(localhost|127\\..+|10\\..+|192\\.168\\..+|172\\.(1[6-9]|2\\d|3[0-1])\\..+|\\[::1\\]|.+\\.local)$",
-            option = RegexOption.IGNORE_CASE
-        )
-
         /**
-         * Normalizes any public tunnel/relay/custom URL to https:// so MCP clients like Claude
-         * (which strictly enforce HTTPS in the MCP Server URL field) never receive an http:// URL
-         * for a public domain. Local/LAN IP hosts keep http://.
+         * Normalizes any tunnel, relay, or MCP base URL to `https://` so every visible/copied
+         * MCP endpoint across the entire app enforces HTTPS.
          */
         fun normalizePublicHttpsUrl(raw: String): String {
             val trimmed = raw.trim().trimEnd('/')
@@ -833,15 +974,7 @@ data class ServerConfig(
             }
             val authority = rawWithoutScheme.substringBefore('/').trim()
             if (authority.isBlank()) return ""
-            val hostOnly = authority.substringBefore(':').lowercase()
-            val isExplicitHttp = trimmed.startsWith("http://", ignoreCase = true) ||
-                trimmed.startsWith("ws://", ignoreCase = true)
-            val scheme = if (isExplicitHttp && PRIVATE_HOST_REGEX.matches(hostOnly)) {
-                "http://"
-            } else {
-                "https://"
-            }
-            val cleaned = "$scheme$rawWithoutScheme"
+            val cleaned = "https://$rawWithoutScheme"
                 .trimEnd('/')
                 .removeSuffix("/_relay/connect")
                 .removeSuffix("/mcp")

@@ -1,0 +1,744 @@
+package com.example.mcp
+
+import android.util.Log
+import com.example.data.TunnelProxyType
+import com.example.data.TunnelStatus
+import com.example.data.TunnelTransportProfile
+import com.jcraft.jsch.Channel
+import com.jcraft.jsch.ChannelExec
+import com.jcraft.jsch.ChannelShell
+import com.jcraft.jsch.JSch
+import com.jcraft.jsch.KeyPair
+import com.jcraft.jsch.ProxyHTTP
+import com.jcraft.jsch.ProxySOCKS5
+import com.jcraft.jsch.Session
+import com.jcraft.jsch.UIKeyboardInteractive
+import com.jcraft.jsch.UserInfo
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URI
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Zero-config, splash-free Universal HTTPS Tunnel client built on pure-Java SSH2 (JSch).
+ *
+ * Replaces `*.loca.lt` (which blocks Google Gemini, Claude.ai/Mobile, and ChatGPT Connectors
+ * with an HTML Tunnel Password splash page) by forwarding local HTTP MCP traffic over outbound
+ * SSH remote port forwarding to public splash-free HTTPS endpoints:
+ *   1. Pinggy Primary (`a.pinggy.io:443`) — traverses strict port-443 firewalls
+ *   2. Pinggy Failover (`free.pinggy.io:443`)
+ *   3. localhost.run Primary (`nokey@localhost.run:22`)
+ *   4. localhost.run Port-443 Failover (`nokey@localhost.run:443`)
+ *
+ * Every active URL returned is verified `https://...` without any HTML splash interstitial.
+ */
+class UniversalSshTunnelClient {
+
+    companion object {
+        private const val TAG = "UniversalSshTunnel"
+        const val DEFAULT_RELAY_HOST = "https://a.pinggy.io"
+        const val ALT_HTTPS_RELAY_HOST = "https://free.pinggy.io"
+        const val LOCALHOST_RUN_HOST = "https://localhost.run"
+
+        private const val KEEPALIVE_INTERVAL_MS = 15_000
+        private const val KEEPALIVE_MAX_MISSED = 3
+        private const val PINGGY_PROACTIVE_RENEW_MS = 52 * 60_000L
+
+        private val ANSI_ESCAPE_REGEX = Regex("\\u001B\\[[;\\d]*[A-Za-z]")
+        private val PUBLIC_HTTPS_URL_REGEX = Regex(
+            """https://[a-zA-Z0-9.-]+\.(?:a\.free\.pinggy\.link|run\.pinggy-free\.link|pinggy\.link|pinggy-free\.link|pinggy\.io|lhr\.life|localhost\.run)(?::\d+)?""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun sanitizeSubdomain(raw: String): String {
+            return raw.trim()
+                .lowercase(Locale.US)
+                .replace(Regex("[^a-z0-9-]"), "-")
+                .replace(Regex("-+"), "-")
+                .trim('-')
+                .take(48)
+        }
+
+        fun extractSubdomain(url: String): String {
+            val host = runCatching { URI(url.trim()).host }.getOrNull().orEmpty().lowercase(Locale.US)
+            return host.substringBefore('.').takeIf { it.isNotBlank() }.orEmpty()
+        }
+
+        /**
+         * Parses Pinggy's local debugger `/urls` JSON payload (`{"urls":["http://...","https://..."]}`)
+         * and returns the clean `https://` base URL.
+         */
+        fun extractPinggyUrlsFromJson(jsonBody: String): String? {
+            if (jsonBody.isBlank()) return null
+            val arr = runCatching { JSONObject(jsonBody).optJSONArray("urls") }.getOrNull() ?: return null
+            for (i in 0 until arr.length()) {
+                val candidate = arr.optString(i).trim().trimEnd('/')
+                if (candidate.startsWith("https://", ignoreCase = true) && candidate.length > 10) {
+                    return "https://" + candidate.substring(8)
+                }
+            }
+            return null
+        }
+
+        /**
+         * Extracts a splash-free Pinggy or localhost.run `https://...` URL from raw terminal/PTY text.
+         */
+        fun extractPublicHttpsUrlFromText(rawText: String): String? {
+            if (rawText.isBlank()) return null
+            val cleaned = ANSI_ESCAPE_REGEX.replace(rawText, "")
+            val match = PUBLIC_HTTPS_URL_REGEX.find(cleaned) ?: return null
+            val url = match.value.trim().trimEnd('/', '.', ',', ';', ')', ']', '"', '\'')
+            return if (url.startsWith("https://", ignoreCase = true)) {
+                "https://" + url.substring(8)
+            } else {
+                null
+            }
+        }
+
+        /**
+         * Parses localhost.run `-- --output json` lines (`{"address":"xxx.lhr.life",...}` or `"https://..."`)
+         * as well as plain banner output into a clean `https://...` base URL.
+         */
+        fun extractLocalhostRunUrlFromLine(rawLine: String): String? {
+            val trimmed = ANSI_ESCAPE_REGEX.replace(rawLine, "").trim()
+            if (trimmed.isBlank()) return null
+            if (trimmed.startsWith("{")) {
+                val obj = runCatching { JSONObject(trimmed) }.getOrNull()
+                if (obj != null) {
+                    val event = obj.optString("event").lowercase(Locale.US)
+                    val addr = obj.optString("address").trim().trimEnd('/')
+                    if (addr.isNotBlank() && event != "error") {
+                        val withScheme = when {
+                            addr.startsWith("https://", ignoreCase = true) -> "https://" + addr.substring(8)
+                            addr.startsWith("http://", ignoreCase = true) -> "https://" + addr.substring(7)
+                            else -> "https://$addr"
+                        }
+                        if (!withScheme.contains("localhost.run/docs", ignoreCase = true)) {
+                            return withScheme
+                        }
+                    }
+                }
+            }
+            return extractPublicHttpsUrlFromText(trimmed)
+        }
+    }
+
+    private enum class ProviderKind { PINGGY, LOCALHOST_RUN }
+
+    private data class SshTunnelRoute(
+        val id: String,
+        val kind: ProviderKind,
+        val host: String,
+        val port: Int,
+        val username: String,
+        val label: String,
+        val protocolTag: String,
+        val useDohIpv4: Boolean = false
+    )
+
+    private val running = AtomicBoolean(false)
+    private val wakeSignal = AtomicBoolean(false)
+    private val activeConnections = AtomicInteger(0)
+    private val lastActiveUrlRef = AtomicLong(0L)
+
+    @Volatile
+    private var lastPublicUrl: String = ""
+
+    @Volatile
+    private var activeSession: Session? = null
+
+    @Volatile
+    private var activeChannel: Channel? = null
+
+    private var supervisorJob: Job? = null
+    private var tunnelScope: CoroutineScope? = null
+
+    private val verifyHttpClient = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .writeTimeout(4, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .build()
+
+    fun isRunning(): Boolean = running.get()
+
+    fun isOnTemporaryFallback(): Boolean = false
+
+    fun notifyNetworkOrWakeEvent(reason: String) {
+        if (!running.get()) return
+        wakeSignal.set(true)
+        val session = activeSession
+        val channel = activeChannel
+        if (session == null || !session.isConnected || channel == null || !channel.isConnected) {
+            Log.i(TAG, "Wake/network event ($reason) triggered immediate tunnel check/reconnect")
+            runCatching { channel?.disconnect() }
+            runCatching { session?.disconnect() }
+        }
+    }
+
+    fun start(
+        localPort: Int,
+        preferredSubdomain: String = "",
+        strictSubdomain: Boolean = false,
+        relayHost: String = DEFAULT_RELAY_HOST,
+        preferredRelayIp: String? = null,
+        transportProfile: TunnelTransportProfile = TunnelTransportProfile.AUTO_ADAPTIVE,
+        proxyConfig: TunnelProxyConfig = TunnelProxyConfig(),
+        backoffPolicy: TunnelBackoffPolicy = TunnelBackoffPolicy(),
+        onMetricsEvent: (TunnelClientEvent) -> Unit = {},
+        onStateChanged: (status: TunnelStatus, publicUrl: String, activeCount: Int, error: String?) -> Unit
+    ) {
+        stop()
+        running.set(true)
+        wakeSignal.set(false)
+        activeConnections.set(0)
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        tunnelScope = scope
+
+        supervisorJob = scope.launch {
+            var attempt = 0
+            var everConnected = false
+            var lastFailureMsg = "Establishing universal HTTPS SSH tunnel..."
+
+            while (running.get() && isActive) {
+                val routes = buildRouteCascade(
+                    relayHost = relayHost,
+                    transportProfile = transportProfile
+                )
+                val primaryRoute = routes.first()
+                onMetricsEvent(
+                    TunnelClientEvent.Connecting(
+                        relayHost = "https://${primaryRoute.host}",
+                        lockedSubdomain = preferredSubdomain,
+                        isUrlLocked = strictSubdomain,
+                        transportProfileLabel = transportProfile.label,
+                        proxyEndpoint = proxyConfig.endpointLabel,
+                        backoffJitterPercent = backoffPolicy.jitterPercent
+                    )
+                )
+                onStateChanged(TunnelStatus.CONNECTING, "", 0, null)
+
+                var connectedDuringCycle = false
+                var cycleError: String? = null
+
+                for ((routeIdx, route) in routes.withIndex()) {
+                    if (!running.get() || !isActive) break
+                    val startMs = System.currentTimeMillis()
+                    try {
+                        val sessionResult = openSshRouteAndMonitor(
+                            localPort = localPort,
+                            route = route,
+                            preferredIp = if (routeIdx == 0) preferredRelayIp else null,
+                            proxyConfig = proxyConfig,
+                            wasReconnect = everConnected,
+                            transportProfile = transportProfile,
+                            onMetricsEvent = onMetricsEvent,
+                            onStateChanged = onStateChanged,
+                            onHealthyConnected = {
+                                connectedDuringCycle = true
+                                everConnected = true
+                                attempt = 0
+                            }
+                        )
+                        if (!running.get() || !isActive) break
+                        if (sessionResult.wasProactiveRenew) {
+                            cycleError = "Proactive tunnel session refresh"
+                            break
+                        }
+                        if (sessionResult.errorMessage != null) {
+                            cycleError = sessionResult.errorMessage
+                            lastFailureMsg = cycleError
+                        }
+                    } catch (e: Exception) {
+                        val msg = e.localizedMessage ?: e.javaClass.simpleName
+                        cycleError = "${route.label}: $msg"
+                        lastFailureMsg = cycleError
+                        Log.w(TAG, "Route ${route.id} failed: $msg")
+                    } finally {
+                        closeActiveSession()
+                    }
+                    if (connectedDuringCycle) break
+                }
+
+                if (!running.get() || !isActive) break
+
+                attempt++
+                val delayMs = if (wakeSignal.getAndSet(false)) {
+                    450L
+                } else {
+                    backoffPolicy.nextLeaseDelayMs(attempt - 1)
+                }
+                val nextAt = System.currentTimeMillis() + delayMs
+                val isError = attempt >= 4 && !connectedDuringCycle
+                val reason = cycleError ?: lastFailureMsg
+                onMetricsEvent(
+                    TunnelClientEvent.Reconnecting(
+                        attempt = attempt,
+                        nextRetryAtMs = nextAt,
+                        delayMs = delayMs,
+                        reason = reason,
+                        isErrorState = isError
+                    )
+                )
+                onStateChanged(
+                    if (isError) TunnelStatus.ERROR else TunnelStatus.CONNECTING,
+                    "",
+                    0,
+                    reason
+                )
+
+                var waited = 0L
+                while (waited < delayMs && running.get() && isActive) {
+                    if (wakeSignal.getAndSet(false)) break
+                    val step = minOf(250L, delayMs - waited)
+                    delay(step)
+                    waited += step
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        running.set(false)
+        wakeSignal.set(false)
+        lastPublicUrl = ""
+        activeConnections.set(0)
+        closeActiveSession()
+        runCatching { supervisorJob?.cancel() }
+        supervisorJob = null
+        runCatching { tunnelScope?.cancel() }
+        tunnelScope = null
+    }
+
+    private fun closeActiveSession() {
+        runCatching { activeChannel?.disconnect() }
+        activeChannel = null
+        runCatching { activeSession?.disconnect() }
+        activeSession = null
+    }
+
+    private data class RouteSessionOutcome(
+        val wasProactiveRenew: Boolean = false,
+        val errorMessage: String? = null
+    )
+
+    private suspend fun openSshRouteAndMonitor(
+        localPort: Int,
+        route: SshTunnelRoute,
+        preferredIp: String?,
+        proxyConfig: TunnelProxyConfig,
+        wasReconnect: Boolean,
+        transportProfile: TunnelTransportProfile,
+        onMetricsEvent: (TunnelClientEvent) -> Unit,
+        onStateChanged: (status: TunnelStatus, publicUrl: String, activeCount: Int, error: String?) -> Unit,
+        onHealthyConnected: () -> Unit
+    ): RouteSessionOutcome {
+        val connectStartMs = System.currentTimeMillis()
+        val resolvedIp = resolveHostIp(route.host, preferredIp, route.useDohIpv4)
+
+        val jsch = JSch()
+        addEphemeralIdentity(jsch)
+
+        val session = jsch.getSession(route.username, route.host, route.port).apply {
+            setConfig("StrictHostKeyChecking", "no")
+            setConfig(
+                "PreferredAuthentications",
+                "publickey,keyboard-interactive,password,none"
+            )
+            userInfo = object : UserInfo, UIKeyboardInteractive {
+                override fun getPassphrase(): String = ""
+                override fun getPassword(): String = ""
+                override fun promptPassword(message: String?): Boolean = true
+                override fun promptPassphrase(message: String?): Boolean = true
+                override fun promptYesNo(message: String?): Boolean = true
+                override fun showMessage(message: String?) {}
+                override fun promptKeyboardInteractive(
+                    destination: String?,
+                    name: String?,
+                    instruction: String?,
+                    prompt: Array<out String>?,
+                    echo: BooleanArray?
+                ): Array<String> = Array(prompt?.size ?: 0) { "" }
+            }
+            serverAliveInterval = KEEPALIVE_INTERVAL_MS
+            serverAliveCountMax = KEEPALIVE_MAX_MISSED
+        }
+
+        if (proxyConfig.isConfigured) {
+            when (proxyConfig.type) {
+                TunnelProxyType.HTTP_CONNECT -> session.setProxy(ProxyHTTP(proxyConfig.cleanHost, proxyConfig.port))
+                TunnelProxyType.SOCKS5 -> session.setProxy(ProxySOCKS5(proxyConfig.cleanHost, proxyConfig.port))
+            }
+        } else if (resolvedIp != null) {
+            session.setSocketFactory(DirectIpSocketFactory(resolvedIp))
+        }
+
+        activeSession = session
+        session.connect(15_000)
+
+        val remoteBindPort = if (route.kind == ProviderKind.PINGGY) 0 else 80
+        session.setPortForwardingR(remoteBindPort, "127.0.0.1", localPort)
+
+        var localDebuggerPort: Int? = null
+        if (route.kind == ProviderKind.PINGGY) {
+            val candidateDbgPort = allocateLoopbackPort()
+            if (candidateDbgPort != null) {
+                val ok = runCatching {
+                    session.setPortForwardingL("127.0.0.1", candidateDbgPort, "localhost", 4300)
+                    true
+                }.getOrDefault(false)
+                if (ok) localDebuggerPort = candidateDbgPort
+            }
+        }
+
+        val channel: Channel = when (route.kind) {
+            ProviderKind.PINGGY -> {
+                (session.openChannel("shell") as ChannelShell).apply {
+                    setPty(true)
+                    setPtyType("xterm")
+                }
+            }
+            ProviderKind.LOCALHOST_RUN -> {
+                (session.openChannel("exec") as ChannelExec).apply {
+                    setCommand("-- --output json")
+                }
+            }
+        }
+        activeChannel = channel
+
+        val urlDeferred = CompletableDeferred<String>()
+        val channelInput = channel.inputStream
+        channel.connect(12_000)
+
+        val readerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val ptyReaderJob = readerScope.launch {
+            runCatching {
+                BufferedReader(InputStreamReader(channelInput)).use { reader ->
+                    while (running.get() && session.isConnected && channel.isConnected) {
+                        val line = reader.readLine() ?: break
+                        val extracted = when (route.kind) {
+                            ProviderKind.PINGGY -> extractPublicHttpsUrlFromText(line)
+                            ProviderKind.LOCALHOST_RUN -> extractLocalhostRunUrlFromLine(line)
+                        }
+                        if (!extracted.isNullOrBlank() && !urlDeferred.isCompleted) {
+                            urlDeferred.complete(extracted)
+                        }
+                    }
+                }
+            }
+        }
+
+        val dbgPollerJob = if (localDebuggerPort != null) {
+            readerScope.launch {
+                val dbgUrl = "http://127.0.0.1:$localDebuggerPort/urls"
+                while (running.get() && !urlDeferred.isCompleted && session.isConnected) {
+                    val body = runCatching {
+                        val req = Request.Builder().url(dbgUrl).get().build()
+                        verifyHttpClient.newCall(req).execute().use { resp ->
+                            if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+                        }
+                    }.getOrDefault("")
+                    val found = extractPinggyUrlsFromJson(body)
+                    if (!found.isNullOrBlank() && !urlDeferred.isCompleted) {
+                        urlDeferred.complete(found)
+                        break
+                    }
+                    delay(250L)
+                }
+            }
+        } else null
+
+        val assignedUrl = withTimeoutOrNull(14_000L) {
+            urlDeferred.await()
+        }?.trim()?.trimEnd('/')
+
+        dbgPollerJob?.cancel()
+
+        if (assignedUrl.isNullOrBlank() || !assignedUrl.startsWith("https://")) {
+            ptyReaderJob.cancel()
+            readerScope.cancel()
+            return RouteSessionOutcome(errorMessage = "${route.label}: timed out waiting for https:// URL")
+        }
+
+        val splashFreeCheck = verifySplashFreeHealth(assignedUrl)
+        if (!splashFreeCheck.ok) {
+            ptyReaderJob.cancel()
+            readerScope.cancel()
+            return RouteSessionOutcome(
+                errorMessage = "${route.label}: ${splashFreeCheck.detail}"
+            )
+        }
+
+        val handshakeMs = (System.currentTimeMillis() - connectStartMs).coerceAtLeast(1L)
+        lastPublicUrl = assignedUrl
+        lastActiveUrlRef.set(System.currentTimeMillis())
+
+        if (wasReconnect) {
+            onMetricsEvent(
+                TunnelClientEvent.ResetHealed(
+                    reason = "Session restored on ${route.label}",
+                    transportProtocol = route.protocolTag,
+                    resolvedRelayIp = resolvedIp?.hostAddress
+                )
+            )
+        }
+
+        onHealthyConnected()
+        onMetricsEvent(
+            TunnelClientEvent.Connected(
+                publicUrl = assignedUrl,
+                relayHost = "https://${route.host}",
+                resolvedRelayIp = resolvedIp?.hostAddress,
+                transportProtocol = route.protocolTag,
+                handshakeLatencyMs = handshakeMs,
+                workerCount = 1,
+                wasReconnect = wasReconnect,
+                isTemporaryFallback = false,
+                transportProfileLabel = transportProfile.label,
+                proxyEndpoint = proxyConfig.endpointLabel
+            )
+        )
+        onStateChanged(TunnelStatus.CONNECTED, assignedUrl, 1, null)
+
+        val connectedAtMs = System.currentTimeMillis()
+        var proactiveRenew = false
+        while (running.get() && session.isConnected && channel.isConnected) {
+            if (wakeSignal.getAndSet(false)) {
+                val alive = runCatching {
+                    session.sendKeepAliveMsg()
+                    true
+                }.getOrDefault(false)
+                if (!alive) break
+            }
+            if (route.kind == ProviderKind.PINGGY &&
+                System.currentTimeMillis() - connectedAtMs >= PINGGY_PROACTIVE_RENEW_MS
+            ) {
+                proactiveRenew = true
+                break
+            }
+            delay(1_000L)
+        }
+
+        ptyReaderJob.cancel()
+        readerScope.cancel()
+
+        return RouteSessionOutcome(
+            wasProactiveRenew = proactiveRenew,
+            errorMessage = if (proactiveRenew) null else "${route.label} SSH stream closed"
+        )
+    }
+
+    private data class SplashProbeResult(val ok: Boolean, val detail: String)
+
+    private suspend fun verifySplashFreeHealth(publicHttpsBase: String): SplashProbeResult {
+        var lastError = "Unable to reach $publicHttpsBase/health"
+        repeat(3) { attemptIdx ->
+            val result = runCatching {
+                val req = Request.Builder()
+                    .url("$publicHttpsBase/health")
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "RemoteMCP-ConnectorProbe/1.0")
+                    .get()
+                    .build()
+                verifyHttpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                    val looksLikeSplashWall = (resp.code in setOf(401, 403, 511)) ||
+                        contentType.contains("text/html") &&
+                        (body.contains("Tunnel Password", ignoreCase = true) ||
+                            body.contains("Bypass-Tunnel-Reminder", ignoreCase = true))
+                    when {
+                        looksLikeSplashWall -> SplashProbeResult(
+                            ok = false,
+                            detail = "Relay returned HTML splash wall (HTTP ${resp.code})"
+                        )
+                        resp.isSuccessful -> SplashProbeResult(ok = true, detail = "HTTP ${resp.code} JSON OK")
+                        else -> SplashProbeResult(ok = false, detail = "HTTP ${resp.code}")
+                    }
+                }
+            }.getOrElse { err ->
+                SplashProbeResult(ok = false, detail = err.localizedMessage ?: err.javaClass.simpleName)
+            }
+            if (result.ok) return result
+            lastError = result.detail
+            if (attemptIdx < 2) delay(450L)
+        }
+        return SplashProbeResult(ok = false, detail = lastError)
+    }
+
+    private fun buildRouteCascade(
+        relayHost: String,
+        transportProfile: TunnelTransportProfile
+    ): List<SshTunnelRoute> {
+        val useDoh = transportProfile == TunnelTransportProfile.DIRECT_DOH_IPV4 ||
+            transportProfile == TunnelTransportProfile.PORT_80_LEASE
+
+        val pinggyPrimary = SshTunnelRoute(
+            id = "pinggy_a_443",
+            kind = ProviderKind.PINGGY,
+            host = "a.pinggy.io",
+            port = 443,
+            username = "free",
+            label = "Pinggy HTTPS (443)",
+            protocolTag = "SSH-443 HTTPS",
+            useDohIpv4 = useDoh
+        )
+        val pinggyFree = SshTunnelRoute(
+            id = "pinggy_free_443",
+            kind = ProviderKind.PINGGY,
+            host = "free.pinggy.io",
+            port = 443,
+            username = "free",
+            label = "Pinggy Edge (443)",
+            protocolTag = "SSH-443 HTTPS",
+            useDohIpv4 = useDoh
+        )
+        val lhr22 = SshTunnelRoute(
+            id = "localhost_run_22",
+            kind = ProviderKind.LOCALHOST_RUN,
+            host = "localhost.run",
+            port = 22,
+            username = "nokey",
+            label = "localhost.run SSH (22)",
+            protocolTag = "SSH-22 HTTPS",
+            useDohIpv4 = useDoh
+        )
+        val lhr443 = SshTunnelRoute(
+            id = "localhost_run_443",
+            kind = ProviderKind.LOCALHOST_RUN,
+            host = "localhost.run",
+            port = 443,
+            username = "nokey",
+            label = "localhost.run HTTPS (443)",
+            protocolTag = "SSH-443 HTTPS",
+            useDohIpv4 = useDoh
+        )
+
+        val preferredHost = runCatching { URI(relayHost.trim()).host }.getOrNull()?.lowercase(Locale.US).orEmpty()
+        val ordered = when {
+            preferredHost.contains("localhost.run") || transportProfile == TunnelTransportProfile.TLS_1_2_STRICT -> {
+                listOf(lhr22, lhr443, pinggyPrimary, pinggyFree)
+            }
+            preferredHost.contains("free.pinggy.io") || transportProfile == TunnelTransportProfile.ALT_SNI_LOCA_LT -> {
+                listOf(pinggyFree, pinggyPrimary, lhr443, lhr22)
+            }
+            else -> {
+                listOf(pinggyPrimary, pinggyFree, lhr443, lhr22)
+            }
+        }
+        return ordered
+    }
+
+    private fun addEphemeralIdentity(jsch: JSch) {
+        runCatching {
+            val pair = KeyPair.genKeyPair(jsch, KeyPair.RSA, 2048)
+            val prv = ByteArrayOutputStream()
+            val pub = ByteArrayOutputStream()
+            pair.writePrivateKey(prv)
+            pair.writePublicKey(pub, "remotemcp@android")
+            pair.dispose()
+            jsch.addIdentity("remotemcp-ephemeral", prv.toByteArray(), pub.toByteArray(), null)
+        }
+    }
+
+    private fun allocateLoopbackPort(): Int? {
+        return runCatching {
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { sock ->
+                sock.localPort
+            }
+        }.getOrNull()
+    }
+
+    private fun resolveHostIp(
+        hostName: String,
+        preferredIp: String?,
+        useDoh: Boolean
+    ): InetAddress? {
+        val cleanPref = preferredIp?.trim().orEmpty()
+        if (cleanPref.isNotBlank()) {
+            val parsed = runCatching {
+                InetAddress.getByAddress(hostName, InetAddress.getByName(cleanPref).address)
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        if (useDoh) {
+            val dohUrls = listOf(
+                "https://1.1.1.1/dns-query?name=$hostName&type=A",
+                "https://8.8.8.8/resolve?name=$hostName&type=A"
+            )
+            for (dohUrl in dohUrls) {
+                val ipStr = runCatching {
+                    val req = Request.Builder()
+                        .url(dohUrl)
+                        .header("Accept", "application/dns-json")
+                        .get()
+                        .build()
+                    verifyHttpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val answers = JSONObject(resp.body?.string().orEmpty()).optJSONArray("Answer")
+                            ?: return@use null
+                        for (i in 0 until answers.length()) {
+                            val item = answers.optJSONObject(i) ?: continue
+                            if (item.optInt("type", -1) == 1) {
+                                val data = item.optString("data").trim()
+                                if (data.isNotBlank()) return@use data
+                            }
+                        }
+                        null
+                    }
+                }.getOrNull()
+                if (!ipStr.isNullOrBlank()) {
+                    return runCatching {
+                        InetAddress.getByAddress(hostName, InetAddress.getByName(ipStr).address)
+                    }.getOrNull()
+                }
+            }
+        }
+        return runCatching {
+            val all = InetAddress.getAllByName(hostName).toList()
+            all.firstOrNull { it is Inet4Address } ?: all.firstOrNull()
+        }.getOrNull()
+    }
+
+    private class DirectIpSocketFactory(
+        private val targetIp: InetAddress
+    ) : com.jcraft.jsch.SocketFactory {
+        override fun createSocket(host: String?, port: Int): Socket {
+            return Socket().apply {
+                soTimeout = 25_000
+                tcpNoDelay = true
+                keepAlive = true
+                connect(InetSocketAddress(targetIp, port), 12_000)
+            }
+        }
+
+        override fun getInputStream(socket: Socket): InputStream = socket.getInputStream()
+        override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
+    }
+}

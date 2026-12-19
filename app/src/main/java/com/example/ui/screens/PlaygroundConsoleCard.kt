@@ -102,6 +102,9 @@ import com.example.ui.PlaygroundLogLevel
 import com.example.ui.components.card3DDepth
 import com.example.ui.components.entrance3D
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.glassPanelOverlay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -402,10 +405,14 @@ fun LiveOutputConsoleCard(
                 tiltMultiplier = 0.75f,
                 cornerRadius = 20.dp,
                 accentColor = MaterialTheme.colorScheme.secondary
-            ),
+            )
+            .glassPanelOverlay(cornerRadius = 20.dp, accentColor = MaterialTheme.colorScheme.secondary),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.92f)),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        colors = glassCardColors(
+            accent = MaterialTheme.colorScheme.secondary,
+            base = MaterialTheme.colorScheme.surfaceContainerLowest
+        ),
+        border = glassBorderStroke(accent = MaterialTheme.colorScheme.secondary)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),

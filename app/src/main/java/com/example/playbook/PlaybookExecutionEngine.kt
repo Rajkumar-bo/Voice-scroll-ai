@@ -22,7 +22,7 @@ object PlaybookExecutionEngine {
     private val engineScope = CoroutineScope(Dispatchers.Default + Job())
     private var runnerJob: Job? = null
 
-    private val _activePlaybook = MutableStateFlow<Playbook?>(SamplePlaybooks.FOOD_DELIVERY)
+    private val _activePlaybook = MutableStateFlow<Playbook?>(SamplePlaybooks.MORNING_COMMUTE_BRIEFING)
     val activePlaybook: StateFlow<Playbook?> = _activePlaybook.asStateFlow()
 
     private val _executionSpeed = MutableStateFlow(1.0f)

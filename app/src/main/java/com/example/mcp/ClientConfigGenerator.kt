@@ -202,7 +202,7 @@ object ClientConfigGenerator {
                 steps = listOf(
                     "Connect phone to PC/Mac via USB cable with USB Debugging enabled.",
                     "Run in your computer terminal: adb reverse tcp:${config.port} tcp:${config.port}",
-                    "In your MCP client, use: \"url\": \"http://localhost:${config.port}/mcp\"",
+                    "In your MCP client, use: \"url\": \"https://localhost:${config.port}/mcp\" (or enable Universal HTTPS above for zero-USB remote access)",
                     "Connects instantly with zero lag and works even with Wi-Fi turned off!"
                 ),
                 snippetLabel = "ADB Reverse Command",
@@ -261,7 +261,7 @@ object ClientConfigGenerator {
                 snippetContent = buildString {
                     append("curl -X POST \"$endpoint\" \\\n")
                     append("  -H \"Content-Type: application/json\" \\\n")
-                    if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
+                    if (endpoint.contains(".loca.lt", ignoreCase = true)) {
                         append("  -H \"bypass-tunnel-reminder: true\" \\\n")
                     }
                     if (config.authMode != AuthMode.OPEN_LAN) {
@@ -275,10 +275,10 @@ object ClientConfigGenerator {
 
     fun tunnelCommandHint(mode: TunnelMode, port: Int): String = when (mode) {
         TunnelMode.PERSISTENT_RELAY -> "Built-in 24/7 WSS reverse tunnel -> your permanent HTTPS cloud relay -> 127.0.0.1:$port"
-        TunnelMode.CLOUDFLARE -> "cloudflared tunnel run --token <YOUR_PERMANENT_TOKEN>  # Permanent Named Tunnel -> http://127.0.0.1:$port"
+        TunnelMode.CLOUDFLARE -> "cloudflared tunnel run --token <YOUR_PERMANENT_TOKEN>  # Permanent Named Tunnel -> 127.0.0.1:$port"
         TunnelMode.NGROK -> "ngrok http --url=<your-static-domain>.ngrok-free.app $port"
         TunnelMode.CUSTOM_E2E -> "tailscale funnel --bg $port  # Permanent HTTPS URL (survives restarts)"
-        TunnelMode.BUILT_IN_HTTPS -> "Temporary on-device loca.lt tunnel -> 127.0.0.1:$port (goes offline if phone stops)"
+        TunnelMode.BUILT_IN_HTTPS -> "ssh -p 443 -R0:127.0.0.1:$port free@a.pinggy.io  # Splash-free Universal HTTPS"
         TunnelMode.LOCAL_LAN -> "adb reverse tcp:$port tcp:$port"
     }
 

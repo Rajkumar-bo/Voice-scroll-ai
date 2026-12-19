@@ -67,6 +67,10 @@ import com.example.mcp.ToolParameterField
 import com.example.ui.components.card3DDepth
 import com.example.ui.components.entrance3D
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.glassInnerPanelColor
+import com.example.ui.theme.glassPanelOverlay
 import org.json.JSONObject
 
 @Composable
@@ -107,6 +111,11 @@ fun ToolParameterRunnerCard(
         }
     }
 
+    val runnerAccent = if (isDisabled || isBlockedByReadOnly) {
+        MaterialTheme.colorScheme.tertiary
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -114,17 +123,14 @@ fun ToolParameterRunnerCard(
             .card3DDepth(
                 tiltMultiplier = 0.85f,
                 cornerRadius = 20.dp,
-                accentColor = MaterialTheme.colorScheme.primary
-            ),
+                accentColor = runnerAccent
+            )
+            .glassPanelOverlay(cornerRadius = 20.dp, accentColor = runnerAccent),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)),
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isDisabled || isBlockedByReadOnly) {
-                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
-            } else {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-            }
+        colors = glassCardColors(accent = runnerAccent),
+        border = glassBorderStroke(
+            accent = runnerAccent,
+            isHighlighted = isDisabled || isBlockedByReadOnly
         )
     ) {
         Column(
@@ -275,7 +281,8 @@ fun ToolParameterRunnerCard(
                 if (fields.isEmpty()) {
                     Surface(
                         shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                        color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surfaceContainerLow),
+                        border = glassBorderStroke()
                     ) {
                         Text(
                             text = "No input parameters required — tap Run Tool to execute immediately.",
@@ -332,8 +339,8 @@ fun ToolParameterRunnerCard(
                 }
                 Surface(
                     shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    color = glassInnerPanelColor(),
+                    border = glassBorderStroke()
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
                         Row(
@@ -409,8 +416,8 @@ private fun ParameterFieldRow(
             val checked = value.equals("true", ignoreCase = true)
             Surface(
                 shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surfaceContainerLow),
+                border = glassBorderStroke()
             ) {
                 Row(
                     modifier = Modifier

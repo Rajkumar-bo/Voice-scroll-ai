@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -37,9 +38,11 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.SwipeRightAlt
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import com.example.data.TouchFeedbackDefaults
 import com.example.service.IndexedUiNode
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -71,6 +74,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -79,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.service.AccessibilityTelemetry
+import com.example.service.GestureFeedbackEngine
 import com.example.service.GesturePoint
 import com.example.service.GestureVisualEvent
 import com.example.service.GestureVisualStatus
@@ -101,9 +106,15 @@ fun DeviceScreenPreviewCard(
     gestureEvents: List<GestureVisualEvent>,
     gestureAudioEnabled: Boolean,
     gestureHapticsEnabled: Boolean,
+    gestureHapticIntensity: Float = TouchFeedbackDefaults.DEFAULT_HAPTIC_INTENSITY,
+    gestureClickFrequencyHz: Int = TouchFeedbackDefaults.DEFAULT_CLICK_FREQ_HZ,
     screenGestureOverlayEnabled: Boolean = true,
     onToggleGestureAudio: (Boolean) -> Unit,
     onToggleGestureHaptics: (Boolean) -> Unit,
+    onUpdateGestureHapticIntensity: (Float, Boolean) -> Unit = { _, _ -> },
+    onUpdateGestureClickFrequencyHz: (Int, Boolean) -> Unit = { _, _ -> },
+    onPreviewTouchFeedback: (GestureVisualType) -> Unit = {},
+    onResetTouchFeedbackDefaults: () -> Unit = {},
     onToggleScreenOverlay: (Boolean) -> Unit = {},
     onScanScreen: () -> Unit,
     onPreviewTap: (normX: Float, normY: Float) -> Unit,
@@ -120,6 +131,7 @@ fun DeviceScreenPreviewCard(
     var showOverlay by remember { mutableStateOf(true) }
     var showNodeBounds by remember { mutableStateOf(true) }
     var show3DPhoneReplica by remember { mutableStateOf(false) }
+    var showFeedbackCustomizer by remember { mutableStateOf(false) }
     val latestEvent = gestureEvents.firstOrNull()
     val hasActiveGesture = gestureEvents.any {
         it.status == GestureVisualStatus.ACTIVE ||
@@ -303,6 +315,41 @@ fun DeviceScreenPreviewCard(
                     },
                     label = { Text("3D Phone Replica", style = MaterialTheme.typography.labelMedium) }
                 )
+                FilterChip(
+                    selected = showFeedbackCustomizer,
+                    onClick = { showFeedbackCustomizer = !showFeedbackCustomizer },
+                    modifier = Modifier
+                        .press3D()
+                        .testTag("toggle_feedback_customizer_chip"),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Customize haptic intensity and click pitch",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "${(gestureHapticIntensity * 100).toInt()}% • ${gestureClickFrequencyHz}Hz",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                )
+            }
+
+            AnimatedVisibility(visible = showFeedbackCustomizer) {
+                TouchFeedbackCustomizerCard(
+                    gestureAudioEnabled = gestureAudioEnabled,
+                    gestureHapticsEnabled = gestureHapticsEnabled,
+                    hapticIntensity = gestureHapticIntensity,
+                    clickFrequencyHz = gestureClickFrequencyHz,
+                    onToggleGestureAudio = onToggleGestureAudio,
+                    onToggleGestureHaptics = onToggleGestureHaptics,
+                    onUpdateHapticIntensity = onUpdateGestureHapticIntensity,
+                    onUpdateClickFrequencyHz = onUpdateGestureClickFrequencyHz,
+                    onPreviewFeedback = onPreviewTouchFeedback,
+                    onResetDefaults = onResetTouchFeedbackDefaults
+                )
             }
 
             // Centered 3D Device Screen Preview Canvas + Live Gesture Overlay
@@ -326,6 +373,8 @@ fun DeviceScreenPreviewCard(
                         activeThoughtText = latestEvent?.label,
                         autoOrbitEnabled = true,
                         depthExtrusionMultiplier = 1.6f,
+                        gestureAudioEnabled = gestureAudioEnabled,
+                        gestureHapticsEnabled = gestureHapticsEnabled,
                         onTapScreenNormalized = onPreviewTap,
                         onSwipeScreenNormalized = onPreviewSwipe,
                         modifier = Modifier.fillMaxSize()
@@ -343,6 +392,8 @@ fun DeviceScreenPreviewCard(
                     gestureEvents = gestureEvents,
                     showGestureOverlay = showOverlay,
                     showNodeBounds = showNodeBounds,
+                    gestureAudioEnabled = gestureAudioEnabled,
+                    gestureHapticsEnabled = gestureHapticsEnabled,
                     onTapNormalized = onPreviewTap,
                     onSwipeNormalized = onPreviewSwipe,
                     modifier = Modifier
@@ -706,10 +757,13 @@ fun DeviceScreenPreviewCanvas(
     showGestureOverlay: Boolean = true,
     showNodeBounds: Boolean = true,
     selectedNodeRefId: String? = null,
+    gestureAudioEnabled: Boolean = true,
+    gestureHapticsEnabled: Boolean = true,
     onTapNormalized: ((Float, Float) -> Unit)? = null,
     onSwipeNormalized: ((Float, Float, Float, Float) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val screenW = remember(snapshot, telemetry, gestureEvents) {
         (snapshot?.screenWidth?.takeIf { it > 0 }
             ?: telemetry.screenWidth.takeIf { it > 0 }
@@ -724,18 +778,36 @@ fun DeviceScreenPreviewCanvas(
     }
     val deviceAspect = (screenW / screenH).coerceIn(0.42f, 0.72f)
 
-    // 60fps animation clock that runs ONLY while gestures are active/fading (zero idle CPU)
+    // Synthesize subtle tactile + acoustic feedback if a remote/external gesture arrives on mirror
+    LaunchedEffect(gestureEvents.firstOrNull()?.id, gestureAudioEnabled, gestureHapticsEnabled) {
+        val newest = gestureEvents.firstOrNull() ?: return@LaunchedEffect
+        if (newest.status == GestureVisualStatus.ACTIVE) {
+            GestureFeedbackEngine.playForVisualEventOnce(
+                context = context,
+                event = newest,
+                audioEnabled = gestureAudioEnabled,
+                hapticsEnabled = gestureHapticsEnabled
+            )
+        }
+    }
+
+    // Live interactive touch/drag particle trail & ripple field
+    val particleField = remember { GestureParticleField(maxParticles = 96, maxRipples = 14) }
+    val particleWake = particleField.wakeSignal
+
+    // 60fps animation clock that runs ONLY while gestures or touch particles are alive (zero idle CPU)
     var frameNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(gestureEvents, showGestureOverlay) {
-        if (!showGestureOverlay || gestureEvents.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(gestureEvents, showGestureOverlay, particleWake) {
         while (true) {
             val now = System.currentTimeMillis()
             frameNowMs = now
-            val anyAlive = gestureEvents.any { evt ->
+            particleField.pruneExpired(now)
+            val anyGestureAlive = showGestureOverlay && gestureEvents.any { evt ->
                 evt.status == GestureVisualStatus.ACTIVE ||
                     (now - evt.startedAtMs) < (evt.durationMs + GESTURE_FADE_TAIL_MS)
             }
-            if (!anyAlive) break
+            val anyParticleAlive = particleField.hasAlive(now)
+            if (!anyGestureAlive && !anyParticleAlive) break
             withFrameNanos { }
         }
     }
@@ -784,26 +856,67 @@ fun DeviceScreenPreviewCanvas(
                 .semantics {
                     contentDescription = "Interactive device screen preview with real-time gesture overlay"
                 }
-                .pointerInput(onTapNormalized, onSwipeNormalized) {
-                    if (onTapNormalized == null && onSwipeNormalized == null) return@pointerInput
+                .pointerInput(
+                    onTapNormalized,
+                    onSwipeNormalized,
+                    gestureAudioEnabled,
+                    gestureHapticsEnabled,
+                    primaryColor,
+                    secondaryColor,
+                    tertiaryColor
+                ) {
                     val slop = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val startPos = down.position
                         var lastPos = startPos
+                        var prevPos = startPos
                         var isSwiping = false
                         liveDragStart = startPos
                         liveDragCurrent = startPos
+                        GestureFeedbackEngine.playScreenMirrorTouchDown(
+                            context = context,
+                            audioEnabled = gestureAudioEnabled,
+                            hapticsEnabled = gestureHapticsEnabled
+                        )
+                        particleField.emitSubtleRipple(
+                            x = startPos.x,
+                            y = startPos.y,
+                            color = primaryColor,
+                            maxRippleRadius = 46f,
+                            perspectiveAspect = 0.86f
+                        )
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             lastPos = change.position
+                            val stepDx = lastPos.x - prevPos.x
+                            val stepDy = lastPos.y - prevPos.y
                             liveDragCurrent = lastPos
                             val distSoFar = hypot(lastPos.x - startPos.x, lastPos.y - startPos.y)
                             if (distSoFar > slop) {
                                 isSwiping = true
-                                change.consume()
+                                if (onSwipeNormalized != null) {
+                                    change.consume()
+                                }
+                                if (hypot(stepDx, stepDy) > 2f) {
+                                    particleField.emitTrailSparks(
+                                        x = lastPos.x,
+                                        y = lastPos.y,
+                                        dx = stepDx,
+                                        dy = stepDy,
+                                        color = secondaryColor,
+                                        secondaryColor = primaryColor,
+                                        count = 3
+                                    )
+                                    GestureFeedbackEngine.playScreenMirrorDragTick(
+                                        context = context,
+                                        audioEnabled = gestureAudioEnabled,
+                                        hapticsEnabled = gestureHapticsEnabled
+                                    )
+                                }
                             }
+                            prevPos = lastPos
                             if (!change.pressed) break
                         }
                         val w = size.width.coerceAtLeast(1).toFloat()
@@ -812,18 +925,54 @@ fun DeviceScreenPreviewCanvas(
                         val dy = lastPos.y - startPos.y
                         val distPx = hypot(dx, dy)
                         val swipeThresholdPx = maxOf(slop * 1.4f, 18.dp.toPx())
-                        if (isSwiping && distPx >= swipeThresholdPx && onSwipeNormalized != null) {
-                            onSwipeNormalized(
-                                (startPos.x / w).coerceIn(0.02f, 0.98f),
-                                (startPos.y / h).coerceIn(0.02f, 0.98f),
-                                (lastPos.x / w).coerceIn(0.02f, 0.98f),
-                                (lastPos.y / h).coerceIn(0.02f, 0.98f)
+                        if (isSwiping && distPx >= swipeThresholdPx) {
+                            particleField.emitTapBurst(
+                                x = lastPos.x,
+                                y = lastPos.y,
+                                color = secondaryColor,
+                                secondaryColor = tertiaryColor,
+                                maxRippleRadius = (minOf(w, h) * 0.20f).coerceIn(40f, 84f),
+                                sparkCount = 12,
+                                perspectiveAspect = 0.88f
                             )
-                        } else if (onTapNormalized != null) {
-                            onTapNormalized(
-                                (startPos.x / w).coerceIn(0.02f, 0.98f),
-                                (startPos.y / h).coerceIn(0.02f, 0.98f)
+                            if (onSwipeNormalized != null) {
+                                onSwipeNormalized(
+                                    (startPos.x / w).coerceIn(0.02f, 0.98f),
+                                    (startPos.y / h).coerceIn(0.02f, 0.98f),
+                                    (lastPos.x / w).coerceIn(0.02f, 0.98f),
+                                    (lastPos.y / h).coerceIn(0.02f, 0.98f)
+                                )
+                            } else {
+                                GestureFeedbackEngine.playGestureFeedback(
+                                    context = context,
+                                    type = GestureVisualType.SWIPE,
+                                    audioEnabled = gestureAudioEnabled,
+                                    hapticsEnabled = gestureHapticsEnabled
+                                )
+                            }
+                        } else if (!isSwiping) {
+                            particleField.emitTapBurst(
+                                x = startPos.x,
+                                y = startPos.y,
+                                color = primaryColor,
+                                secondaryColor = tertiaryColor,
+                                maxRippleRadius = (minOf(w, h) * 0.24f).coerceIn(48f, 102f),
+                                sparkCount = 18,
+                                perspectiveAspect = 0.88f
                             )
+                            if (onTapNormalized != null) {
+                                onTapNormalized(
+                                    (startPos.x / w).coerceIn(0.02f, 0.98f),
+                                    (startPos.y / h).coerceIn(0.02f, 0.98f)
+                                )
+                            } else {
+                                GestureFeedbackEngine.playGestureFeedback(
+                                    context = context,
+                                    type = GestureVisualType.TAP,
+                                    audioEnabled = gestureAudioEnabled,
+                                    hapticsEnabled = gestureHapticsEnabled
+                                )
+                            }
                         }
                         liveDragStart = null
                         liveDragCurrent = null
@@ -967,6 +1116,12 @@ fun DeviceScreenPreviewCanvas(
                         )
                     }
                 }
+
+                // 6. Live Interactive User Touch/Drag Glowing Particle Trails & Ripples
+                drawInteractiveGestureField(
+                    field = particleField,
+                    nowMs = frameNowMs
+                )
             }
 
             // Subtle corner hint when no nodes and no gestures yet
@@ -1012,6 +1167,7 @@ private fun DrawScope.drawGestureVisualEvent(
         y = (pt.y / sh).coerceIn(0f, 1f) * size.height
     )
 
+    val eventSeed = event.id.hashCode()
     when (event.type) {
         GestureVisualType.TAP,
         GestureVisualType.NODE_CLICK -> {
@@ -1025,6 +1181,16 @@ private fun DrawScope.drawGestureVisualEvent(
                 coreColor = highlightColor,
                 ringCount = 3,
                 maxRadius = size.minDimension * 0.22f
+            )
+            draw2DGlowingParticleBurst(
+                seed = eventSeed,
+                center = center,
+                progress = motionProgress,
+                fadeAlpha = fadeAlpha,
+                color = accentColor,
+                coreColor = Color.White,
+                maxRadius = size.minDimension * 0.22f,
+                sparkCount = 14
             )
         }
 
@@ -1050,6 +1216,16 @@ private fun DrawScope.drawGestureVisualEvent(
                     coreColor = highlightColor,
                     ringCount = 3,
                     maxRadius = size.minDimension * 0.27f
+                )
+                draw2DGlowingParticleBurst(
+                    seed = eventSeed + 23,
+                    center = center,
+                    progress = secondBeat,
+                    fadeAlpha = fadeAlpha,
+                    color = accentColor,
+                    coreColor = Color.White,
+                    maxRadius = size.minDimension * 0.27f,
+                    sparkCount = 18
                 )
             }
         }
@@ -1085,6 +1261,16 @@ private fun DrawScope.drawGestureVisualEvent(
                 color = highlightColor.copy(alpha = 0.9f * fadeAlpha),
                 radius = 5.5f,
                 center = center
+            )
+            draw2DGlowingParticleBurst(
+                seed = eventSeed,
+                center = center,
+                progress = motionProgress,
+                fadeAlpha = fadeAlpha,
+                color = accentColor,
+                coreColor = Color.White,
+                maxRadius = size.minDimension * 0.24f,
+                sparkCount = 12
             )
         }
 
@@ -1132,7 +1318,8 @@ private fun DrawScope.drawGestureVisualEvent(
                 reachedEnd = moveProg >= 0.98f,
                 fadeAlpha = fadeAlpha,
                 color = accentColor,
-                coreColor = highlightColor
+                coreColor = highlightColor,
+                sparkSeed = eventSeed
             )
         }
 
@@ -1157,7 +1344,8 @@ private fun DrawScope.drawGestureVisualEvent(
                     reachedEnd = motionProgress >= 0.98f,
                     fadeAlpha = fadeAlpha,
                     color = accentColor,
-                    coreColor = highlightColor
+                    coreColor = highlightColor,
+                    sparkSeed = eventSeed + heads.size * 37
                 )
             }
             if (heads.size == 2) {
@@ -1305,7 +1493,8 @@ private fun DrawScope.drawAnimatedTrajectory(
     reachedEnd: Boolean,
     fadeAlpha: Float,
     color: Color,
-    coreColor: Color
+    coreColor: Color,
+    sparkSeed: Int = 7
 ) {
     // Faint destination guide line
     drawLine(
@@ -1340,6 +1529,17 @@ private fun DrawScope.drawAnimatedTrajectory(
         end = head,
         strokeWidth = 3.2f,
         cap = StrokeCap.Round
+    )
+
+    // Glowing ember wake trailing behind the moving comet head
+    draw2DGlowingTrailSparks(
+        seed = sparkSeed,
+        start = start,
+        head = head,
+        fadeAlpha = fadeAlpha,
+        color = color,
+        coreColor = Color.White,
+        sparkCount = 14
     )
 
     // Start anchor ring
@@ -1379,13 +1579,23 @@ private fun DrawScope.drawAnimatedTrajectory(
         center = head
     )
 
-    // Landing ring once the swipe reaches its target
+    // Landing ring & burst once the swipe reaches its target
     if (reachedEnd) {
         drawCircle(
             color = color.copy(alpha = 0.65f * fadeAlpha),
             radius = 14f,
             center = end,
             style = Stroke(width = 2.2f)
+        )
+        draw2DGlowingParticleBurst(
+            seed = sparkSeed + 19,
+            center = end,
+            progress = 0.72f,
+            fadeAlpha = fadeAlpha * 0.85f,
+            color = color,
+            coreColor = Color.White,
+            maxRadius = 28f,
+            sparkCount = 8
         )
     }
 }

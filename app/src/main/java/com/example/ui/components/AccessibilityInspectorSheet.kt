@@ -354,6 +354,8 @@ fun AccessibilityInspectorSheet(
                         showGestureOverlay = true,
                         showNodeBounds = true,
                         selectedNodeRefId = selectedNodeRefId,
+                        gestureAudioEnabled = gestureAudioEnabled,
+                        gestureHapticsEnabled = gestureHapticsEnabled,
                         onTapNormalized = onPreviewTap,
                         onSwipeNormalized = onPreviewSwipe,
                         modifier = Modifier

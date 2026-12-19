@@ -15,7 +15,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -32,7 +31,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.ui.components.LocalTilt3D
-import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -47,14 +45,12 @@ private data class FlowchartProjected(
 )
 
 private fun rotateFlowchart3D(v: FlowchartVec3, pitch: Float, roll: Float): FlowchartVec3 {
-    // 1. Pitch around X
     val cosX = cos(pitch)
     val sinX = sin(pitch)
     val y1 = v.y * cosX - v.z * sinX
     val z1 = v.y * sinX + v.z * cosX
     val x1 = v.x
 
-    // 2. Roll around Y
     val cosY = cos(roll)
     val sinY = sin(roll)
     val x2 = x1 * cosY + z1 * sinY
@@ -69,7 +65,7 @@ private fun projectFlowchart(
     cx: Float,
     cy: Float,
     viewScale: Float,
-    cameraDist: Float = 4.0f
+    cameraDist: Float = 4.2f
 ): FlowchartProjected {
     val depth = (cameraDist - v.z).coerceAtLeast(0.4f)
     val factor = cameraDist / depth
@@ -83,8 +79,9 @@ private fun projectFlowchart(
 }
 
 /**
- * Interactive 3D Perspective Flowchart Canvas rendering automation playbooks
- * with 3D elevation, animated energy transmission pulses, and node status halos.
+ * Interactive 3D Perspective Flowchart Canvas rendering multi-app automation playbooks
+ * with extruded 3D node slabs, curved glowing Bezier cables, racing energy pulses,
+ * depth sorting, and app badge labels.
  */
 @Composable
 fun Playbook3DFlowchartCanvas(
@@ -97,11 +94,11 @@ fun Playbook3DFlowchartCanvas(
     val globalTilt = LocalTilt3D.current
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
-    val tertiaryColor = MaterialTheme.colorScheme.tertiary
     val errorColor = MaterialTheme.colorScheme.error
+    val playbookAccent = remember(playbook.accentColorHex) { Color(playbook.accentColorHex) }
 
-    var userPitch by remember { mutableFloatStateOf(0.42f) }
-    var userRoll by remember { mutableFloatStateOf(-0.25f) }
+    var userPitch by remember { mutableFloatStateOf(0.40f) }
+    var userRoll by remember { mutableFloatStateOf(-0.18f) }
     val smoothPitch by androidx.compose.animation.core.animateFloatAsState(
         targetValue = userPitch,
         animationSpec = androidx.compose.animation.core.spring(
@@ -124,16 +121,16 @@ fun Playbook3DFlowchartCanvas(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = LinearEasing),
+            animation = tween(durationMillis = 2000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "pulse_phase"
     )
     val orbitDrift by infiniteTransition.animateFloat(
-        initialValue = -0.08f,
-        targetValue = 0.08f,
+        initialValue = -0.10f,
+        targetValue = 0.10f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 8000, easing = LinearEasing),
+            animation = tween(durationMillis = 7600, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "orbit_drift"
@@ -154,19 +151,28 @@ fun Playbook3DFlowchartCanvas(
             isAntiAlias = true
         }
     }
+    val appBadgePaint = remember {
+        android.graphics.Paint().apply {
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+            isAntiAlias = true
+        }
+    }
 
     Box(
         modifier = modifier
             .pointerInput(Unit) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
-                    userRoll = (userRoll + dragAmount.x / size.width * 1.8f).coerceIn(-0.85f, 0.85f)
-                    userPitch = (userPitch - dragAmount.y / size.height * 1.8f).coerceIn(-0.2f, 0.85f)
+                    val w = size.width.coerceAtLeast(1)
+                    val h = size.height.coerceAtLeast(1)
+                    userRoll = (userRoll + dragAmount.x / w * 1.8f).coerceIn(-0.85f, 0.85f)
+                    userPitch = (userPitch - dragAmount.y / h * 1.8f).coerceIn(-0.2f, 0.85f)
                 }
             }
             .pointerInput(playbook) {
                 detectTapGestures { tapOffset ->
-                    val clicked = projectedNodesMap.entries.firstOrNull { (_, rect) ->
+                    // Reverse order matches front-to-back hit priority
+                    val clicked = projectedNodesMap.entries.toList().asReversed().firstOrNull { (_, rect) ->
                         tapOffset.x in rect.left..rect.right && tapOffset.y in rect.top..rect.bottom
                     }
                     if (clicked != null) {
@@ -181,21 +187,23 @@ fun Playbook3DFlowchartCanvas(
 
             val cx = size.width / 2f
             val cy = size.height / 2f
-            val viewScale = size.width / 520f
+            val maxNodeSpan = if (playbook.nodes.size >= 6) 560f else 510f
+            val viewScale = minOf(size.width / maxNodeSpan, size.height / 470f).coerceAtLeast(0.45f)
 
             val effectivePitch = (smoothPitch + globalTilt.pitch * 0.25f).coerceIn(-0.25f, 0.9f)
             val effectiveRoll = (smoothRoll + globalTilt.roll * 0.25f + if (autoOrbitEnabled) orbitDrift else 0f).coerceIn(-0.95f, 0.95f)
 
             // 1. Draw 3D Isometric Neon Grid Floor
-            val gridSpan = 280f
-            val gridStep = 45f
-            val gridZ = -45f
+            val gridSpan = 260f
+            val gridStep = 52f
+            val gridZ = -48f
+            val gridColor = playbookAccent.copy(alpha = 0.14f)
             for (gx in -gridSpan.toInt()..gridSpan.toInt() step gridStep.toInt()) {
                 val p1 = projectFlowchart(rotateFlowchart3D(FlowchartVec3(gx.toFloat(), -gridSpan, gridZ), effectivePitch, effectiveRoll), cx, cy, viewScale)
                 val p2 = projectFlowchart(rotateFlowchart3D(FlowchartVec3(gx.toFloat(), gridSpan, gridZ), effectivePitch, effectiveRoll), cx, cy, viewScale)
                 if (p1.isVisible && p2.isVisible) {
                     drawLine(
-                        color = Color(0xFF1E293B).copy(alpha = 0.45f),
+                        color = gridColor,
                         start = Offset(p1.x, p1.y),
                         end = Offset(p2.x, p2.y),
                         strokeWidth = 1.dp.toPx()
@@ -207,7 +215,7 @@ fun Playbook3DFlowchartCanvas(
                 val p2 = projectFlowchart(rotateFlowchart3D(FlowchartVec3(gridSpan, gy.toFloat(), gridZ), effectivePitch, effectiveRoll), cx, cy, viewScale)
                 if (p1.isVisible && p2.isVisible) {
                     drawLine(
-                        color = Color(0xFF1E293B).copy(alpha = 0.45f),
+                        color = gridColor,
                         start = Offset(p1.x, p1.y),
                         end = Offset(p2.x, p2.y),
                         strokeWidth = 1.dp.toPx()
@@ -217,7 +225,7 @@ fun Playbook3DFlowchartCanvas(
 
             // 2. Project all nodes
             val nodeProjectedMap = mutableMapOf<String, FlowchartProjected>()
-            val hitRects = mutableMapOf<String, RectFSimple>()
+            val hitRects = linkedMapOf<String, RectFSimple>()
 
             playbook.nodes.forEach { node ->
                 val v = FlowchartVec3(node.posX, node.posY, node.posZ)
@@ -225,68 +233,101 @@ fun Playbook3DFlowchartCanvas(
                 nodeProjectedMap[node.id] = p
             }
 
-            // 3. Draw 3D Connectors / Animated Cable Pulses between nodes
-            playbook.edges.forEach { edge ->
-                val fromP = nodeProjectedMap[edge.fromNodeId] ?: return@forEach
-                val toP = nodeProjectedMap[edge.toNodeId] ?: return@forEach
-                if (!fromP.isVisible || !toP.isVisible) return@forEach
+            // 3. Draw vertical grounding laser pins from each 3D node down to the grid floor
+            playbook.nodes.forEach { node ->
+                val topP = nodeProjectedMap[node.id] ?: return@forEach
+                val floorP = projectFlowchart(
+                    rotateFlowchart3D(FlowchartVec3(node.posX, node.posY, gridZ), effectivePitch, effectiveRoll),
+                    cx, cy, viewScale
+                )
+                if (topP.isVisible && floorP.isVisible) {
+                    drawLine(
+                        color = playbookAccent.copy(alpha = 0.22f),
+                        start = Offset(topP.x, topP.y),
+                        end = Offset(floorP.x, floorP.y),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                    drawCircle(
+                        color = playbookAccent.copy(alpha = 0.42f),
+                        radius = 2.6.dp.toPx() * floorP.scale,
+                        center = Offset(floorP.x, floorP.y)
+                    )
+                }
+            }
+
+            // 4. Draw Curved 3D Bezier Connectors + Dual Racing Energy Pulses
+            playbook.edges.forEachIndexed { edgeIdx, edge ->
+                val fromP = nodeProjectedMap[edge.fromNodeId] ?: return@forEachIndexed
+                val toP = nodeProjectedMap[edge.toNodeId] ?: return@forEachIndexed
+                if (!fromP.isVisible || !toP.isVisible) return@forEachIndexed
 
                 val fromNode = playbook.nodes.firstOrNull { it.id == edge.fromNodeId }
                 val toNode = playbook.nodes.firstOrNull { it.id == edge.toNodeId }
 
                 val cableColor = when {
                     toNode?.status == PlaybookNodeStatus.RUNNING -> secondaryColor
-                    fromNode?.status == PlaybookNodeStatus.SUCCESS -> primaryColor
-                    else -> Color(0xFF475569)
+                    fromNode?.status == PlaybookNodeStatus.SUCCESS -> Color(0xFF10B981)
+                    else -> playbookAccent
                 }
 
-                // Bezier arc between 3D points
+                // Curved Bezier arc arched upward in viewport space for volumetric look
                 val midX = (fromP.x + toP.x) / 2f
-                val midY = (fromP.y + toP.y) / 2f - 24f * fromP.scale
+                val midY = (fromP.y + toP.y) / 2f - 28f * ((fromP.scale + toP.scale) * 0.5f)
                 val cablePath = Path().apply {
                     moveTo(fromP.x, fromP.y)
                     quadraticTo(midX, midY, toP.x, toP.y)
                 }
 
-                drawLine(
-                    color = cableColor.copy(alpha = 0.65f),
-                    start = Offset(fromP.x, fromP.y),
-                    end = Offset(toP.x, toP.y),
-                    strokeWidth = 2.dp.toPx() * fromP.scale,
-                    cap = StrokeCap.Round
+                // Outer glow bloom cable
+                drawPath(
+                    path = cablePath,
+                    color = cableColor.copy(alpha = if (toNode?.status == PlaybookNodeStatus.RUNNING) 0.40f else 0.22f),
+                    style = Stroke(width = 6.dp.toPx() * fromP.scale, cap = StrokeCap.Round)
+                )
+                // Crisp inner cable core
+                drawPath(
+                    path = cablePath,
+                    color = cableColor.copy(alpha = 0.85f),
+                    style = Stroke(width = 2.dp.toPx() * fromP.scale, cap = StrokeCap.Round)
                 )
 
-                // Energy particle traveling along wire
-                val progress = pulsePhase
-                val pulseX = (1 - progress) * (1 - progress) * fromP.x + 2 * (1 - progress) * progress * midX + progress * progress * toP.x
-                val pulseY = (1 - progress) * (1 - progress) * fromP.y + 2 * (1 - progress) * progress * midY + progress * progress * toP.y
+                // Dual staggered energy particles racing along curved Bezier edge
+                for (bead in 0..1) {
+                    val t = (pulsePhase + edgeIdx * 0.17f + bead * 0.5f) % 1f
+                    val inv = 1f - t
+                    val px = inv * inv * fromP.x + 2f * inv * t * midX + t * t * toP.x
+                    val py = inv * inv * fromP.y + 2f * inv * t * midY + t * t * toP.y
+                    val pScale = fromP.scale + (toP.scale - fromP.scale) * t
 
-                drawCircle(
-                    color = Color.White,
-                    radius = 3.5.dp.toPx() * fromP.scale,
-                    center = Offset(pulseX, pulseY)
-                )
-                drawCircle(
-                    color = secondaryColor.copy(alpha = 0.65f),
-                    radius = 7.dp.toPx() * fromP.scale,
-                    center = Offset(pulseX, pulseY)
-                )
+                    drawCircle(
+                        color = cableColor.copy(alpha = 0.48f),
+                        radius = (if (bead == 0) 7.5.dp else 5.dp).toPx() * pScale,
+                        center = Offset(px, py)
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = if (bead == 0) 0.96f else 0.72f),
+                        radius = (if (bead == 0) 3.dp else 2.dp).toPx() * pScale,
+                        center = Offset(px, py)
+                    )
+                }
             }
 
-            // 4. Draw Floating 3D Node Cards
-            playbook.nodes.forEach { node ->
-                val proj = nodeProjectedMap[node.id] ?: return@forEach
-                if (!proj.isVisible) return@forEach
+            // 5. Depth-sorted Floating Extruded 3D Node Cards (back to front)
+            val sortedNodes = playbook.nodes
+                .mapNotNull { node -> nodeProjectedMap[node.id]?.takeIf { it.isVisible }?.let { node to it } }
+                .sortedBy { it.second.z }
 
+            sortedNodes.forEach { (node, proj) ->
                 val isSelected = node.id == selectedNodeId
                 val isRunning = node.status == PlaybookNodeStatus.RUNNING
                 val isSuccess = node.status == PlaybookNodeStatus.SUCCESS
                 val isFailed = node.status == PlaybookNodeStatus.FAILED
 
-                val nodeW = 120.dp.toPx() * proj.scale
-                val nodeH = 50.dp.toPx() * proj.scale
+                val nodeW = 122.dp.toPx() * proj.scale
+                val nodeH = 54.dp.toPx() * proj.scale
                 val nLeft = proj.x - nodeW / 2f
                 val nTop = proj.y - nodeH / 2f
+                val cornerPx = 10.dp.toPx() * proj.scale
 
                 hitRects[node.id] = RectFSimple(nLeft, nTop, nLeft + nodeW, nTop + nodeH)
 
@@ -295,69 +336,91 @@ fun Playbook3DFlowchartCanvas(
                     isSuccess -> Color(0xFF10B981)
                     isFailed -> errorColor
                     isSelected -> primaryColor
-                    else -> Color(0xFF64748B)
+                    else -> playbookAccent
                 }
 
-                // Shadow
+                // Soft grounded shadow
                 drawRoundRect(
-                    color = Color.Black.copy(alpha = 0.4f),
-                    topLeft = Offset(nLeft + 4.dp.toPx(), nTop + 6.dp.toPx()),
+                    color = Color.Black.copy(alpha = 0.44f),
+                    topLeft = Offset(nLeft + 4.dp.toPx(), nTop + 8.dp.toPx()),
                     size = Size(nodeW, nodeH),
-                    cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                    cornerRadius = CornerRadius(cornerPx, cornerPx)
                 )
 
-                // Card body
+                // Extruded 3D slab underside thickness
+                val slabDepth = 4.5.dp.toPx() * proj.scale
+                drawRoundRect(
+                    color = nodeAccent.copy(alpha = 0.34f),
+                    topLeft = Offset(nLeft, nTop + slabDepth),
+                    size = Size(nodeW, nodeH),
+                    cornerRadius = CornerRadius(cornerPx, cornerPx)
+                )
+
+                // Main glassy 3D card body
                 drawRoundRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            Color(0xFF0F172A).copy(alpha = 0.92f),
-                            Color(0xFF1E293B).copy(alpha = 0.94f)
+                            Color(0xFF0F172A).copy(alpha = 0.94f),
+                            Color(0xFF1E293B).copy(alpha = 0.96f)
                         ),
                         startY = nTop,
                         endY = nTop + nodeH
                     ),
                     topLeft = Offset(nLeft, nTop),
                     size = Size(nodeW, nodeH),
-                    cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                    cornerRadius = CornerRadius(cornerPx, cornerPx)
                 )
 
-                // Border glow
+                // Accent rim glow
                 drawRoundRect(
-                    color = nodeAccent.copy(alpha = if (isRunning || isSelected) 0.95f else 0.5f),
+                    color = nodeAccent.copy(alpha = if (isRunning || isSelected || isSuccess) 0.96f else 0.58f),
                     topLeft = Offset(nLeft, nTop),
                     size = Size(nodeW, nodeH),
-                    cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx()),
-                    style = Stroke(width = (if (isRunning || isSelected) 2.2.dp else 1.dp).toPx())
+                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                    style = Stroke(width = (if (isRunning || isSelected) 2.2.dp else 1.1.dp).toPx())
                 )
 
-                // Pulsing halo if running
+                // Expanding concentric halo rings when running
                 if (isRunning) {
-                    val haloR = (nodeW * 0.65f) * (1f + pulsePhase * 0.25f)
-                    drawCircle(
-                        color = secondaryColor.copy(alpha = (1f - pulsePhase) * 0.75f),
-                        radius = haloR,
-                        center = Offset(proj.x, proj.y),
-                        style = Stroke(width = 2.dp.toPx())
-                    )
+                    for (rIdx in 0..1) {
+                        val rp = (pulsePhase + rIdx * 0.42f) % 1f
+                        val haloR = (nodeW * 0.52f) * (1f + rp * 0.45f)
+                        drawCircle(
+                            color = secondaryColor.copy(alpha = (1f - rp) * 0.72f),
+                            radius = haloR,
+                            center = Offset(proj.x, proj.y),
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                    }
                 }
 
                 // Native canvas labels (reusing Paint instances — zero GC churn!)
                 drawContext.canvas.nativeCanvas.apply {
+                    val badgeLabel = node.targetAppLabel.ifBlank { node.type.displayName }.take(12).uppercase()
+                    val padX = 8.dp.toPx() * proj.scale
+
+                    appBadgePaint.color = android.graphics.Color.rgb(
+                        (nodeAccent.red * 255).toInt(),
+                        (nodeAccent.green * 255).toInt(),
+                        (nodeAccent.blue * 255).toInt()
+                    )
+                    appBadgePaint.textSize = (7.2f * proj.scale).coerceIn(6.5f, 10f) * density
+                    drawText(badgeLabel, nLeft + padX, nTop + 13.dp.toPx() * proj.scale, appBadgePaint)
+
                     titlePaint.color = if (isRunning) android.graphics.Color.CYAN else android.graphics.Color.WHITE
-                    titlePaint.textSize = (9.5f * proj.scale).coerceIn(8f, 13f) * density
-                    subPaint.textSize = (8f * proj.scale).coerceIn(7f, 11f) * density
+                    titlePaint.textSize = (9.2f * proj.scale).coerceIn(7.8f, 12.5f) * density
+                    val title = if (node.title.length > 16) node.title.take(14) + "…" else node.title
+                    drawText(title, nLeft + padX, nTop + 28.dp.toPx() * proj.scale, titlePaint)
 
-                    val title = if (node.title.length > 15) node.title.take(13) + "…" else node.title
-                    drawText(title, nLeft + 8.dp.toPx() * proj.scale, nTop + 18.dp.toPx() * proj.scale, titlePaint)
-
+                    subPaint.textSize = (7.6f * proj.scale).coerceIn(6.8f, 10.5f) * density
                     val statusLabel = when (node.status) {
                         PlaybookNodeStatus.RUNNING -> "● RUNNING"
                         PlaybookNodeStatus.SUCCESS -> "✓ DONE"
                         PlaybookNodeStatus.FAILED -> "✗ ERROR"
                         PlaybookNodeStatus.PENDING -> "⏳ PENDING"
-                        else -> node.type.displayName.take(14)
+                        else -> node.type.displayName.take(15)
                     }
-                    drawText(statusLabel, nLeft + 8.dp.toPx() * proj.scale, nTop + 34.dp.toPx() * proj.scale, subPaint)
+                    drawText(statusLabel, nLeft + padX, nTop + 43.dp.toPx() * proj.scale, subPaint)
                 }
             }
 

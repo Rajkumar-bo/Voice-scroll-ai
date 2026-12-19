@@ -88,6 +88,13 @@ import com.example.data.ToolCallTrace
 import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.IconButtonDefaults
+import com.example.ai.ParsedSpeechIntent
+import com.example.service.AgentVoiceConsoleState
+import com.example.ui.components.AgentSpeechIntentHud
 import com.example.ui.components.AiNeural3DSphere
 import com.example.ui.components.Emoji3DAnimated
 import com.example.ui.components.Icon3DAnimated
@@ -97,6 +104,11 @@ import com.example.ui.components.entrance3D
 import com.example.ui.components.floating3D
 import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassCardContainerColor
+import com.example.ui.theme.glassChromeContainerColor
+import com.example.ui.theme.glassInnerPanelColor
+import com.example.ui.theme.glassPanelOverlay
 
 private val QUICK_PROMPTS = listOf(
     "Check my device info & battery",
@@ -125,6 +137,11 @@ fun AiAgentScreen(
     gestureMacros: List<GestureMacro> = emptyList(),
     onOpenGestureRecorder: () -> Unit = {},
     onRunGestureMacro: (GestureMacro) -> Unit = {},
+    voiceState: AgentVoiceConsoleState = AgentVoiceConsoleState(),
+    onToggleVoiceListening: () -> Unit = {},
+    onToggleVoiceAutoExecute: (Boolean) -> Unit = {},
+    onDispatchParsedIntent: (ParsedSpeechIntent) -> Unit = {},
+    onDismissParsedIntent: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -225,8 +242,8 @@ fun AiAgentScreen(
         ) {
             // Provider Switcher Header
             Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                color = glassChromeContainerColor(),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier
@@ -460,15 +477,20 @@ fun AiAgentScreen(
                                 .fillMaxWidth()
                                 .testTag("agent_claude_nokey_banner"),
                             color = if (httpsEndpoint != null) {
-                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                                glassInnerPanelColor(
+                                    base = MaterialTheme.colorScheme.secondaryContainer,
+                                    accent = MaterialTheme.colorScheme.secondary
+                                )
                             } else {
-                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                                glassInnerPanelColor(
+                                    base = MaterialTheme.colorScheme.errorContainer,
+                                    accent = MaterialTheme.colorScheme.error
+                                )
                             },
                             shape = MaterialTheme.shapes.medium,
-                            border = BorderStroke(
-                                1.dp,
-                                if (httpsEndpoint != null) MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
-                                else MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                            border = glassBorderStroke(
+                                accent = if (httpsEndpoint != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+                                isHighlighted = true
                             )
                         ) {
                             Column(
@@ -593,6 +615,19 @@ fun AiAgentScreen(
                 }
             }
 
+            // Real-Time Speech-to-Intent HUD
+            AgentSpeechIntentHud(
+                voiceState = voiceState,
+                isAgentBusy = isBusy,
+                onToggleAutoExecute = onToggleVoiceAutoExecute,
+                onExecuteIntent = onDispatchParsedIntent,
+                onEditIntentPrompt = { editedPrompt ->
+                    draft = editedPrompt
+                    onDismissParsedIntent()
+                },
+                onDismiss = onDismissParsedIntent
+            )
+
             // Quick Prompt Chips
             Row(
                 modifier = Modifier
@@ -611,7 +646,8 @@ fun AiAgentScreen(
 
             // Input Composer
             Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+                color = glassChromeContainerColor(),
+                border = glassBorderStroke(),
                 tonalElevation = 4.dp
             ) {
                 Row(
@@ -619,8 +655,37 @@ fun AiAgentScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    FilledTonalIconButton(
+                        onClick = onToggleVoiceListening,
+                        enabled = !isBusy,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = if (voiceState.isListening) {
+                                MaterialTheme.colorScheme.errorContainer
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            },
+                            contentColor = if (voiceState.isListening) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            }
+                        ),
+                        modifier = Modifier
+                            .size(50.dp)
+                            .press3D()
+                            .testTag("agent_voice_mic_button")
+                    ) {
+                        Icon(
+                            imageVector = if (voiceState.isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                            contentDescription = stringResource(
+                                if (voiceState.isListening) R.string.agent_voice_mic_stop_desc
+                                else R.string.agent_voice_mic_start_desc
+                            )
+                        )
+                    }
+
                     OutlinedTextField(
                         value = draft,
                         onValueChange = { draft = it },
@@ -696,18 +761,24 @@ private fun ChatMessageBubble(msg: ChatMessage) {
                 bottomEnd = if (msg.isUser) 6.dp else 18.dp
             ),
             color = when {
-                msg.isUser -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
-                msg.isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f)
-                else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
-            },
-            border = if (!msg.isUser) {
-                BorderStroke(
-                    1.dp,
-                    if (msg.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant
+                msg.isUser -> glassCardContainerColor(
+                    base = MaterialTheme.colorScheme.primaryContainer,
+                    accent = MaterialTheme.colorScheme.primary
                 )
-            } else {
-                null
-            }
+                msg.isError -> glassCardContainerColor(
+                    base = MaterialTheme.colorScheme.errorContainer,
+                    accent = MaterialTheme.colorScheme.error
+                )
+                else -> glassCardContainerColor(accent = MaterialTheme.colorScheme.secondary)
+            },
+            border = glassBorderStroke(
+                accent = when {
+                    msg.isUser -> MaterialTheme.colorScheme.primary
+                    msg.isError -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.secondary
+                },
+                isHighlighted = msg.isUser || msg.isError
+            )
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
@@ -768,17 +839,17 @@ private fun ToolTraceCard(trace: ToolCallTrace) {
                 cornerRadius = 14.dp,
                 accentColor = if (trace.success) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
             )
+            .glassPanelOverlay(
+                cornerRadius = 14.dp,
+                accentColor = if (trace.success) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+            )
             .clip(MaterialTheme.shapes.medium)
             .clickable { expanded = !expanded },
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.90f),
-        border = BorderStroke(
-            1.dp,
-            if (trace.success) {
-                MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
-            } else {
-                MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
-            }
+        color = glassInnerPanelColor(),
+        border = glassBorderStroke(
+            accent = if (trace.success) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+            isHighlighted = !trace.success
         )
     ) {
         Column(modifier = Modifier.padding(10.dp)) {

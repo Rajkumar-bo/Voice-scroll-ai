@@ -130,6 +130,7 @@ dependencies {
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation(libs.mwiede.jsch)
   implementation(libs.shizuku.api)
   implementation(libs.shizuku.provider)
   // implementation(libs.play.services.location)

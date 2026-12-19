@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import com.example.ui.theme.LocalGlassThemeStyle
 import kotlin.math.PI
 import kotlin.math.acos
 import kotlin.math.cos
@@ -102,6 +103,7 @@ fun CyberGrid3DBackground(
     modifier: Modifier = Modifier
 ) {
     val tilt = LocalTilt3D.current
+    val glassTheme = LocalGlassThemeStyle.current
     val bgColor = MaterialTheme.colorScheme.background
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.secondary
@@ -109,6 +111,7 @@ fun CyberGrid3DBackground(
 
     val activeAccent = if (isServerLive) secondary else primary
     val secondaryAccent = if (isServerLive) primary else tertiary
+    val auroraBoost = if (glassTheme.isDark) 1.0f else 1.45f
 
     val infiniteTransition = rememberInfiniteTransition(label = "cyber_grid_3d")
     val scrollZ by infiniteTransition.animateFloat(
@@ -155,18 +158,18 @@ fun CyberGrid3DBackground(
         val rollShift = tilt.roll * w * 0.06f
         val pitchShift = tilt.pitch * h * 0.04f
 
-        // Base deep obsidian space backdrop
+        // Base deep obsidian or luminous prism-light backdrop
         drawRect(color = bgColor)
 
-        // Dynamic ambient 3D nebula glow shifting with tilt
+        // Dynamic ambient 3D nebula / prism aurora glow shifting with tilt
         val horizonY = h * 0.54f + pitchShift
         val vanishX = w * 0.5f + rollShift
 
         drawRect(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    activeAccent.copy(alpha = if (isServerLive) 0.16f else 0.11f),
-                    secondaryAccent.copy(alpha = 0.05f),
+                    activeAccent.copy(alpha = ((if (isServerLive) 0.16f else 0.11f) * auroraBoost).coerceIn(0f, 0.32f)),
+                    secondaryAccent.copy(alpha = (0.06f * auroraBoost).coerceIn(0f, 0.14f)),
                     Color.Transparent
                 ),
                 center = Offset(vanishX, horizonY * 0.78f),
@@ -178,7 +181,7 @@ fun CyberGrid3DBackground(
         drawRect(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    secondaryAccent.copy(alpha = 0.08f),
+                    secondaryAccent.copy(alpha = (0.09f * auroraBoost).coerceIn(0f, 0.18f)),
                     Color.Transparent
                 ),
                 center = Offset(w * 0.85f - rollShift, h * 0.16f + pitchShift),
@@ -186,7 +189,7 @@ fun CyberGrid3DBackground(
             )
         )
 
-        // 3D depth-projected starfield / data particles streaming toward camera
+        // 3D depth-projected starfield / prism particles streaming toward camera
         for (star in stars) {
             val zNorm = ((star.zOffset - starPhase) % 1f + 1f) % 1f
             val depth = 0.18f + zNorm * 2.2f
@@ -194,7 +197,7 @@ fun CyberGrid3DBackground(
             val sx = vanishX + (star.x * w * 0.55f) * projScale
             val sy = horizonY * 0.88f + (star.y * h * 0.45f) * projScale
             if (sx in -20f..(w + 20f) && sy in -20f..(h + 20f)) {
-                val depthAlpha = ((1f - zNorm) * 0.55f).coerceIn(0.06f, 0.55f)
+                val depthAlpha = ((1f - zNorm) * (if (glassTheme.isDark) 0.55f else 0.38f)).coerceIn(0.06f, 0.55f)
                 val dotColor = if (star.isAccent) activeAccent else secondaryAccent
                 val dotRadius = (star.size * projScale * 0.65f).coerceIn(0.8f, 3.6f)
                 drawCircle(
@@ -210,6 +213,7 @@ fun CyberGrid3DBackground(
         val gridHeight = (h - gridTopY).coerceAtLeast(1f)
         val numDepthLines = 11
         val numRadialLines = 12
+        val gridBoost = if (glassTheme.isDark) 1.0f else 1.25f
 
         // Horizontal Z-depth grid lines scrolling continuously toward the camera
         for (i in 0 until numDepthLines) {
@@ -217,7 +221,7 @@ fun CyberGrid3DBackground(
             // Exponential perspective spacing (t^2.2)
             val perspectiveT = t * t * (0.65f + 0.35f * t)
             val y = gridTopY + perspectiveT * gridHeight
-            val alpha = (perspectiveT * 0.24f).coerceIn(0.01f, 0.24f)
+            val alpha = (perspectiveT * 0.24f * gridBoost).coerceIn(0.01f, 0.30f)
             drawLine(
                 color = activeAccent.copy(alpha = alpha),
                 start = Offset(0f, y),
@@ -235,8 +239,8 @@ fun CyberGrid3DBackground(
                 brush = Brush.verticalGradient(
                     colors = listOf(
                         Color.Transparent,
-                        activeAccent.copy(alpha = 0.06f),
-                        activeAccent.copy(alpha = 0.22f)
+                        activeAccent.copy(alpha = 0.06f * gridBoost),
+                        activeAccent.copy(alpha = (0.22f * gridBoost).coerceIn(0f, 0.28f))
                     ),
                     startY = gridTopY,
                     endY = h

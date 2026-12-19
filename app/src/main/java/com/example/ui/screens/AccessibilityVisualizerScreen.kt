@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,6 +29,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -39,6 +42,8 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -70,7 +75,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.service.AccessibilityTelemetry
+import com.example.service.GestureFeedbackEngine
 import com.example.service.GestureVisualEvent
+import com.example.service.GestureVisualType
 import com.example.service.IndexedUiNode
 import com.example.service.ScreenSnapshot
 import com.example.ui.components.AccessibilityNodeFilter
@@ -82,6 +89,8 @@ import com.example.ui.components.SignalBeacon3D
 import com.example.ui.components.matchesVisualizerFilter
 import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassInnerPanelColor
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.Color
 import com.example.ui.components.Spatial3DPhoneMirrorCanvas
@@ -110,6 +119,17 @@ fun AccessibilityVisualizerScreen(
     onPerformSystemNav: (action: String) -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onBack: () -> Unit,
+    gestureAudioEnabled: Boolean = true,
+    gestureHapticsEnabled: Boolean = true,
+    gestureHapticIntensity: Float = com.example.data.TouchFeedbackDefaults.DEFAULT_HAPTIC_INTENSITY,
+    gestureClickFrequencyHz: Int = com.example.data.TouchFeedbackDefaults.DEFAULT_CLICK_FREQ_HZ,
+    onToggleGestureAudio: (Boolean) -> Unit = {},
+    onToggleGestureHaptics: (Boolean) -> Unit = {},
+    onUpdateGestureHapticIntensity: (Float, Boolean) -> Unit = { _, _ -> },
+    onUpdateGestureClickFrequencyHz: (Int, Boolean) -> Unit = { _, _ -> },
+    onPreviewTouchFeedback: (GestureVisualType) -> Unit = {},
+    onResetTouchFeedbackDefaults: () -> Unit = {},
+    onPreviewTap: (Float, Float) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -121,6 +141,7 @@ fun AccessibilityVisualizerScreen(
     var selectedRefId by rememberSaveable { mutableStateOf<String?>(null) }
     var collapsedParents by remember { mutableStateOf<Set<String>>(emptySet()) }
     var localBanner by remember { mutableStateOf<String?>(null) }
+    var showFeedbackCustomizer by rememberSaveable { mutableStateOf(false) }
 
     val nodes = snapshot?.nodes.orEmpty()
     val maxNodeDepth = remember(nodes) { (nodes.maxOfOrNull { it.depth } ?: 8).coerceAtLeast(1) }
@@ -266,8 +287,11 @@ fun AccessibilityVisualizerScreen(
             // Remote MCP Visualizer URL strip so remote clients can inspect in any browser
             Surface(
                 shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)),
+                color = glassInnerPanelColor(
+                    base = MaterialTheme.colorScheme.surfaceContainerLow,
+                    accent = MaterialTheme.colorScheme.primary
+                ),
+                border = glassBorderStroke(accent = MaterialTheme.colorScheme.primary),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -322,8 +346,11 @@ fun AccessibilityVisualizerScreen(
             if (!telemetry.connected) {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)),
+                    color = glassInnerPanelColor(
+                        base = MaterialTheme.colorScheme.tertiaryContainer,
+                        accent = MaterialTheme.colorScheme.tertiary
+                    ),
+                    border = glassBorderStroke(accent = MaterialTheme.colorScheme.tertiary, isHighlighted = true),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -359,11 +386,11 @@ fun AccessibilityVisualizerScreen(
                 }
             }
 
-            // Pane mode switcher + All Windows toggle
-            Row(
+            // Pane mode switcher + All Windows + Audio/Haptics toggles
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 VisualizerPaneMode.entries.forEach { mode ->
                     FilterChip(
@@ -373,7 +400,6 @@ fun AccessibilityVisualizerScreen(
                         label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
                     )
                 }
-                Spacer(Modifier.weight(1f))
                 FilterChip(
                     selected = includeAllWindows,
                     onClick = {
@@ -382,6 +408,65 @@ fun AccessibilityVisualizerScreen(
                     },
                     modifier = Modifier.testTag("a11y_vis_all_windows_chip"),
                     label = { Text("All Win", style = MaterialTheme.typography.labelSmall) }
+                )
+                FilterChip(
+                    selected = gestureAudioEnabled,
+                    onClick = { onToggleGestureAudio(!gestureAudioEnabled) },
+                    modifier = Modifier.testTag("a11y_vis_audio_chip"),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (gestureAudioEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                            contentDescription = "Toggle gesture audio click effects",
+                            modifier = Modifier.size(14.dp)
+                        )
+                    },
+                    label = { Text("Audio", style = MaterialTheme.typography.labelSmall) }
+                )
+                FilterChip(
+                    selected = gestureHapticsEnabled,
+                    onClick = { onToggleGestureHaptics(!gestureHapticsEnabled) },
+                    modifier = Modifier.testTag("a11y_vis_haptics_chip"),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Vibration,
+                            contentDescription = "Toggle gesture haptic feedback",
+                            modifier = Modifier.size(14.dp)
+                        )
+                    },
+                    label = { Text("Haptics", style = MaterialTheme.typography.labelSmall) }
+                )
+                FilterChip(
+                    selected = showFeedbackCustomizer,
+                    onClick = { showFeedbackCustomizer = !showFeedbackCustomizer },
+                    modifier = Modifier.testTag("a11y_vis_tune_chip"),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Customize haptic intensity and click pitch",
+                            modifier = Modifier.size(14.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = stringResource(R.string.touch_fb_customize_chip),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                )
+            }
+
+            AnimatedVisibility(visible = showFeedbackCustomizer) {
+                com.example.ui.components.TouchFeedbackCustomizerCard(
+                    gestureAudioEnabled = gestureAudioEnabled,
+                    gestureHapticsEnabled = gestureHapticsEnabled,
+                    hapticIntensity = gestureHapticIntensity,
+                    clickFrequencyHz = gestureClickFrequencyHz,
+                    onToggleGestureAudio = onToggleGestureAudio,
+                    onToggleGestureHaptics = onToggleGestureHaptics,
+                    onUpdateHapticIntensity = onUpdateGestureHapticIntensity,
+                    onUpdateClickFrequencyHz = onUpdateGestureClickFrequencyHz,
+                    onPreviewFeedback = onPreviewTouchFeedback,
+                    onResetDefaults = onResetTouchFeedbackDefaults
                 )
             }
 
@@ -425,11 +510,14 @@ fun AccessibilityVisualizerScreen(
                                     gestureEvents = gestureEvents,
                                     activeThoughtText = selectedNode?.let { "Targeting ${it.refId}: ${it.text.ifBlank { it.className }}" } ?: effectiveFeedback,
                                     readOnlyMode = readOnlyMode,
+                                    gestureAudioEnabled = gestureAudioEnabled,
+                                    gestureHapticsEnabled = gestureHapticsEnabled,
                                     onSelectNode = { selectedRefId = it.refId },
                                     onPerformNodeAction = { ref, act ->
                                         localBanner = null
                                         onPerformNodeAction(ref, act)
                                     },
+                                    onPreviewTap = onPreviewTap,
                                     onPerformSystemNav = onPerformSystemNav
                                 )
                             } else {
@@ -444,6 +532,8 @@ fun AccessibilityVisualizerScreen(
                                     liveStreamEnabled = liveStreamEnabled,
                                     readOnlyMode = readOnlyMode,
                                     gestureEvents = gestureEvents,
+                                    gestureAudioEnabled = gestureAudioEnabled,
+                                    gestureHapticsEnabled = gestureHapticsEnabled,
                                     onDepthChange = { maxDepthSlider = it },
                                     onSelectNode = { selectedRefId = it.refId },
                                     onPerformSystemNav = onPerformSystemNav
@@ -526,11 +616,14 @@ fun AccessibilityVisualizerScreen(
                                 gestureEvents = gestureEvents,
                                 activeThoughtText = selectedNode?.let { "Targeting ${it.refId}: ${it.text.ifBlank { it.className }}" } ?: effectiveFeedback,
                                 readOnlyMode = readOnlyMode,
+                                gestureAudioEnabled = gestureAudioEnabled,
+                                gestureHapticsEnabled = gestureHapticsEnabled,
                                 onSelectNode = { selectedRefId = it.refId },
                                 onPerformNodeAction = { ref, act ->
                                     localBanner = null
                                     onPerformNodeAction(ref, act)
                                 },
+                                onPreviewTap = onPreviewTap,
                                 onPerformSystemNav = onPerformSystemNav
                             )
                         }
@@ -549,6 +642,8 @@ fun AccessibilityVisualizerScreen(
                                 liveStreamEnabled = liveStreamEnabled,
                                 readOnlyMode = readOnlyMode,
                                 gestureEvents = gestureEvents,
+                                gestureAudioEnabled = gestureAudioEnabled,
+                                gestureHapticsEnabled = gestureHapticsEnabled,
                                 onDepthChange = { maxDepthSlider = it },
                                 onSelectNode = { selectedRefId = it.refId },
                                 onPerformSystemNav = onPerformSystemNav
@@ -641,10 +736,14 @@ private fun Spatial3DPhoneSection(
     gestureEvents: List<GestureVisualEvent>,
     activeThoughtText: String?,
     readOnlyMode: Boolean,
+    gestureAudioEnabled: Boolean,
+    gestureHapticsEnabled: Boolean,
     onSelectNode: (IndexedUiNode) -> Unit,
     onPerformNodeAction: (String, String) -> Unit,
+    onPreviewTap: (Float, Float) -> Unit,
     onPerformSystemNav: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var autoOrbit by rememberSaveable { mutableStateOf(true) }
     var depthMultiplier by rememberSaveable { mutableFloatStateOf(1.0f) }
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -713,6 +812,8 @@ private fun Spatial3DPhoneSection(
                     activeThoughtText = activeThoughtText,
                     autoOrbitEnabled = autoOrbit,
                     depthExtrusionMultiplier = depthMultiplier,
+                    gestureAudioEnabled = gestureAudioEnabled,
+                    gestureHapticsEnabled = gestureHapticsEnabled,
                     onTapScreenNormalized = { nx, ny ->
                         val sw = (snapshot?.screenWidth ?: telemetry.screenWidth).coerceAtLeast(1)
                         val sh = (snapshot?.screenHeight ?: telemetry.screenHeight).coerceAtLeast(1)
@@ -728,7 +829,23 @@ private fun Spatial3DPhoneSection(
                             onSelectNode(target)
                             if (!readOnlyMode) {
                                 onPerformNodeAction(target.refId, "click")
+                            } else {
+                                GestureFeedbackEngine.playGestureFeedback(
+                                    context = context,
+                                    type = GestureVisualType.NODE_CLICK,
+                                    audioEnabled = gestureAudioEnabled,
+                                    hapticsEnabled = gestureHapticsEnabled
+                                )
                             }
+                        } else if (!readOnlyMode) {
+                            onPreviewTap(nx, ny)
+                        } else {
+                            GestureFeedbackEngine.playGestureFeedback(
+                                context = context,
+                                type = GestureVisualType.TAP,
+                                audioEnabled = gestureAudioEnabled,
+                                hapticsEnabled = gestureHapticsEnabled
+                            )
                         }
                     },
                     modifier = Modifier.fillMaxSize()
@@ -826,6 +943,8 @@ private fun WireframeControlSection(
     liveStreamEnabled: Boolean,
     readOnlyMode: Boolean,
     gestureEvents: List<GestureVisualEvent>,
+    gestureAudioEnabled: Boolean,
+    gestureHapticsEnabled: Boolean,
     onDepthChange: (Int) -> Unit,
     onSelectNode: (IndexedUiNode) -> Unit,
     onPerformSystemNav: (String) -> Unit
@@ -882,6 +1001,8 @@ private fun WireframeControlSection(
                 isConnected = telemetry.connected,
                 gestureEvents = gestureEvents,
                 onSelectNode = onSelectNode,
+                gestureAudioEnabled = gestureAudioEnabled,
+                gestureHapticsEnabled = gestureHapticsEnabled,
                 modifier = Modifier.widthIn(max = 230.dp)
             )
 

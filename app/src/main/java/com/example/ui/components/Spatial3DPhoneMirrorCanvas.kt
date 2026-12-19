@@ -35,9 +35,11 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.service.AccessibilityTelemetry
+import com.example.service.GestureFeedbackEngine
 import com.example.service.GesturePoint
 import com.example.service.GestureVisualEvent
 import com.example.service.GestureVisualStatus
@@ -124,9 +126,12 @@ fun Spatial3DPhoneMirrorCanvas(
     showNodeLayers: Boolean = true,
     depthExtrusionMultiplier: Float = 1.6f,
     autoOrbitEnabled: Boolean = false,
+    gestureAudioEnabled: Boolean = true,
+    gestureHapticsEnabled: Boolean = true,
     onTapScreenNormalized: ((Float, Float) -> Unit)? = null,
     onSwipeScreenNormalized: ((Float, Float, Float, Float) -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val globalTilt = LocalTilt3D.current
     val primaryColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
@@ -176,17 +181,39 @@ fun Spatial3DPhoneMirrorCanvas(
         label = "hud_pulse_phase"
     )
 
-    // Gesture animation frame ticker
+    // Live interactive touch/drag particle & ripple field
+    val particleField = remember { GestureParticleField(maxParticles = 104, maxRipples = 16) }
+
+    // Remember native Paints outside Canvas draw scope to avoid per-frame allocations
+    val titlePaint = remember {
+        android.graphics.Paint().apply {
+            color = android.graphics.Color.WHITE
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+            isAntiAlias = true
+        }
+    }
+    val subPaint = remember {
+        android.graphics.Paint().apply {
+            color = android.graphics.Color.parseColor("#94A3B8")
+            typeface = android.graphics.Typeface.MONOSPACE
+            isAntiAlias = true
+        }
+    }
+
+    // Gesture & interactive particle animation frame ticker (zero idle CPU when inactive)
     var frameClockMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(gestureEvents) {
-        if (gestureEvents.isEmpty()) return@LaunchedEffect
+    val particleWake = particleField.wakeSignal
+    LaunchedEffect(gestureEvents, particleWake) {
         while (true) {
-            frameClockMs = System.currentTimeMillis()
-            val hasActive = gestureEvents.any {
+            val now = System.currentTimeMillis()
+            frameClockMs = now
+            particleField.pruneExpired(now)
+            val hasActiveGesture = gestureEvents.any {
                 it.status == GestureVisualStatus.ACTIVE ||
-                    (frameClockMs - it.startedAtMs) < (it.durationMs + 2400L)
+                    (now - it.startedAtMs) < (it.durationMs + 2400L)
             }
-            if (!hasActive) break
+            val hasActiveParticles = particleField.hasAlive(now)
+            if (!hasActiveGesture && !hasActiveParticles) break
             withFrameNanos { }
         }
     }
@@ -205,24 +232,64 @@ fun Spatial3DPhoneMirrorCanvas(
             ?: 2400).toFloat()
     }
 
+    LaunchedEffect(gestureEvents.firstOrNull()?.id, gestureAudioEnabled, gestureHapticsEnabled) {
+        val newest = gestureEvents.firstOrNull() ?: return@LaunchedEffect
+        if (newest.status == GestureVisualStatus.ACTIVE) {
+            GestureFeedbackEngine.playForVisualEventOnce(
+                context = context,
+                event = newest,
+                audioEnabled = gestureAudioEnabled,
+                hapticsEnabled = gestureHapticsEnabled
+            )
+        }
+    }
+
     // Interactive Drag Orbit & Normalized Screen Tap/Swipe
     var dragStartNormalized by remember { mutableStateOf<Offset?>(null) }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(autoOrbitEnabled) {
+            .pointerInput(autoOrbitEnabled, gestureAudioEnabled, gestureHapticsEnabled, primaryColor, secondaryColor, tertiaryColor) {
                 detectDragGestures(
                     onDragStart = { offset ->
                         dragStartNormalized = offset
+                        GestureFeedbackEngine.playScreenMirrorTouchDown(
+                            context = context,
+                            audioEnabled = gestureAudioEnabled,
+                            hapticsEnabled = gestureHapticsEnabled
+                        )
+                        particleField.emitSubtleRipple(
+                            x = offset.x,
+                            y = offset.y,
+                            color = primaryColor,
+                            maxRippleRadius = 56f,
+                            perspectiveAspect = 0.78f
+                        )
                     },
                     onDrag = { change, dragAmount ->
                         change.consume()
                         // Sensitivity: Dragging tilts the 3D phone in yaw & pitch
-                        val dx = dragAmount.x / size.width
-                        val dy = dragAmount.y / size.height
+                        val dx = dragAmount.x / size.width.coerceAtLeast(1)
+                        val dy = dragAmount.y / size.height.coerceAtLeast(1)
                         userOrbitRoll = (userOrbitRoll + dx * 2.2f).coerceIn(-0.85f, 0.85f)
                         userOrbitPitch = (userOrbitPitch - dy * 2.2f).coerceIn(-0.65f, 0.65f)
+                        particleField.emitTrailSparks(
+                            x = change.position.x,
+                            y = change.position.y,
+                            dx = dragAmount.x,
+                            dy = dragAmount.y,
+                            color = primaryColor,
+                            secondaryColor = secondaryColor,
+                            count = 3
+                        )
+                        if (hypot(dragAmount.x, dragAmount.y) > 2.5f) {
+                            GestureFeedbackEngine.playScreenMirrorDragTick(
+                                context = context,
+                                audioEnabled = gestureAudioEnabled,
+                                hapticsEnabled = gestureHapticsEnabled
+                            )
+                        }
                     },
                     onDragEnd = {
                         dragStartNormalized = null
@@ -232,12 +299,37 @@ fun Spatial3DPhoneMirrorCanvas(
                     }
                 )
             }
-            .pointerInput(Unit) {
+            .pointerInput(gestureAudioEnabled, gestureHapticsEnabled, onTapScreenNormalized, primaryColor, secondaryColor, tertiaryColor) {
                 detectTapGestures(
+                    onPress = {
+                        GestureFeedbackEngine.playScreenMirrorTouchDown(
+                            context = context,
+                            audioEnabled = gestureAudioEnabled,
+                            hapticsEnabled = gestureHapticsEnabled
+                        )
+                    },
                     onTap = { tapOffset ->
-                        val normX = (tapOffset.x / size.width).coerceIn(0f, 1f)
-                        val normY = (tapOffset.y / size.height).coerceIn(0f, 1f)
-                        onTapScreenNormalized?.invoke(normX, normY)
+                        particleField.emitTapBurst(
+                            x = tapOffset.x,
+                            y = tapOffset.y,
+                            color = primaryColor,
+                            secondaryColor = tertiaryColor,
+                            maxRippleRadius = (minOf(size.width, size.height).toFloat() * 0.24f).coerceIn(58f, 128f),
+                            sparkCount = 20,
+                            perspectiveAspect = 0.82f
+                        )
+                        val normX = (tapOffset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val normY = (tapOffset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        if (onTapScreenNormalized != null) {
+                            onTapScreenNormalized.invoke(normX, normY)
+                        } else {
+                            GestureFeedbackEngine.playGestureFeedback(
+                                context = context,
+                                type = GestureVisualType.TAP,
+                                audioEnabled = gestureAudioEnabled,
+                                hapticsEnabled = gestureHapticsEnabled
+                            )
+                        }
                     }
                 )
             }
@@ -483,7 +575,13 @@ fun Spatial3DPhoneMirrorCanvas(
                 }
             }
 
-            // 6. Mirrored Live Gestures in Real 3D Space
+            // Helper projecting normalized screen coordinate + zOffset into ProjectedSpark
+            fun projectNorm(normX: Float, normY: Float, zOffset: Float): ProjectedSpark {
+                val p = projectToViewport(screenNormTo3D(normX, normY, zOffset), cx, cy, viewScale)
+                return ProjectedSpark(p.x, p.y, p.scale, p.isVisible)
+            }
+
+            // 6. Mirrored Live Gestures in Real 3D Space (properly normalized coordinates + 3D particles & ripples)
             gestureEvents.forEach { event ->
                 val elapsed = nowMs - event.startedAtMs
                 if (elapsed < 0L || elapsed > (event.durationMs + 2400L)) return@forEach
@@ -497,53 +595,90 @@ fun Spatial3DPhoneMirrorCanvas(
                 val isFail = event.status == GestureVisualStatus.FAILED
                 val gestureColor = when {
                     isFail -> errorColor
+                    event.type == GestureVisualType.SWIPE || event.type == GestureVisualType.DRAG_DROP || event.type == GestureVisualType.SCROLL -> secondaryColor
+                    event.type == GestureVisualType.LONG_PRESS || event.type == GestureVisualType.PINCH_IN || event.type == GestureVisualType.PINCH_OUT -> tertiaryColor
                     isSuccess -> secondaryColor
                     else -> primaryColor
                 }
-
+                val accentSparkColor = when {
+                    isFail -> errorColor
+                    gestureColor == primaryColor -> secondaryColor
+                    else -> tertiaryColor
+                }
+                val eventSeed = event.id.hashCode()
+                val baseZ = halfThickness + 6f
                 val allPoints = event.strokes.flatMap { it.points }
 
                 when (event.type) {
-                    GestureVisualType.TAP, GestureVisualType.DOUBLE_TAP, GestureVisualType.LONG_PRESS, GestureVisualType.NODE_CLICK -> {
-                        val firstPt = allPoints.firstOrNull() ?: GesturePoint(0.5f, 0.5f)
-                        val tap3D = screenNormTo3D(firstPt.x, firstPt.y, halfThickness + 4f)
-                        val pTap = projectToViewport(tap3D, cx, cy, viewScale)
-                        if (pTap.isVisible) {
-                            // Expanding 3D Concentric Shockwave Rings
-                            val maxRingRadius = phoneW * 0.16f * pTap.scale
-                            val ringCount = if (event.type == GestureVisualType.DOUBLE_TAP) 3 else 2
-                            for (r in 0 until ringCount) {
-                                val phase = (animProgress + (r * 0.35f)) % 1f
-                                val ringR = phase * maxRingRadius
-                                val ringAlpha = (1f - phase) * fadeTail * 0.85f
-                                drawCircle(
-                                    color = gestureColor.copy(alpha = ringAlpha),
-                                    radius = ringR,
-                                    center = Offset(pTap.x, pTap.y),
-                                    style = Stroke(width = 2.dp.toPx() * pTap.scale)
+                    GestureVisualType.TAP,
+                    GestureVisualType.DOUBLE_TAP,
+                    GestureVisualType.LONG_PRESS,
+                    GestureVisualType.NODE_CLICK -> {
+                        val normPt = allPoints.firstOrNull()?.let {
+                            normalizeGestureEventPoint(it, event, screenW.toFloat(), screenH.toFloat())
+                        } ?: Offset(0.5f, 0.5f)
+                        val isDouble = event.type == GestureVisualType.DOUBLE_TAP
+                        val isLong = event.type == GestureVisualType.LONG_PRESS
+
+                        drawVolumetricRipple3D(
+                            originNormX = normPt.x,
+                            originNormY = normPt.y,
+                            baseZ = baseZ,
+                            progress = animProgress,
+                            fadeTail = fadeTail,
+                            color = gestureColor,
+                            accentColor = accentSparkColor,
+                            ringCount = if (isDouble) 4 else 3,
+                            maxRadiusNormX = if (isLong) 0.30f else 0.25f,
+                            project = ::projectNorm
+                        )
+
+                        if (isLong) {
+                            // Charging halo arc projected around long-press center
+                            val pTap = projectNorm(normPt.x, normPt.y, baseZ + 3f)
+                            if (pTap.visible) {
+                                val arcR = 16.dp.toPx() * pTap.scale
+                                drawArc(
+                                    color = gestureColor.copy(alpha = (0.95f * fadeTail).coerceIn(0f, 1f)),
+                                    startAngle = -90f,
+                                    sweepAngle = 360f * animProgress,
+                                    useCenter = false,
+                                    topLeft = Offset(pTap.x - arcR, pTap.y - arcR),
+                                    size = Size(arcR * 2f, arcR * 2f),
+                                    style = Stroke(width = 3.2.dp.toPx() * pTap.scale, cap = StrokeCap.Round)
                                 )
                             }
-
-                            // Glowing Touch Core
-                            drawCircle(
-                                color = gestureColor.copy(alpha = 0.9f * fadeTail),
-                                radius = 7.dp.toPx() * pTap.scale,
-                                center = Offset(pTap.x, pTap.y)
-                            )
-                            drawCircle(
-                                color = Color.White.copy(alpha = 0.95f * fadeTail),
-                                radius = 3.dp.toPx() * pTap.scale,
-                                center = Offset(pTap.x, pTap.y)
-                            )
                         }
+
+                        drawDeterministicParticleBurst3D(
+                            seed = eventSeed,
+                            originNormX = normPt.x,
+                            originNormY = normPt.y,
+                            baseZ = baseZ,
+                            progress = animProgress,
+                            fadeTail = fadeTail,
+                            primaryColor = gestureColor,
+                            accentColor = accentSparkColor,
+                            sparkCount = if (isDouble) 22 else 16,
+                            spreadNorm = if (isLong) 0.28f else 0.24f,
+                            maxLiftZ = 44f,
+                            project = ::projectNorm
+                        )
                     }
 
-                    GestureVisualType.SWIPE, GestureVisualType.DRAG_DROP, GestureVisualType.SCROLL -> {
+                    GestureVisualType.SWIPE,
+                    GestureVisualType.DRAG_DROP,
+                    GestureVisualType.SCROLL -> {
                         if (allPoints.size >= 2) {
-                            val projectedPoints = allPoints.map { pt ->
-                                val pt3D = screenNormTo3D(pt.x, pt.y, halfThickness + 4f)
-                                projectToViewport(pt3D, cx, cy, viewScale)
-                            }.filter { it.isVisible }
+                            val normPoints = allPoints.map { pt ->
+                                normalizeGestureEventPoint(pt, event, screenW.toFloat(), screenH.toFloat())
+                            }
+                            val projectedPoints = normPoints.mapIndexed { idx, np ->
+                                // Subtle 3D arc lifting off the glass midway through the swipe
+                                val frac = idx.toFloat() / (normPoints.size - 1).coerceAtLeast(1)
+                                val arcZ = baseZ + sin(frac * PI.toFloat()) * 14f
+                                projectNorm(np.x, np.y, arcZ)
+                            }.filter { it.visible }
 
                             if (projectedPoints.size >= 2) {
                                 val swipePath = Path().apply {
@@ -553,90 +688,251 @@ fun Spatial3DPhoneMirrorCanvas(
                                     }
                                 }
 
-                                // Glowing Ribbon Trajectory
+                                // Soft volumetric glow ribbon trajectory
                                 drawPath(
                                     swipePath,
-                                    color = gestureColor.copy(alpha = 0.32f * fadeTail),
-                                    style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                    color = gestureColor.copy(alpha = 0.28f * fadeTail),
+                                    style = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                                 )
                                 drawPath(
                                     swipePath,
-                                    color = gestureColor.copy(alpha = 0.85f * fadeTail),
+                                    color = gestureColor.copy(alpha = 0.88f * fadeTail),
                                     style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                                 )
                                 drawPath(
                                     swipePath,
-                                    color = Color.White.copy(alpha = 0.9f * fadeTail),
-                                    style = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round)
+                                    color = Color.White.copy(alpha = 0.92f * fadeTail),
+                                    style = Stroke(width = 1.3.dp.toPx(), cap = StrokeCap.Round)
                                 )
 
-                                // Current active head particle traveling along trajectory
-                                val headIndex = ((projectedPoints.size - 1) * animProgress).toInt().coerceIn(0, projectedPoints.size - 1)
-                                val headPt = projectedPoints[headIndex]
+                                // Drifting 3D glowing ember wake along trajectory
+                                drawDeterministicTrailSparks3D(
+                                    seed = eventSeed,
+                                    projectedPath = projectedPoints,
+                                    motionProgress = animProgress,
+                                    fadeTail = fadeTail,
+                                    primaryColor = gestureColor,
+                                    accentColor = accentSparkColor,
+                                    sparkCount = 20
+                                )
+
+                                // Start origin ripple
+                                val startNorm = normPoints.first()
+                                drawVolumetricRipple3D(
+                                    originNormX = startNorm.x,
+                                    originNormY = startNorm.y,
+                                    baseZ = baseZ,
+                                    progress = (animProgress * 1.4f).coerceIn(0f, 1f),
+                                    fadeTail = fadeTail * 0.72f,
+                                    color = gestureColor,
+                                    accentColor = accentSparkColor,
+                                    ringCount = 2,
+                                    maxRadiusNormX = 0.14f,
+                                    project = ::projectNorm
+                                )
+
+                                // Traveling comet head + burst at arrival
+                                val fIdx = (projectedPoints.size - 1) * animProgress
+                                val i0 = fIdx.toInt().coerceIn(0, projectedPoints.size - 1)
+                                val i1 = (i0 + 1).coerceIn(0, projectedPoints.size - 1)
+                                val segT = fIdx - i0
+                                val headX = projectedPoints[i0].x + (projectedPoints[i1].x - projectedPoints[i0].x) * segT
+                                val headY = projectedPoints[i0].y + (projectedPoints[i1].y - projectedPoints[i0].y) * segT
+                                val headScale = projectedPoints[i0].scale
                                 drawCircle(
-                                    color = Color.White,
-                                    radius = 5.dp.toPx() * headPt.scale,
-                                    center = Offset(headPt.x, headPt.y)
+                                    color = gestureColor.copy(alpha = 0.42f * fadeTail),
+                                    radius = 15.dp.toPx() * headScale,
+                                    center = Offset(headX, headY)
                                 )
                                 drawCircle(
-                                    color = gestureColor.copy(alpha = 0.6f * fadeTail),
-                                    radius = 11.dp.toPx() * headPt.scale,
-                                    center = Offset(headPt.x, headPt.y)
+                                    color = gestureColor.copy(alpha = 0.85f * fadeTail),
+                                    radius = 8.dp.toPx() * headScale,
+                                    center = Offset(headX, headY)
                                 )
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.98f * fadeTail),
+                                    radius = 4.2.dp.toPx() * headScale,
+                                    center = Offset(headX, headY)
+                                )
+
+                                if (animProgress >= 0.85f) {
+                                    val endNorm = normPoints.last()
+                                    val endProg = ((animProgress - 0.85f) / 0.15f).coerceIn(0f, 1f)
+                                    drawDeterministicParticleBurst3D(
+                                        seed = eventSeed + 17,
+                                        originNormX = endNorm.x,
+                                        originNormY = endNorm.y,
+                                        baseZ = baseZ,
+                                        progress = endProg.coerceAtLeast(0.15f),
+                                        fadeTail = fadeTail,
+                                        primaryColor = gestureColor,
+                                        accentColor = accentSparkColor,
+                                        sparkCount = 10,
+                                        spreadNorm = 0.16f,
+                                        maxLiftZ = 28f,
+                                        project = ::projectNorm
+                                    )
+                                }
                             }
                         }
                     }
 
-                    GestureVisualType.PINCH_IN, GestureVisualType.PINCH_OUT, GestureVisualType.MULTI_TOUCH -> {
-                        val centerPt = allPoints.firstOrNull() ?: GesturePoint(0.5f, 0.5f)
-                        val pCenter = projectToViewport(screenNormTo3D(centerPt.x, centerPt.y, halfThickness + 4f), cx, cy, viewScale)
-                        if (pCenter.isVisible) {
-                            val span = phoneW * 0.18f * (0.6f + animProgress * 0.6f) * pCenter.scale
-                            // Draw dual focal arcs
-                            drawArc(
-                                color = gestureColor.copy(alpha = 0.75f * fadeTail),
-                                startAngle = 30f,
-                                sweepAngle = 120f,
-                                useCenter = false,
-                                topLeft = Offset(pCenter.x - span, pCenter.y - span),
-                                size = Size(span * 2f, span * 2f),
-                                style = Stroke(width = 2.dp.toPx() * pCenter.scale)
+                    GestureVisualType.PINCH_IN,
+                    GestureVisualType.PINCH_OUT,
+                    GestureVisualType.MULTI_TOUCH -> {
+                        if (event.strokes.size >= 2) {
+                            event.strokes.take(4).forEachIndexed { strokeIdx, stroke ->
+                                val pts = stroke.points
+                                if (pts.isEmpty()) return@forEachIndexed
+                                if (pts.size == 1) {
+                                    val np = normalizeGestureEventPoint(pts[0], event, screenW.toFloat(), screenH.toFloat())
+                                    drawVolumetricRipple3D(
+                                        originNormX = np.x,
+                                        originNormY = np.y,
+                                        baseZ = baseZ,
+                                        progress = animProgress,
+                                        fadeTail = fadeTail,
+                                        color = gestureColor,
+                                        accentColor = accentSparkColor,
+                                        ringCount = 2,
+                                        maxRadiusNormX = 0.18f,
+                                        project = ::projectNorm
+                                    )
+                                } else {
+                                    val projectedStroke = pts.map { pt ->
+                                        val np = normalizeGestureEventPoint(pt, event, screenW.toFloat(), screenH.toFloat())
+                                        projectNorm(np.x, np.y, baseZ + 6f)
+                                    }.filter { it.visible }
+                                    if (projectedStroke.size >= 2) {
+                                        val path = Path().apply {
+                                            moveTo(projectedStroke[0].x, projectedStroke[0].y)
+                                            for (i in 1 until projectedStroke.size) lineTo(projectedStroke[i].x, projectedStroke[i].y)
+                                        }
+                                        drawPath(
+                                            path,
+                                            color = gestureColor.copy(alpha = 0.30f * fadeTail),
+                                            style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                        )
+                                        drawPath(
+                                            path,
+                                            color = gestureColor.copy(alpha = 0.90f * fadeTail),
+                                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                        )
+                                        drawDeterministicTrailSparks3D(
+                                            seed = eventSeed + strokeIdx * 41,
+                                            projectedPath = projectedStroke,
+                                            motionProgress = animProgress,
+                                            fadeTail = fadeTail,
+                                            primaryColor = gestureColor,
+                                            accentColor = accentSparkColor,
+                                            sparkCount = 12
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            val centerNorm = allPoints.firstOrNull()?.let {
+                                normalizeGestureEventPoint(it, event, screenW.toFloat(), screenH.toFloat())
+                            } ?: Offset(0.5f, 0.5f)
+                            drawVolumetricRipple3D(
+                                originNormX = centerNorm.x,
+                                originNormY = centerNorm.y,
+                                baseZ = baseZ,
+                                progress = animProgress,
+                                fadeTail = fadeTail,
+                                color = gestureColor,
+                                accentColor = accentSparkColor,
+                                ringCount = 3,
+                                maxRadiusNormX = 0.28f,
+                                project = ::projectNorm
                             )
-                            drawArc(
-                                color = gestureColor.copy(alpha = 0.75f * fadeTail),
-                                startAngle = 210f,
-                                sweepAngle = 120f,
-                                useCenter = false,
-                                topLeft = Offset(pCenter.x - span, pCenter.y - span),
-                                size = Size(span * 2f, span * 2f),
-                                style = Stroke(width = 2.dp.toPx() * pCenter.scale)
+                            drawDeterministicParticleBurst3D(
+                                seed = eventSeed,
+                                originNormX = centerNorm.x,
+                                originNormY = centerNorm.y,
+                                baseZ = baseZ,
+                                progress = animProgress,
+                                fadeTail = fadeTail,
+                                primaryColor = gestureColor,
+                                accentColor = accentSparkColor,
+                                sparkCount = 14,
+                                spreadNorm = 0.26f,
+                                project = ::projectNorm
                             )
                         }
                     }
 
                     GestureVisualType.TEXT_INPUT -> {
-                        val centerPt = allPoints.firstOrNull() ?: GesturePoint(0.5f, 0.82f)
-                        val pInput = projectToViewport(screenNormTo3D(centerPt.x, centerPt.y, halfThickness + 5f), cx, cy, viewScale)
-                        if (pInput.isVisible) {
-                            val glowW = phoneW * 0.45f * pInput.scale
+                        val centerNorm = allPoints.firstOrNull()?.let {
+                            normalizeGestureEventPoint(it, event, screenW.toFloat(), screenH.toFloat())
+                        } ?: Offset(0.5f, 0.80f)
+                        val pInput = projectNorm(centerNorm.x, centerNorm.y, baseZ + 2f)
+                        if (pInput.visible) {
+                            val glowW = phoneW * 0.48f * pInput.scale
                             val glowH = 18.dp.toPx() * pInput.scale
                             drawRoundRect(
-                                color = gestureColor.copy(alpha = 0.22f * fadeTail),
+                                color = gestureColor.copy(alpha = 0.24f * fadeTail),
                                 topLeft = Offset(pInput.x - glowW / 2f, pInput.y - glowH / 2f),
                                 size = Size(glowW, glowH),
                                 cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
                             )
                             drawRoundRect(
-                                color = gestureColor.copy(alpha = 0.85f * fadeTail),
+                                color = gestureColor.copy(alpha = 0.88f * fadeTail),
                                 topLeft = Offset(pInput.x - glowW / 2f, pInput.y - glowH / 2f),
                                 size = Size(glowW, glowH),
                                 cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
-                                style = Stroke(width = 1.25.dp.toPx())
+                                style = Stroke(width = 1.4.dp.toPx())
                             )
                         }
+                        drawDeterministicParticleBurst3D(
+                            seed = eventSeed,
+                            originNormX = centerNorm.x,
+                            originNormY = centerNorm.y,
+                            baseZ = baseZ + 2f,
+                            progress = animProgress,
+                            fadeTail = fadeTail * 0.85f,
+                            primaryColor = gestureColor,
+                            accentColor = accentSparkColor,
+                            sparkCount = 12,
+                            spreadNorm = 0.22f,
+                            maxLiftZ = 34f,
+                            project = ::projectNorm
+                        )
                     }
-                    else -> {
-                        // Other gestures (BACK, NAVIGATION)
+
+                    GestureVisualType.BACK,
+                    GestureVisualType.NAVIGATION -> {
+                        val originNorm = if (event.type == GestureVisualType.BACK) {
+                            Offset(0.06f, 0.50f)
+                        } else {
+                            Offset(0.50f, 0.92f)
+                        }
+                        drawVolumetricRipple3D(
+                            originNormX = originNorm.x,
+                            originNormY = originNorm.y,
+                            baseZ = baseZ,
+                            progress = animProgress,
+                            fadeTail = fadeTail,
+                            color = gestureColor,
+                            accentColor = accentSparkColor,
+                            ringCount = 3,
+                            maxRadiusNormX = 0.26f,
+                            project = ::projectNorm
+                        )
+                        drawDeterministicParticleBurst3D(
+                            seed = eventSeed,
+                            originNormX = originNorm.x,
+                            originNormY = originNorm.y,
+                            baseZ = baseZ,
+                            progress = animProgress,
+                            fadeTail = fadeTail * 0.85f,
+                            primaryColor = gestureColor,
+                            accentColor = accentSparkColor,
+                            sparkCount = 12,
+                            spreadNorm = 0.22f,
+                            maxLiftZ = 32f,
+                            project = ::projectNorm
+                        )
                     }
                 }
             }
@@ -742,37 +1038,33 @@ fun Spatial3DPhoneMirrorCanvas(
                     )
                 }
 
-                // Render Native Canvas Text for 3D Parallax Thought
+                // Render Native Canvas Text for 3D Parallax Thought (reusing remembered Paints)
                 drawContext.canvas.nativeCanvas.apply {
-                    val paintTitle = android.graphics.Paint().apply {
-                        color = android.graphics.Color.WHITE
-                        textSize = (11.5f * pBubble.scale).coerceIn(10f, 14f) * density
-                        typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
-                        isAntiAlias = true
-                    }
-                    val paintSub = android.graphics.Paint().apply {
-                        color = android.graphics.Color.parseColor("#94A3B8")
-                        textSize = (9.5f * pBubble.scale).coerceIn(8.5f, 12f) * density
-                        typeface = android.graphics.Typeface.MONOSPACE
-                        isAntiAlias = true
-                    }
+                    titlePaint.textSize = (11.5f * pBubble.scale).coerceIn(10f, 14f) * density
+                    subPaint.textSize = (9.5f * pBubble.scale).coerceIn(8.5f, 12f) * density
 
-                    val prefix = if (activeThoughtText != null) "🧠 AGENT THOUGHT" else "⚡ SPATIAL MIRROR"
+                    val prefix = if (activeThoughtText != null) "AGENT THOUGHT" else "SPATIAL MIRROR"
                     drawText(
                         prefix,
                         bLeft + 12.dp.toPx() * pBubble.scale,
                         bTop + 14.dp.toPx() * pBubble.scale,
-                        paintTitle
+                        titlePaint
                     )
                     val truncatedSub = if (hudThought.length > 34) hudThought.take(32) + "…" else hudThought
                     drawText(
                         truncatedSub,
                         bLeft + 12.dp.toPx() * pBubble.scale,
                         bTop + 28.dp.toPx() * pBubble.scale,
-                        paintSub
+                        subPaint
                     )
                 }
             }
+
+            // 9. Live Interactive User Touch/Drag 3D Particle Trails & Volumetric Ripples
+            drawInteractiveGestureField(
+                field = particleField,
+                nowMs = nowMs
+            )
         }
     }
 }

@@ -84,6 +84,11 @@ import com.example.ui.components.depthLayer3D
 import com.example.ui.components.entrance3D
 import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.glassCardContainerColor
+import com.example.ui.theme.glassInnerPanelColor
+import com.example.ui.theme.glassPanelOverlay
 import com.example.update.ApkInstallDiagnostics
 import com.example.update.AppUpdateChecker
 import com.example.update.GitHubReleaseInfo
@@ -226,10 +231,12 @@ fun AppUpdatesTab(
         // 3. GitHub Repository Configuration Card
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassPanelOverlay(cornerRadius = 20.dp),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = glassCardColors(),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -341,10 +348,12 @@ fun AppUpdatesTab(
         // 4. Push-to-GitHub One-Click Pipeline & Interactive Helper Guide
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassPanelOverlay(cornerRadius = 20.dp),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = glassCardColors(base = MaterialTheme.colorScheme.surfaceContainerLow),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -381,8 +390,8 @@ fun AppUpdatesTab(
                             .clip(MaterialTheme.shapes.medium)
                             .clickable { showPushHelperDialog = true },
                         shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                        color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surface),
+                        border = glassBorderStroke(accent = MaterialTheme.colorScheme.primary, isHighlighted = true)
                     ) {
                         Column(
                             modifier = Modifier
@@ -622,8 +631,8 @@ private fun LiveHotSyncCard(
 
             Surface(
                 shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surfaceContainerLow),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier
@@ -738,10 +747,14 @@ private fun UpdateStatusHeroCard(
                 tiltMultiplier = 0.9f,
                 cornerRadius = 20.dp,
                 accentColor = borderColor
-            ),
+            )
+            .glassPanelOverlay(cornerRadius = 20.dp, accentColor = borderColor),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)),
-        border = BorderStroke(1.dp, borderColor)
+        colors = glassCardColors(accent = borderColor),
+        border = glassBorderStroke(
+            accent = borderColor,
+            isHighlighted = updateState is UpdateCheckState.UpdateAvailable || updateState is UpdateCheckState.BuildInProgress
+        )
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -938,8 +951,11 @@ private fun UpdateStatusHeroCard(
                     val rel = updateState.release
                     Surface(
                         shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f))
+                        color = glassInnerPanelColor(
+                            base = MaterialTheme.colorScheme.secondaryContainer,
+                            accent = MaterialTheme.colorScheme.secondary
+                        ),
+                        border = glassBorderStroke(accent = MaterialTheme.colorScheme.secondary, isHighlighted = true)
                     ) {
                         Column(
                             modifier = Modifier
@@ -1027,7 +1043,8 @@ private fun UpdateStatusHeroCard(
                     val rel = updateState.release
                     Surface(
                         shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                        color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surfaceContainerLow),
+                        border = glassBorderStroke()
                     ) {
                         Column(
                             modifier = Modifier
@@ -1235,10 +1252,12 @@ private fun RecentReleasesCard(
     onOpenUrl: (String) -> Unit
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassPanelOverlay(cornerRadius = 20.dp),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        colors = glassCardColors(),
+        border = glassBorderStroke()
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -1468,9 +1487,12 @@ fun DashboardAppUpdateCard(
         shape = MaterialTheme.shapes.large,
         cornerRadius = 20.dp,
         containerColor = if (isAvailable) {
-            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.56f)
+            glassCardContainerColor(
+                base = MaterialTheme.colorScheme.secondaryContainer,
+                accent = MaterialTheme.colorScheme.secondary
+            )
         } else {
-            MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
+            glassCardContainerColor()
         },
         borderColor = when {
             isAvailable -> MaterialTheme.colorScheme.secondary
@@ -1606,7 +1628,7 @@ fun VersionZipExportCard(modifier: Modifier = Modifier) {
             .testTag("version_zip_export_card"),
         shape = MaterialTheme.shapes.large,
         cornerRadius = 20.dp,
-        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        containerColor = glassCardContainerColor(),
         borderColor = if (exportedBundle != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
         accentColor = if (exportedBundle != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
         tiltMultiplier = 0.85f

@@ -88,6 +88,11 @@ import com.example.ui.components.SecurityShield3DPrism
 import com.example.ui.components.floating3D
 import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.glassChromeContainerColor
+import com.example.ui.theme.glassInnerPanelColor
+import com.example.ui.theme.glassPanelOverlay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -328,8 +333,8 @@ private fun SecurityScreenTopHeader(
     val accent = MaterialTheme.colorScheme.primary
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        color = glassChromeContainerColor(),
+        border = glassBorderStroke(accent = accent)
     ) {
         Row(
             modifier = Modifier
@@ -476,10 +481,12 @@ private fun ClientsAndCredentialsTab(
         // Auth Mode & Static Bearer Token Card
         item(key = "auth_mode_card") {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassPanelOverlay(cornerRadius = 20.dp),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = glassCardColors(),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -518,8 +525,8 @@ private fun ClientsAndCredentialsTab(
                     Text("Static Bearer Token (CLI & Loopback)", style = MaterialTheme.typography.labelLarge)
                     Surface(
                         shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        color = glassInnerPanelColor(),
+                        border = glassBorderStroke()
                     ) {
                         Row(
                             modifier = Modifier
@@ -562,10 +569,12 @@ private fun ClientsAndCredentialsTab(
         // OAuth 2.1 Discovery Endpoints Reference Card
         item(key = "oauth_endpoints") {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassPanelOverlay(cornerRadius = 20.dp),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = glassCardColors(),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -611,8 +620,8 @@ private fun ClientsAndCredentialsTab(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = glassBorderStroke()
                 ) {
                     Column(
                         modifier = Modifier.padding(20.dp),
@@ -673,10 +682,12 @@ private fun ScopesAndPolicyTab(
         // Global Scope Policy Matrix
         item(key = "scopes_matrix") {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassPanelOverlay(cornerRadius = 20.dp),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = glassCardColors(),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -692,8 +703,8 @@ private fun ScopesAndPolicyTab(
                         val enabled = scope in policy.defaultScopes
                         Surface(
                             shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surfaceContainerLow),
+                            border = glassBorderStroke()
                         ) {
                             Row(
                                 modifier = Modifier
@@ -756,10 +767,12 @@ private fun ScopesAndPolicyTab(
         // OAuth 2.1 Security Hardening Switches
         item(key = "oauth_hardening") {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassPanelOverlay(cornerRadius = 20.dp),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = glassCardColors(),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -805,10 +818,12 @@ private fun ScopesAndPolicyTab(
         // Token Lifetimes (TTL)
         item(key = "token_lifetimes") {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassPanelOverlay(cornerRadius = 20.dp),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = glassCardColors(),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -848,10 +863,11 @@ private fun ScopesAndPolicyTab(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .glassPanelOverlay(cornerRadius = 20.dp, accentColor = MaterialTheme.colorScheme.primary)
                     .testTag("security_keystore_vault_card"),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                colors = glassCardColors(accent = MaterialTheme.colorScheme.primary),
+                border = glassBorderStroke(accent = MaterialTheme.colorScheme.primary, isHighlighted = true)
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -913,8 +929,8 @@ private fun ScopesAndPolicyTab(
 
                     Surface(
                         shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        color = glassInnerPanelColor(),
+                        border = glassBorderStroke()
                     ) {
                         Column(
                             modifier = Modifier
@@ -1044,10 +1060,19 @@ private fun ActiveSessionsTab(
         if (pendingApprovals.isNotEmpty()) {
             items(pendingApprovals, key = { "pending_${it.requestId}" }) { req ->
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glassPanelOverlay(cornerRadius = 20.dp, accentColor = MaterialTheme.colorScheme.primary),
                     shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
-                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                    colors = glassCardColors(
+                        accent = MaterialTheme.colorScheme.primary,
+                        base = MaterialTheme.colorScheme.primaryContainer
+                    ),
+                    border = glassBorderStroke(
+                        accent = MaterialTheme.colorScheme.primary,
+                        isHighlighted = true,
+                        width = 1.5.dp
+                    )
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -1098,10 +1123,12 @@ private fun ActiveSessionsTab(
         // Session Revocation Header + Emergency Kill Switch
         item(key = "sessions_header") {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassPanelOverlay(cornerRadius = 20.dp),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = glassCardColors(),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -1174,8 +1201,8 @@ private fun ActiveSessionsTab(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = glassBorderStroke()
                 ) {
                     Column(
                         modifier = Modifier.padding(22.dp),

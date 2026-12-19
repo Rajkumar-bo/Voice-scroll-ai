@@ -65,6 +65,8 @@ import com.example.data.TunnelTransportProfile
 import com.example.mcp.PersistentRelayTemplates
 import com.example.service.ServerPersistenceHelper
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassInnerPanelColor
 
 @Composable
 internal fun TemporaryTunnelMigrationBanner(
@@ -82,10 +84,29 @@ internal fun TemporaryTunnelMigrationBanner(
         ServerPersistenceHelper.isBatteryOptimizationIgnored(context)
     }
 
+    val isSplashBlocked = config.isSplashWallBlocked(stats.liveTunnelUrl)
+    val bannerTint = if (isSplashBlocked) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+    val bannerBg = if (isSplashBlocked) {
+        glassInnerPanelColor(
+            base = MaterialTheme.colorScheme.tertiaryContainer,
+            accent = MaterialTheme.colorScheme.tertiary
+        )
+    } else {
+        glassInnerPanelColor(
+            base = MaterialTheme.colorScheme.primaryContainer,
+            accent = MaterialTheme.colorScheme.primary
+        )
+    }
+    val bannerFg = if (isSplashBlocked) {
+        MaterialTheme.colorScheme.onTertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    }
+
     Surface(
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f)),
+        color = bannerBg,
+        border = glassBorderStroke(accent = bannerTint, isHighlighted = true),
         modifier = modifier
             .fillMaxWidth()
             .testTag("temp_tunnel_migration_banner")
@@ -101,21 +122,29 @@ internal fun TemporaryTunnelMigrationBanner(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.WarningAmber,
+                    imageVector = if (isSplashBlocked) Icons.Rounded.WarningAmber else Icons.Rounded.CloudDone,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.tertiary,
+                    tint = bannerTint,
                     modifier = Modifier.size(20.dp)
                 )
                 Text(
-                    text = stringResource(R.string.temp_tunnel_banner_title, durability.badge),
+                    text = if (isSplashBlocked) {
+                        stringResource(R.string.temp_tunnel_banner_title, durability.badge)
+                    } else {
+                        stringResource(R.string.universal_tunnel_info_title, durability.badge)
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                    color = bannerFg
                 )
             }
 
             Text(
-                text = stringResource(R.string.temp_tunnel_banner_body),
+                text = if (isSplashBlocked) {
+                    stringResource(R.string.temp_tunnel_banner_body)
+                } else {
+                    stringResource(R.string.universal_tunnel_info_body)
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -408,8 +437,8 @@ internal fun PersistentRelaySetupSection(
         // Expandable 1-click Cloudflare Worker & Node.js 24/7 Permanent Relay Deployment Templates
         Surface(
             shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surfaceContainerLow),
+            border = glassBorderStroke(),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(

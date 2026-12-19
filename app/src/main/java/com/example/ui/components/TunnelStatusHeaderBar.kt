@@ -35,8 +35,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SettingsEthernet
@@ -80,7 +82,11 @@ import com.example.mcp.ConnectionHealthState
 import com.example.mcp.LatencySample
 import com.example.mcp.TunnelLatencyTester
 import com.example.mcp.TunnelProbeState
+import com.example.ui.theme.LocalGlassThemeStyle
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassChromeContainerColor
+import com.example.ui.theme.glassInnerPanelColor
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -100,6 +106,7 @@ fun TunnelStatusHeaderBar(
     onStartServer: () -> Unit,
     onOpenTunnelConfig: () -> Unit,
     onOpenSecurityVault: () -> Unit,
+    onOpenThemeSwitcher: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -153,16 +160,14 @@ fun TunnelStatusHeaderBar(
         effectiveHealth == ConnectionHealthState.CONNECTING
     ) pulseAlpha else 1f
 
-    val compactHostLabel = remember(effectiveBaseUrl) {
-        effectiveBaseUrl
-            .removePrefix("https://")
-            .removePrefix("http://")
-            .ifBlank { "No tunnel configured" }
+    val compactHostLabel = remember(effectiveMcpUrl) {
+        effectiveMcpUrl
+            .ifBlank { "https://127.0.0.1:${config.port}/mcp" }
     }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+        color = glassChromeContainerColor(),
         tonalElevation = 2.dp
     ) {
         Column(
@@ -283,6 +288,25 @@ fun TunnelStatusHeaderBar(
                     )
                 }
 
+                // 1-Tap Theme & Glassmorphism Style Switcher Button
+                val activeGlass = LocalGlassThemeStyle.current
+                IconButton(
+                    onClick = {
+                        expanded = false
+                        onOpenThemeSwitcher()
+                    },
+                    modifier = Modifier
+                        .press3D()
+                        .testTag("header_theme_style_button")
+                ) {
+                    Icon(
+                        imageVector = if (activeGlass.isDark) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                        contentDescription = "Switch dark or light glassmorphism theme style",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
                 // 1-Tap Dedicated Security & Token Vault Button
                 IconButton(
                     onClick = {
@@ -290,7 +314,6 @@ fun TunnelStatusHeaderBar(
                         onOpenSecurityVault()
                     },
                     modifier = Modifier
-                        .size(40.dp)
                         .press3D()
                         .testTag("header_open_security_button")
                 ) {
@@ -332,9 +355,7 @@ fun TunnelStatusHeaderBar(
 
                 IconButton(
                     onClick = { expanded = !expanded },
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("header_expand_latency_tester")
+                    modifier = Modifier.testTag("header_expand_latency_tester")
                 ) {
                     Icon(
                         imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -360,8 +381,8 @@ fun TunnelStatusHeaderBar(
                             accentColor = statusColor
                         ),
                     shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.94f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    color = glassInnerPanelColor(),
+                    border = glassBorderStroke(accent = statusColor)
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
@@ -516,9 +537,7 @@ fun TunnelStatusHeaderBar(
                                     expanded = false
                                     onOpenTunnelConfig()
                                 },
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .testTag("header_open_tunnel_settings")
+                                modifier = Modifier.testTag("header_open_tunnel_settings")
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.SettingsEthernet,
@@ -546,8 +565,8 @@ private fun LatencyStatPill(
     Surface(
         modifier = modifier,
         shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surface),
+        border = glassBorderStroke(accent = accent)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),

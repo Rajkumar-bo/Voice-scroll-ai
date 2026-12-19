@@ -36,7 +36,7 @@ import com.example.data.TunnelMode
 import com.example.data.TunnelReconnectEvent
 import com.example.data.TunnelStatus
 import com.example.data.WorkflowRunStatus
-import com.example.mcp.BuiltInTunnelClient
+import com.example.mcp.UniversalSshTunnelClient
 import com.example.mcp.PersistentRelayTunnelClient
 import com.example.mcp.TunnelBackoffPolicy
 import com.example.mcp.TunnelClientEvent
@@ -201,7 +201,7 @@ class McpServerService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val serverMutex = Mutex()
     private var httpServer: McpHttpServer? = null
-    private val tunnelClient = BuiltInTunnelClient()
+    private val tunnelClient = UniversalSshTunnelClient()
     private val persistentRelayClient = PersistentRelayTunnelClient()
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -937,7 +937,7 @@ class McpServerService : Service() {
     private fun launchBuiltInTunnel(config: ServerConfig, currentIp: String) {
         persistentRelayClient.stop()
         val repo = SettingsRepository(applicationContext)
-        val sanitizedExisting = BuiltInTunnelClient.sanitizeSubdomain(config.tunnelSubdomain)
+        val sanitizedExisting = UniversalSshTunnelClient.sanitizeSubdomain(config.tunnelSubdomain)
         val pinnedSub = when {
             config.lockServerUrl && sanitizedExisting.isBlank() -> {
                 val generated = repo.generateStableSubdomain()
@@ -956,9 +956,9 @@ class McpServerService : Service() {
         }
 
         val effectiveRelayHost = if (config.turboTunnelEnabled) {
-            config.turboRelayHost.trim().ifBlank { BuiltInTunnelClient.DEFAULT_RELAY_HOST }
+            config.turboRelayHost.trim().ifBlank { UniversalSshTunnelClient.DEFAULT_RELAY_HOST }
         } else {
-            BuiltInTunnelClient.DEFAULT_RELAY_HOST
+            UniversalSshTunnelClient.DEFAULT_RELAY_HOST
         }
         val effectiveRelayIp = if (config.turboTunnelEnabled) {
             config.turboRelayIp.trim().takeIf { it.isNotBlank() }
@@ -968,7 +968,7 @@ class McpServerService : Service() {
         val effectiveRelayLabel = if (config.turboTunnelEnabled) {
             config.turboRelayLabel.ifBlank { "Turbo Edge" }
         } else {
-            "Standard Relay"
+            "Universal HTTPS (Pinggy / localhost.run)"
         }
 
         ServerPersistenceHelper.setTunnelSessionActive(applicationContext, true)
@@ -1038,14 +1038,14 @@ class McpServerService : Service() {
                                 severity = TelemetryLogSeverity.INFO,
                                 title = "Tunnel connection reset healed",
                                 message = "Recovered automatically using ${event.transportProtocol}.",
-                                source = "BuiltInTunnelClient",
+                                source = "UniversalSshTunnelClient",
                                 detail = "${event.reason} • IP: ${event.resolvedRelayIp ?: "auto"}"
                             )
                         )
                     }
                     is TunnelClientEvent.Connected -> {
                         val isRecovery = event.wasReconnect || AppStateRegistry.tunnelMetrics.value.reconnectCount > 0
-                        val connectedSub = BuiltInTunnelClient.extractSubdomain(event.publicUrl)
+                        val connectedSub = UniversalSshTunnelClient.extractSubdomain(event.publicUrl)
                             .ifBlank { pinnedSub }
                         AppStateRegistry.updateTunnelMetrics { cur ->
                             cur.copy(
@@ -1075,7 +1075,7 @@ class McpServerService : Service() {
                             TunnelReconnectEvent(
                                 kind = TunnelEventKind.CONNECTED,
                                 title = if (event.wasReconnect) "Tunnel reconnected" else "Tunnel connected",
-                                detail = "${event.transportProtocol} • ${event.resolvedRelayIp ?: "anycast"} • ${event.workerCount} workers",
+                                detail = "${event.transportProtocol} • ${event.resolvedRelayIp ?: "anycast"} • ${event.workerCount} stream",
                                 latencyMs = event.handshakeLatencyMs
                             )
                         )
@@ -1086,7 +1086,7 @@ class McpServerService : Service() {
                                     severity = TelemetryLogSeverity.INFO,
                                     title = "HTTPS tunnel reconnected",
                                     message = "Restored ${event.publicUrl} in ${event.handshakeLatencyMs}ms.",
-                                    source = "BuiltInTunnelClient",
+                                    source = "UniversalSshTunnelClient",
                                     detail = "Route: $effectiveRelayLabel (${event.transportProtocol}) • IP: ${event.resolvedRelayIp ?: "auto"}"
                                 )
                             )
@@ -1121,8 +1121,8 @@ class McpServerService : Service() {
                                     severity = if (event.isErrorState) TelemetryLogSeverity.ERROR else TelemetryLogSeverity.WARNING,
                                     title = "Tunnel recovering (attempt #${event.attempt})",
                                     message = event.reason,
-                                    source = "BuiltInTunnelClient",
-                                    detail = "Locked subdomain: ${pinnedSub.ifBlank { "auto" }} • Relay: $effectiveRelayLabel"
+                                    source = "UniversalSshTunnelClient",
+                                    detail = "Route: $effectiveRelayLabel"
                                 )
                             )
                         }
@@ -1154,7 +1154,7 @@ class McpServerService : Service() {
                                 severity = TelemetryLogSeverity.ERROR,
                                 title = "HTTPS tunnel error",
                                 message = event.reason,
-                                source = "BuiltInTunnelClient",
+                                source = "UniversalSshTunnelClient",
                                 detail = "Attempt #${event.attempt} • Relay: $effectiveRelayLabel"
                             )
                         )
@@ -1168,10 +1168,8 @@ class McpServerService : Service() {
             },
             onStateChanged = { status, publicUrl, activeCount, err ->
                 if (status == TunnelStatus.CONNECTED && publicUrl.startsWith("https://")) {
-                    val assignedSub = BuiltInTunnelClient.extractSubdomain(publicUrl)
+                    val assignedSub = UniversalSshTunnelClient.extractSubdomain(publicUrl)
                     val curCfg = AppStateRegistry.config.value
-                    // Never overwrite the user's permanent locked subdomain while we're only on a
-                    // temporary fallback waiting for localtunnel.me to release the ghost session.
                     val isTempFallback = tunnelClient.isOnTemporaryFallback()
                     val shouldPersistSub = assignedSub.isNotBlank() && !isTempFallback && (
                         curCfg.tunnelSubdomain.isBlank() ||

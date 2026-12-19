@@ -63,10 +63,15 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.AppStateRegistry
 import com.example.playbook.Playbook
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import com.example.playbook.Playbook3DFlowchartCanvas
 import com.example.playbook.PlaybookExecutionEngine
 import com.example.playbook.PlaybookNode
 import com.example.playbook.PlaybookNodeStatus
+import com.example.playbook.PlaybookTemplateGalleryStrip
+import com.example.playbook.PlaybookTemplatesBottomSheet
 import com.example.playbook.SamplePlaybooks
 import com.example.service.FloatingHolographicHudService
 import com.example.ui.components.Emoji3DAnimated
@@ -75,6 +80,9 @@ import com.example.ui.components.SignalBeacon3D
 import com.example.ui.components.Text3DAnimated
 import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassCardContainerColor
+import com.example.ui.theme.glassInnerPanelColor
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -93,8 +101,16 @@ fun PlaybookFlowchartScreen(
 
     var selectedNode by remember { mutableStateOf<PlaybookNode?>(null) }
     var autoOrbitEnabled by remember { mutableStateOf(true) }
+    var selectedCategory by remember { mutableStateOf("All") }
+    var showTemplatesSheet by remember { mutableStateOf(false) }
 
-    val currentPlaybook = activePlaybook ?: SamplePlaybooks.FOOD_DELIVERY
+    val currentPlaybook = activePlaybook ?: SamplePlaybooks.MORNING_COMMUTE_BRIEFING
+    val filteredPlaybooks = remember(selectedCategory) {
+        SamplePlaybooks.filterByCategory(selectedCategory)
+    }
+    val activeAccent = remember(currentPlaybook.accentColorHex) {
+        Color(currentPlaybook.accentColorHex)
+    }
 
     Column(
         modifier = modifier
@@ -179,128 +195,190 @@ fun PlaybookFlowchartScreen(
             )
         }
 
-        // Playbook Template Selector Chips
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SamplePlaybooks.ALL.forEach { pb ->
-                FilterChip(
-                    selected = currentPlaybook.id == pb.id,
-                    onClick = {
-                        PlaybookExecutionEngine.selectPlaybook(pb)
-                        selectedNode = null
-                    },
-                    modifier = Modifier.testTag("playbook_select_${pb.id}"),
-                    label = { Text(pb.category, style = MaterialTheme.typography.labelSmall) }
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            FilterChip(
-                selected = autoOrbitEnabled,
-                onClick = { autoOrbitEnabled = !autoOrbitEnabled },
-                modifier = Modifier.testTag("playbook_auto_orbit_chip"),
-                label = { Text("Orbit", style = MaterialTheme.typography.labelSmall) }
-            )
-        }
-
-        // Main 3D Flowchart Canvas
-        Floating3DDepthCard(
-            accentColor = if (currentPlaybook.isRunning) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-            borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(300.dp)
-        ) {
-            Playbook3DFlowchartCanvas(
-                playbook = currentPlaybook,
-                selectedNodeId = selectedNode?.id,
-                onSelectNode = { selectedNode = it },
-                autoOrbitEnabled = autoOrbitEnabled,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        // Action Buttons Row (Run / Stop, Reset, Speed)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Button(
-                onClick = {
-                    if (currentPlaybook.isRunning) {
-                        PlaybookExecutionEngine.stopExecution()
-                    } else {
-                        PlaybookExecutionEngine.startExecution(context) { node ->
-                            selectedNode = node
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .press3D()
-                    .testTag("playbook_run_stop_btn"),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (currentPlaybook.isRunning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                )
-            ) {
-                Icon(
-                    imageVector = if (currentPlaybook.isRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = if (currentPlaybook.isRunning) "Stop Flow" else "Run Playbook",
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            OutlinedButton(
-                onClick = {
-                    PlaybookExecutionEngine.resetPlaybook()
-                    selectedNode = null
-                },
-                modifier = Modifier
-                    .height(48.dp)
-                    .press3D()
-                    .testTag("playbook_reset_btn"),
-                contentPadding = PaddingValues(horizontal = 12.dp)
-            ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Reset")
-            }
-
-            // Speed Selector Chips
-            listOf(0.5f, 1.0f, 2.0f).forEach { spd ->
-                FilterChip(
-                    selected = executionSpeed == spd,
-                    onClick = { PlaybookExecutionEngine.setSpeed(spd) },
-                    modifier = Modifier.testTag("speed_${spd}x"),
-                    label = { Text("${spd}x", style = MaterialTheme.typography.labelSmall) }
-                )
-            }
-        }
-
-        // Selected Node Inspection & Execution Logs
+        // Scrollable body containing template gallery, 3D canvas, controls, inspector & logs
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 16.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(bottom = 20.dp)
         ) {
+            // 3D Animated Multi-App Workflow Template Gallery
+            item(key = "template_gallery_strip") {
+                PlaybookTemplateGalleryStrip(
+                    playbooks = filteredPlaybooks,
+                    activePlaybookId = currentPlaybook.id,
+                    selectedCategory = selectedCategory,
+                    onCategorySelected = { selectedCategory = it },
+                    onSelectPlaybook = { pb ->
+                        PlaybookExecutionEngine.selectPlaybook(pb)
+                        selectedNode = null
+                    },
+                    onQuickRunPlaybook = { pb ->
+                        PlaybookExecutionEngine.selectPlaybook(pb)
+                        selectedNode = null
+                        PlaybookExecutionEngine.startExecution(context) { node ->
+                            selectedNode = node
+                        }
+                    },
+                    onOpenBrowseAll = { showTemplatesSheet = true }
+                )
+            }
+
+            // Main 3D Flowchart Canvas
+            item(key = "flowchart_3d_canvas_card") {
+                Floating3DDepthCard(
+                    accentColor = if (currentPlaybook.isRunning) MaterialTheme.colorScheme.secondary else activeAccent,
+                    borderColor = activeAccent.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(280.dp)
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Playbook3DFlowchartCanvas(
+                            playbook = currentPlaybook,
+                            selectedNodeId = selectedNode?.id,
+                            onSelectNode = { selectedNode = it },
+                            autoOrbitEnabled = autoOrbitEnabled,
+                            modifier = Modifier.fillMaxSize()
+                        )
+
+                        // Active workflow app-chain HUD strip overlay
+                        if (currentPlaybook.appBadges.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(10.dp)
+                                    .horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color(0xCC0F172A),
+                                    border = BorderStroke(0.8.dp, activeAccent.copy(alpha = 0.65f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        currentPlaybook.appBadges.forEachIndexed { idx, app ->
+                                            Text(
+                                                text = app,
+                                                fontFamily = MonoFontFamily,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 1
+                                            )
+                                            if (idx < currentPlaybook.appBadges.lastIndex) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                                    contentDescription = null,
+                                                    tint = activeAccent,
+                                                    modifier = Modifier.size(10.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Compact Orbit Toggle floating top-right on canvas
+                        FilterChip(
+                            selected = autoOrbitEnabled,
+                            onClick = { autoOrbitEnabled = !autoOrbitEnabled },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("playbook_auto_orbit_chip"),
+                            label = { Text("Orbit", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+
+            // Action Buttons Row (Run / Stop, Reset, Speed)
+            item(key = "controls_row") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = {
+                            if (currentPlaybook.isRunning) {
+                                PlaybookExecutionEngine.stopExecution()
+                            } else {
+                                PlaybookExecutionEngine.startExecution(context) { node ->
+                                    selectedNode = node
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .press3D()
+                            .testTag("playbook_run_stop_btn"),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (currentPlaybook.isRunning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (currentPlaybook.isRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (currentPlaybook.isRunning) "Stop Flow" else "Run Playbook",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            PlaybookExecutionEngine.resetPlaybook()
+                            selectedNode = null
+                        },
+                        modifier = Modifier
+                            .height(48.dp)
+                            .press3D()
+                            .testTag("playbook_reset_btn"),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Reset")
+                    }
+
+                    // Speed Selector Chips
+                    listOf(0.5f, 1.0f, 2.0f).forEach { spd ->
+                        FilterChip(
+                            selected = executionSpeed == spd,
+                            onClick = { PlaybookExecutionEngine.setSpeed(spd) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("speed_${spd}x"),
+                            label = { Text("${spd}x", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
             // Selected node details card
             selectedNode?.let { node ->
                 item(key = "selected_node_card") {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                        color = glassCardContainerColor(
+                            base = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            accent = MaterialTheme.colorScheme.primary
+                        ),
+                        border = glassBorderStroke(accent = MaterialTheme.colorScheme.primary, isHighlighted = true),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -327,6 +405,15 @@ fun PlaybookFlowchartScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                            if (node.targetAppLabel.isNotBlank()) {
+                                Text(
+                                    text = "App: ${node.targetAppLabel}",
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = activeAccent
+                                )
+                            }
                             if (node.targetPackage.isNotBlank()) {
                                 Text(
                                     text = "Package: ${node.targetPackage}",
@@ -384,7 +471,8 @@ fun PlaybookFlowchartScreen(
                 item(key = "empty_logs") {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        color = glassInnerPanelColor(),
+                        border = glassBorderStroke(),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -402,8 +490,12 @@ fun PlaybookFlowchartScreen(
                     }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        border = BorderStroke(0.5.dp, if (log.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant),
+                        color = glassInnerPanelColor(),
+                        border = glassBorderStroke(
+                            accent = if (log.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            isHighlighted = log.isError,
+                            width = 0.75.dp
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -435,5 +527,27 @@ fun PlaybookFlowchartScreen(
                 }
             }
         }
+    }
+
+    if (showTemplatesSheet) {
+        PlaybookTemplatesBottomSheet(
+            selectedCategory = selectedCategory,
+            activePlaybookId = currentPlaybook.id,
+            onCategorySelected = { selectedCategory = it },
+            onSelectAndClose = { pb ->
+                PlaybookExecutionEngine.selectPlaybook(pb)
+                selectedNode = null
+                showTemplatesSheet = false
+            },
+            onRunAndClose = { pb ->
+                PlaybookExecutionEngine.selectPlaybook(pb)
+                selectedNode = null
+                showTemplatesSheet = false
+                PlaybookExecutionEngine.startExecution(context) { node ->
+                    selectedNode = node
+                }
+            },
+            onDismiss = { showTemplatesSheet = false }
+        )
     }
 }

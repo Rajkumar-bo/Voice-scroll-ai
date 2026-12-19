@@ -97,6 +97,37 @@ class AiAgentOrchestrator(
         optionalProperties = listOf("tool_name", "arguments_json", "thought")
     )
 
+    private val intentSchema = Schema.obj(
+        properties = mapOf(
+            "category" to Schema.enumeration(
+                values = AgentIntentCategory.entries.map { it.name },
+                description = "Best matching high-level Android automation intent category"
+            ),
+            "action_label" to Schema.string(
+                description = "Short 2-5 word UI badge summarizing the parsed intent, e.g. 'Tap Submit Button' or 'Check Battery & Notifications'"
+            ),
+            "suggested_tool" to Schema.string(
+                description = "Best matching MCP tool name from the available tools list, or null for multi-step/conversational requests",
+                nullable = true
+            ),
+            "arguments_json" to Schema.string(
+                description = "JSON object string of extracted key-value slots/arguments from speech, e.g. '{\"app\":\"Settings\"}'",
+                nullable = true
+            ),
+            "confidence" to Schema.double(
+                description = "Confidence score between 0.0 and 1.0"
+            ),
+            "suggested_prompt" to Schema.string(
+                description = "Clean, unambiguous imperative command ready for execution by the MCP AI Agent"
+            ),
+            "rationale" to Schema.string(
+                description = "Brief 1-sentence explanation of why this intent and tool were selected",
+                nullable = true
+            )
+        ),
+        optionalProperties = listOf("suggested_tool", "arguments_json", "rationale")
+    )
+
     private fun buildSystemPrompt(): String {
         val config = AppStateRegistry.config.value
         val enabledTools = McpToolRegistry.allTools
@@ -165,6 +196,15 @@ class AiAgentOrchestrator(
         }
     }
 
+    private fun intentGenerationConfig(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = intentSchema
+        maxOutputTokens = 2048
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+        }
+    }
+
     private val primaryPlannerModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-4-hydrogen",
@@ -176,6 +216,20 @@ class AiAgentOrchestrator(
         Firebase.ai.generativeModel(
             modelName = "gemini-3.5-flash-lite",
             generationConfig = plannerGenerationConfig(ThinkingLevel.MINIMAL)
+        )
+    }
+
+    private val primaryIntentModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = intentGenerationConfig(ThinkingLevel.LOW)
+        )
+    }
+
+    private val fallbackIntentModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = intentGenerationConfig(ThinkingLevel.MINIMAL)
         )
     }
 
@@ -191,6 +245,100 @@ class AiAgentOrchestrator(
             modelName = "gemini-3.5-flash-lite",
             generationConfig = streamGenerationConfig(ThinkingLevel.MINIMAL)
         )
+    }
+
+    /**
+     * Parses a spoken user utterance into a structured [ParsedSpeechIntent] using built-in Gemini
+     * (`Firebase.ai`) with automatic failover to `gemini-3.5-flash-lite`. Preserves the fast local
+     * preview if offline or if Gemini cannot complete within the split timeout window.
+     */
+    suspend fun parseSpeechIntent(
+        transcript: String,
+        fastPreview: ParsedSpeechIntent?,
+        savedMacroNames: List<String>
+    ): SpeechIntentRefinementResult {
+        val cleanTranscript = transcript.trim()
+        val baseline = fastPreview ?: AgentSpeechIntentParser.parseStreamingIntent(
+            rawTranscript = cleanTranscript,
+            isFinal = true,
+            savedMacroNames = savedMacroNames
+        ) ?: ParsedSpeechIntent(
+            rawTranscript = cleanTranscript,
+            normalizedCommand = cleanTranscript,
+            category = AgentIntentCategory.CONVERSATIONAL,
+            actionLabel = "Gemini MCP Command",
+            suggestedToolName = null,
+            confidence = 0.6f,
+            isFinal = true,
+            suggestedPrompt = cleanTranscript
+        )
+
+        if (cleanTranscript.isEmpty()) {
+            return SpeechIntentRefinementResult(intent = baseline)
+        }
+
+        val config = AppStateRegistry.config.value
+        val enabledToolNames = McpToolRegistry.allTools
+            .filter { it.name !in config.disabledTools }
+            .filter { !(config.readOnlyMode && it.isWriteAction) }
+            .joinToString(", ") { it.name }
+
+        val macrosNote = if (savedMacroNames.isEmpty()) {
+            "none"
+        } else {
+            savedMacroNames.take(15).joinToString(", ")
+        }
+
+        val prompt = """
+            Parse this spoken Android voice command into a precise structured MCP automation intent.
+            Spoken transcript: "$cleanTranscript"
+            Read-Only Mode: ${config.readOnlyMode}
+            Saved Gesture Macros: $macrosNote
+            Available MCP Tools: $enabledToolNames
+            Initial heuristic parse: action="${baseline.actionLabel}", tool=${baseline.suggestedToolName ?: "none"}, confidence=${baseline.confidence}
+
+            Rules:
+            - Correct obvious speech-to-text typos (e.g. app names or UI labels) in suggested_prompt and action_label.
+            - Set suggested_tool only if a single primary tool clearly matches; leave null for multi-step workflows or open Q&A.
+            - Keep action_label concise (2-5 words) and suggested_prompt clean, actionable, and faithful to user intent.
+        """.trimIndent()
+
+        return try {
+            val jsonStr = runWithFallback(primaryIntentModel, fallbackIntentModel) { model ->
+                val buf = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buf.append(chunk.text.orEmpty())
+                }
+                buf.toString()
+            }
+            val parsed = AgentSpeechIntentParser.parseGeminiIntentJson(
+                jsonString = jsonStr,
+                rawTranscript = cleanTranscript,
+                fallbackPreview = baseline
+            )
+            if (parsed != null) {
+                SpeechIntentRefinementResult(intent = parsed)
+            } else {
+                SpeechIntentRefinementResult(
+                    intent = baseline,
+                    geminiError = "Gemini returned an unreadable intent payload; using instant local parse."
+                )
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.w(TAG, "Gemini speech-to-intent timed out; keeping fast preview", e)
+            SpeechIntentRefinementResult(
+                intent = baseline,
+                geminiError = "Gemini intent refinement timed out; kept instant local parse."
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Gemini speech-to-intent failed", e)
+            SpeechIntentRefinementResult(
+                intent = baseline,
+                geminiError = e.localizedMessage?.let { "Gemini parser fallback: $it" }
+            )
+        }
     }
 
     suspend fun runAgentTurn(

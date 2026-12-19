@@ -23,10 +23,14 @@ import com.example.ai.AgentStepCallbacks
 import com.example.ai.AiAgentOrchestrator
 import com.example.ai.AutonomousWorkflowEngine
 import com.example.ai.FirebaseRuntimeConfig
+import com.example.ai.ParsedSpeechIntent
 import com.example.data.AiProvider
 import com.example.data.AppStateRegistry
+import com.example.data.AppThemeMode
 import com.example.data.AuditLogEntry
 import com.example.data.AuthMode
+import com.example.data.GlassmorphismStyle
+import com.example.data.ThemeGlassDefaults
 import com.example.data.AutomationMacroDoc
 import com.example.data.ChatMessage
 import com.example.data.CloudAuditLogDoc
@@ -62,6 +66,7 @@ import com.example.data.TelemetryLogSeverity
 import com.example.data.TermuxBridgeStatus
 import com.example.data.TermuxCommandHistoryItem
 import com.example.data.TermuxLinkState
+import com.example.data.TouchFeedbackDefaults
 import com.example.data.TermuxPacketLog
 import com.example.data.TokenOptimizationLevel
 import com.example.data.ToolCallTrace
@@ -70,7 +75,7 @@ import com.example.data.TunnelConnectionMetrics
 import com.example.data.TunnelMode
 import com.example.data.TunnelStatus
 import kotlin.math.abs
-import com.example.mcp.BuiltInTunnelClient
+import com.example.mcp.UniversalSshTunnelClient
 import com.example.mcp.ClientConfigGenerator
 import com.example.mcp.ConnectionHealthState
 import com.example.mcp.ConnectorClientProfile
@@ -94,6 +99,8 @@ import com.example.security.OAuthManager
 import com.example.security.PiiPrivacyEngine
 import com.example.security.TokenVaultStatus
 import com.example.service.AccessibilityNodeInspector
+import com.example.service.AgentSpeechToIntentEngine
+import com.example.service.AgentVoiceConsoleState
 import com.example.service.GestureFeedbackEngine
 import com.example.service.GestureMacroJsonExporter
 import com.example.service.GestureMacroPlayer
@@ -229,6 +236,20 @@ class MainViewModel(
         onStopPlayback = { stopGestureMacroPlayback() }
     )
     val voiceMacroState: StateFlow<VoiceMacroUiState> = voiceMacroRecognizer.state
+
+    private val agentSpeechEngine = AgentSpeechToIntentEngine(
+        context = appContext,
+        getSavedMacroNames = { AppStateRegistry.gestureMacros.value.map { it.name } },
+        onBeforeStart = {
+            if (voiceMacroRecognizer.state.value.isActivelyListening) {
+                voiceMacroRecognizer.stopListening()
+            }
+        },
+        onFinalTranscript = { transcript, previewIntent ->
+            refineAndMaybeExecuteAgentSpeechIntent(transcript, previewIntent)
+        }
+    )
+    val agentVoiceState: StateFlow<AgentVoiceConsoleState> = agentSpeechEngine.state
 
     val config = AppStateRegistry.config
     val runtimeStats = AppStateRegistry.runtimeStats
@@ -482,6 +503,9 @@ class MainViewModel(
     private val _macroTransferFeedback = MutableStateFlow<String?>(null)
     val macroTransferFeedback: StateFlow<String?> = _macroTransferFeedback.asStateFlow()
 
+    private val _isExportingDiagnostics = MutableStateFlow(false)
+    val isExportingDiagnostics: StateFlow<Boolean> = _isExportingDiagnostics.asStateFlow()
+
     init {
         ShizukuAdbBridge.initialize(appContext)
         viewModelScope.launch {
@@ -544,12 +568,12 @@ class MainViewModel(
             if (loaded.autoStartTunnelOnLaunch) {
                 var needsManagedTunnel = loaded.isManagedOnDeviceTunnel()
                 if (loaded.tunnelMode == TunnelMode.LOCAL_LAN) {
-                    val stableSub = BuiltInTunnelClient.sanitizeSubdomain(loaded.tunnelSubdomain)
+                    val stableSub = UniversalSshTunnelClient.sanitizeSubdomain(loaded.tunnelSubdomain)
                         .ifBlank { settingsRepo.generateStableSubdomain() }
                     settingsRepo.saveConfig { cur ->
                         cur.copy(
                             tunnelMode = TunnelMode.BUILT_IN_HTTPS,
-                            tunnelSubdomain = BuiltInTunnelClient.sanitizeSubdomain(cur.tunnelSubdomain)
+                            tunnelSubdomain = UniversalSshTunnelClient.sanitizeSubdomain(cur.tunnelSubdomain)
                                 .ifBlank { stableSub }
                         )
                     }
@@ -610,7 +634,7 @@ class MainViewModel(
                         selectedRegionLabel = latest.turboRelayLabel.ifBlank {
                             if (latest.turboTunnelEnabled) "Fastest Auto Relay" else "Standard Global Relay"
                         },
-                        selectedRelayHost = latest.turboRelayHost.ifBlank { BuiltInTunnelClient.DEFAULT_RELAY_HOST },
+                        selectedRelayHost = latest.turboRelayHost.ifBlank { UniversalSshTunnelClient.DEFAULT_RELAY_HOST },
                         selectedRelayIp = latest.turboRelayIp.takeIf { it.isNotBlank() }
                     )
                 }
@@ -622,11 +646,7 @@ class MainViewModel(
             combine(AppStateRegistry.config, AppStateRegistry.runtimeStats) { cfg, st ->
                 val isPublicLive = cfg.hasPublicHttpsUrl(st.liveTunnelUrl) &&
                     (cfg.tunnelMode != TunnelMode.BUILT_IN_HTTPS || st.tunnelStatus == TunnelStatus.CONNECTED)
-                val wsTargetBase = if (cfg.tunnelMode == TunnelMode.BUILT_IN_HTTPS && !isPublicLive && st.isRunning) {
-                    "http://127.0.0.1:${cfg.port}"
-                } else {
-                    cfg.effectiveBaseUrl(st.localIp, st.liveTunnelUrl)
-                }
+                val wsTargetBase = cfg.probeTargetBaseUrl(st.localIp, st.liveTunnelUrl)
                 Triple(cfg, st, wsTargetBase to isPublicLive)
             }.distinctUntilChanged().collect { (cfg, st, targetInfo) ->
                 val (baseUrl, isPublicLive) = targetInfo
@@ -843,7 +863,7 @@ class MainViewModel(
             var lastProbedEndpoint = ""
             combine(AppStateRegistry.config, AppStateRegistry.runtimeStats) { cfg, st ->
                 Triple(
-                    cfg.effectiveBaseUrl(st.localIp, st.liveTunnelUrl),
+                    cfg.probeTargetBaseUrl(st.localIp, st.liveTunnelUrl),
                     st.isRunning,
                     st.tunnelStatus
                 )
@@ -946,7 +966,7 @@ class MainViewModel(
                 val st = runtimeStats.value
                 val cfg = config.value
                 if (st.tunnelStatus == TunnelStatus.CONNECTING) continue
-                val activeUrl = cfg.effectiveBaseUrl(st.localIp, st.liveTunnelUrl)
+                val activeUrl = cfg.probeTargetBaseUrl(st.localIp, st.liveTunnelUrl)
                 val hasTarget = (st.isRunning || cfg.hasPublicHttpsUrl(st.liveTunnelUrl)) &&
                     activeUrl.startsWith("http")
                 if (!hasTarget) continue
@@ -1198,7 +1218,7 @@ class MainViewModel(
     private suspend fun executeSingleTunnelProbe(silent: Boolean = false) {
         val cfg = config.value
         val st = runtimeStats.value
-        val targetBase = cfg.effectiveBaseUrl(st.localIp, st.liveTunnelUrl)
+        val targetBase = cfg.probeTargetBaseUrl(st.localIp, st.liveTunnelUrl)
         val isPublic = cfg.hasPublicHttpsUrl(st.liveTunnelUrl)
 
         _tunnelProbeState.update {
@@ -1290,9 +1310,9 @@ class MainViewModel(
                         enabled = false,
                         selectedRegionId = "",
                         selectedRegionLabel = "Standard Global Relay",
-                        selectedRelayHost = BuiltInTunnelClient.DEFAULT_RELAY_HOST,
+                        selectedRelayHost = UniversalSshTunnelClient.DEFAULT_RELAY_HOST,
                         selectedRelayIp = null,
-                        statusMessage = "Turbo Tunnel off — using default global anycast relay"
+                        statusMessage = "Turbo Tunnel off — using default Pinggy / localhost.run global relay"
                     )
                 }
                 if (runtimeStats.value.isRunning && config.value.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
@@ -1396,13 +1416,13 @@ class MainViewModel(
         val prevStats = runtimeStats.value
         val alreadyConnectedOnSameRelay = prevStats.tunnelStatus == TunnelStatus.CONNECTED &&
             prevCfg.tunnelMode == TunnelMode.BUILT_IN_HTTPS &&
-            prevCfg.turboRelayHost.ifBlank { BuiltInTunnelClient.DEFAULT_RELAY_HOST }
+            prevCfg.turboRelayHost.ifBlank { UniversalSshTunnelClient.DEFAULT_RELAY_HOST }
                 .equals(winner.relayHost, ignoreCase = true) &&
             prevCfg.turboRelayIp.equals(winner.resolvedIp.orEmpty(), ignoreCase = true)
 
         val markedCandidates = candidates.map { it.copy(isSelected = it.id == winner.id) }
         settingsRepo.saveConfig { current ->
-            val stored = BuiltInTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
+            val stored = UniversalSshTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
             val effectiveSub = when {
                 stored.isNotBlank() -> stored
                 current.lockServerUrl -> settingsRepo.generateStableSubdomain()
@@ -1806,7 +1826,8 @@ class MainViewModel(
                 context = appContext,
                 type = GestureVisualType.TAP,
                 audioEnabled = cfg.gestureAudioEnabled,
-                hapticsEnabled = cfg.gestureHapticsEnabled
+                hapticsEnabled = cfg.gestureHapticsEnabled,
+                eventId = id
             )
             AppStateRegistry.emitGestureVisualEvent(
                 GestureVisualEvent(
@@ -1859,7 +1880,8 @@ class MainViewModel(
                 context = appContext,
                 type = GestureVisualType.SWIPE,
                 audioEnabled = cfg.gestureAudioEnabled,
-                hapticsEnabled = cfg.gestureHapticsEnabled
+                hapticsEnabled = cfg.gestureHapticsEnabled,
+                eventId = id
             )
             AppStateRegistry.emitGestureVisualEvent(
                 GestureVisualEvent(
@@ -1910,7 +1932,8 @@ class MainViewModel(
                 context = appContext,
                 type = pinchType,
                 audioEnabled = cfg.gestureAudioEnabled,
-                hapticsEnabled = cfg.gestureHapticsEnabled
+                hapticsEnabled = cfg.gestureHapticsEnabled,
+                eventId = id
             )
             AppStateRegistry.emitGestureVisualEvent(
                 GestureVisualEvent(
@@ -1941,11 +1964,14 @@ class MainViewModel(
             settingsRepo.saveConfig { it.copy(gestureAudioEnabled = enabled) }
         }
         if (enabled) {
+            val cfg = config.value
             GestureFeedbackEngine.playGestureFeedback(
                 context = appContext,
                 type = GestureVisualType.TAP,
                 audioEnabled = true,
-                hapticsEnabled = false
+                hapticsEnabled = false,
+                hapticIntensity = cfg.gestureHapticIntensity,
+                clickFrequencyHz = cfg.gestureClickFrequencyHz
             )
         }
     }
@@ -1955,13 +1981,140 @@ class MainViewModel(
             settingsRepo.saveConfig { it.copy(gestureHapticsEnabled = enabled) }
         }
         if (enabled) {
+            val cfg = config.value
             GestureFeedbackEngine.playGestureFeedback(
                 context = appContext,
                 type = GestureVisualType.TAP,
                 audioEnabled = false,
-                hapticsEnabled = true
+                hapticsEnabled = true,
+                hapticIntensity = cfg.gestureHapticIntensity,
+                clickFrequencyHz = cfg.gestureClickFrequencyHz
             )
         }
+    }
+
+    fun updateGestureHapticIntensity(intensity: Float, previewPulse: Boolean = false) {
+        val safeIntensity = TouchFeedbackDefaults.normalizeHapticIntensity(intensity)
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(gestureHapticIntensity = safeIntensity) }
+        }
+        if (previewPulse) {
+            val cfg = config.value
+            GestureFeedbackEngine.playGestureFeedback(
+                context = appContext,
+                type = GestureVisualType.TAP,
+                audioEnabled = false,
+                hapticsEnabled = true,
+                hapticIntensity = safeIntensity,
+                clickFrequencyHz = cfg.gestureClickFrequencyHz
+            )
+        }
+    }
+
+    fun updateGestureClickFrequencyHz(frequencyHz: Int, previewClick: Boolean = false) {
+        val safeFreq = TouchFeedbackDefaults.normalizeClickFrequencyHz(frequencyHz)
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(gestureClickFrequencyHz = safeFreq) }
+        }
+        if (previewClick) {
+            val cfg = config.value
+            GestureFeedbackEngine.playGestureFeedback(
+                context = appContext,
+                type = GestureVisualType.TAP,
+                audioEnabled = true,
+                hapticsEnabled = false,
+                hapticIntensity = cfg.gestureHapticIntensity,
+                clickFrequencyHz = safeFreq
+            )
+        }
+    }
+
+    fun previewTouchFeedback(type: GestureVisualType = GestureVisualType.TAP) {
+        val cfg = config.value
+        val hasAudio = cfg.gestureAudioEnabled
+        val hasHaptics = cfg.gestureHapticsEnabled
+        GestureFeedbackEngine.playGestureFeedback(
+            context = appContext,
+            type = type,
+            audioEnabled = hasAudio || !hasHaptics,
+            hapticsEnabled = hasHaptics || !hasAudio,
+            hapticIntensity = cfg.gestureHapticIntensity,
+            clickFrequencyHz = cfg.gestureClickFrequencyHz
+        )
+    }
+
+    fun resetTouchFeedbackDefaults() {
+        viewModelScope.launch {
+            settingsRepo.saveConfig {
+                it.copy(
+                    gestureHapticIntensity = TouchFeedbackDefaults.DEFAULT_HAPTIC_INTENSITY,
+                    gestureClickFrequencyHz = TouchFeedbackDefaults.DEFAULT_CLICK_FREQ_HZ
+                )
+            }
+        }
+        GestureFeedbackEngine.playGestureFeedback(
+            context = appContext,
+            type = GestureVisualType.TAP,
+            audioEnabled = config.value.gestureAudioEnabled,
+            hapticsEnabled = config.value.gestureHapticsEnabled,
+            hapticIntensity = TouchFeedbackDefaults.DEFAULT_HAPTIC_INTENSITY,
+            clickFrequencyHz = TouchFeedbackDefaults.DEFAULT_CLICK_FREQ_HZ
+        )
+    }
+
+    fun updateThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(themeMode = mode) }
+        }
+        val cfg = config.value
+        GestureFeedbackEngine.playGestureFeedback(
+            context = appContext,
+            type = GestureVisualType.TAP,
+            audioEnabled = cfg.gestureAudioEnabled,
+            hapticsEnabled = cfg.gestureHapticsEnabled,
+            hapticIntensity = cfg.gestureHapticIntensity,
+            clickFrequencyHz = cfg.gestureClickFrequencyHz
+        )
+    }
+
+    fun updateGlassStyle(style: GlassmorphismStyle) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(glassStyle = style) }
+        }
+        val cfg = config.value
+        GestureFeedbackEngine.playGestureFeedback(
+            context = appContext,
+            type = GestureVisualType.TAP,
+            audioEnabled = cfg.gestureAudioEnabled,
+            hapticsEnabled = cfg.gestureHapticsEnabled,
+            hapticIntensity = cfg.gestureHapticIntensity,
+            clickFrequencyHz = cfg.gestureClickFrequencyHz
+        )
+    }
+
+    fun cycleThemeMode() {
+        val next = ThemeGlassDefaults.nextThemeMode(config.value.themeMode)
+        updateThemeMode(next)
+    }
+
+    fun resetThemeAndGlassDefaults() {
+        viewModelScope.launch {
+            settingsRepo.saveConfig {
+                it.copy(
+                    themeMode = ThemeGlassDefaults.DEFAULT_THEME_MODE,
+                    glassStyle = ThemeGlassDefaults.DEFAULT_GLASS_STYLE
+                )
+            }
+        }
+        val cfg = config.value
+        GestureFeedbackEngine.playGestureFeedback(
+            context = appContext,
+            type = GestureVisualType.TAP,
+            audioEnabled = cfg.gestureAudioEnabled,
+            hapticsEnabled = cfg.gestureHapticsEnabled,
+            hapticIntensity = cfg.gestureHapticIntensity,
+            clickFrequencyHz = cfg.gestureClickFrequencyHz
+        )
     }
 
     fun toggleScreenGestureOverlay(enabled: Boolean) {
@@ -2853,9 +3006,13 @@ class MainViewModel(
 
     fun refreshVoiceRecognitionCapabilities() {
         voiceMacroRecognizer.refreshCapabilities()
+        agentSpeechEngine.refreshCapabilities()
     }
 
     fun startVoiceMacroListening() {
+        if (agentSpeechEngine.state.value.isListening) {
+            agentSpeechEngine.stopListening()
+        }
         voiceMacroRecognizer.startListening()
     }
 
@@ -2865,6 +3022,77 @@ class MainViewModel(
 
     fun onRecordAudioPermissionResult(granted: Boolean) {
         voiceMacroRecognizer.onPermissionResult(granted)
+        if (granted) {
+            agentSpeechEngine.refreshCapabilities()
+        }
+    }
+
+    fun startAgentVoiceListening() {
+        if (voiceMacroRecognizer.state.value.isActivelyListening) {
+            voiceMacroRecognizer.stopListening()
+        }
+        agentSpeechEngine.startListening()
+    }
+
+    fun stopAgentVoiceListening() {
+        agentSpeechEngine.stopListening()
+    }
+
+    fun onAgentMicPermissionResult(granted: Boolean) {
+        agentSpeechEngine.onPermissionResult(granted)
+        if (granted) {
+            voiceMacroRecognizer.refreshCapabilities()
+        }
+    }
+
+    fun toggleAgentVoiceAutoExecute(enabled: Boolean) {
+        agentSpeechEngine.setAutoExecuteOnFinal(enabled)
+    }
+
+    fun dismissAgentParsedIntent() {
+        agentSpeechEngine.clearLiveIntent()
+    }
+
+    fun dispatchParsedSpeechIntent(intent: ParsedSpeechIntent) {
+        if (_isAgentBusy.value) return
+        if (agentSpeechEngine.state.value.isListening) {
+            agentSpeechEngine.stopListening()
+        }
+        agentSpeechEngine.clearLiveIntent()
+        val promptToRun = intent.suggestedPrompt.ifBlank { intent.rawTranscript }.trim()
+        if (promptToRun.isNotEmpty()) {
+            sendAgentMessage(promptToRun)
+        }
+    }
+
+    private fun refineAndMaybeExecuteAgentSpeechIntent(
+        transcript: String,
+        previewIntent: ParsedSpeechIntent?
+    ) {
+        agentSpeechEngine.setRefiningWithGemini(true)
+        viewModelScope.launch {
+            try {
+                val macroNames = AppStateRegistry.gestureMacros.value.map { it.name }
+                val refined = aiOrchestrator.parseSpeechIntent(
+                    transcript = transcript,
+                    fastPreview = previewIntent,
+                    savedMacroNames = macroNames
+                )
+                agentSpeechEngine.applyRefinedIntent(refined.intent, refined.geminiError)
+                if (agentSpeechEngine.state.value.autoExecuteOnFinal &&
+                    !_isAgentBusy.value &&
+                    refined.intent.confidence >= 0.55f
+                ) {
+                    dispatchParsedSpeechIntent(refined.intent)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Unexpected error refining speech intent", e)
+                previewIntent?.let { agentSpeechEngine.applyRefinedIntent(it, e.localizedMessage) }
+                    ?: agentSpeechEngine.setRefiningWithGemini(false)
+            }
+        }
     }
 
     fun setVoiceContinuousHandsFree(enabled: Boolean) {
@@ -3103,9 +3331,9 @@ class MainViewModel(
         viewModelScope.launch {
             var resolvedSub = ""
             settingsRepo.saveConfig { current ->
-                val sanitizedCurrent = BuiltInTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
+                val sanitizedCurrent = UniversalSshTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
                 val ensuredSub = if (enabled && sanitizedCurrent.isBlank()) {
-                    val liveSub = BuiltInTunnelClient.extractSubdomain(runtimeStats.value.liveTunnelUrl)
+                    val liveSub = UniversalSshTunnelClient.extractSubdomain(runtimeStats.value.liveTunnelUrl)
                     liveSub.ifBlank { settingsRepo.generateStableSubdomain() }
                 } else {
                     sanitizedCurrent
@@ -3119,7 +3347,7 @@ class MainViewModel(
             val stats = runtimeStats.value
             val latestCfg = config.value
             if (enabled && stats.isRunning && latestCfg.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
-                val liveSub = BuiltInTunnelClient.extractSubdomain(stats.liveTunnelUrl)
+                val liveSub = UniversalSshTunnelClient.extractSubdomain(stats.liveTunnelUrl)
                 val alreadyBound = stats.tunnelStatus == TunnelStatus.CONNECTED &&
                     liveSub.isNotBlank() &&
                     liveSub.equals(resolvedSub, ignoreCase = true)
@@ -4086,7 +4314,7 @@ class MainViewModel(
                         TunnelMode.BUILT_IN_HTTPS
                     }
                 }
-                val storedSub = BuiltInTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
+                val storedSub = UniversalSshTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
                 val effectiveSub = if (targetTunnelMode == TunnelMode.BUILT_IN_HTTPS) {
                     when {
                         storedSub.isNotBlank() -> storedSub
@@ -4178,14 +4406,14 @@ class MainViewModel(
 
     fun startBuiltInTunnel(subdomain: String? = null) {
         viewModelScope.launch {
-            val currentBase = config.value.effectiveBaseUrl(
+            val currentBase = config.value.probeTargetBaseUrl(
                 runtimeStats.value.localIp,
                 runtimeStats.value.liveTunnelUrl
             )
             TunnelLatencyTester.invalidateEndpoint(currentBase)
             settingsRepo.saveConfig { current ->
-                val requested = BuiltInTunnelClient.sanitizeSubdomain(subdomain.orEmpty())
-                val stored = BuiltInTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
+                val requested = UniversalSshTunnelClient.sanitizeSubdomain(subdomain.orEmpty())
+                val stored = UniversalSshTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
                 val effectiveSub = when {
                     requested.isNotBlank() -> requested
                     stored.isNotBlank() -> stored
@@ -4207,7 +4435,7 @@ class MainViewModel(
 
     fun reconnectBuiltInTunnel() {
         viewModelScope.launch {
-            val base = config.value.effectiveBaseUrl(
+            val base = config.value.probeTargetBaseUrl(
                 runtimeStats.value.localIp,
                 runtimeStats.value.liveTunnelUrl
             )
@@ -4223,9 +4451,9 @@ class MainViewModel(
     fun updateTunnelConfig(mode: TunnelMode, publicUrl: String, subdomain: String = config.value.tunnelSubdomain) {
         viewModelScope.launch {
             val cleanUrl = if (publicUrl.isBlank()) "" else ServerConfig.normalizePublicHttpsUrl(publicUrl)
-            val requestedSub = BuiltInTunnelClient.sanitizeSubdomain(subdomain)
+            val requestedSub = UniversalSshTunnelClient.sanitizeSubdomain(subdomain)
             settingsRepo.saveConfig { current ->
-                val stored = BuiltInTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
+                val stored = UniversalSshTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
                 val effectiveSub = when {
                     requestedSub.isNotBlank() -> requestedSub
                     current.lockServerUrl && stored.isNotBlank() -> stored
@@ -4441,6 +4669,69 @@ class MainViewModel(
         }
     }
 
+    fun exportAndShareDiagnosticArchive(
+        auditLogsOverride: List<AuditLogEntry>? = null
+    ) {
+        if (_isExportingDiagnostics.value) return
+        _isExportingDiagnostics.value = true
+        viewModelScope.launch {
+            try {
+                val input = com.example.service.DiagnosticArchiveInput(
+                    config = config.value,
+                    runtimeStats = runtimeStats.value,
+                    tunnelMetrics = tunnelMetrics.value,
+                    tunnelProbeState = _tunnelProbeState.value,
+                    wsPingState = wsPingMonitor.state.value,
+                    networkLatency = AppStateRegistry.networkLatency.value,
+                    accessibilityTelemetry = accessibilityTelemetry.value,
+                    gestureVisualEvents = gestureVisualEvents.value,
+                    gestureMacroRunHistory = gestureMacroRunHistory.value,
+                    telemetryEventLogs = telemetryEventLogs.value,
+                    auditLogs = auditLogsOverride ?: auditLogs.value,
+                    authorizedOAuthSessions = authorizedClients.value,
+                    pendingOAuthApprovalsCount = pendingApprovals.value.size,
+                    tokenVaultStatus = _tokenVaultStatus.value
+                )
+                val prepared = withContext(Dispatchers.IO) {
+                    com.example.service.DiagnosticArchiveExporter.prepareDiagnosticArchiveFile(
+                        context = appContext,
+                        input = input
+                    )
+                }
+                prepared.onSuccess { archive ->
+                    val chooserTitle = appContext.getString(R.string.diag_export_chooser_title)
+                    val launchResult = com.example.service.DiagnosticArchiveExporter.launchShareChooser(
+                        context = appContext,
+                        exportResult = archive,
+                        chooserTitle = chooserTitle
+                    )
+                    launchResult.onSuccess {
+                        val sizeKb = ((archive.byteSize + 1023) / 1024).coerceAtLeast(1)
+                        _uiToastEvents.tryEmit(
+                            appContext.getString(R.string.diag_export_success_toast, archive.fileName, sizeKb)
+                        )
+                    }.onFailure { err ->
+                        _uiToastEvents.tryEmit(
+                            appContext.getString(
+                                R.string.diag_export_failed_toast,
+                                err.localizedMessage ?: "Share sheet unavailable"
+                            )
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiToastEvents.tryEmit(
+                        appContext.getString(
+                            R.string.diag_export_failed_toast,
+                            err.localizedMessage ?: "Failed to bundle JSON archive"
+                        )
+                    )
+                }
+            } finally {
+                _isExportingDiagnostics.value = false
+            }
+        }
+    }
+
     fun selectAiProvider(provider: AiProvider) {
         viewModelScope.launch {
             settingsRepo.saveConfig { it.copy(activeAiProvider = provider) }
@@ -4578,6 +4869,7 @@ class MainViewModel(
 
     override fun onCleared() {
         voiceMacroRecognizer.release()
+        agentSpeechEngine.release()
         wsPingMonitor.shutdown()
         super.onCleared()
     }

@@ -161,7 +161,11 @@ fun PlaybookQuickLauncherCard(
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = if (currentPlaybook.isRunning) "RUNNING" else "3D READY",
+                            text = if (currentPlaybook.isRunning) {
+                                "RUNNING"
+                            } else {
+                                "${SamplePlaybooks.ALL.size} TEMPLATES"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,

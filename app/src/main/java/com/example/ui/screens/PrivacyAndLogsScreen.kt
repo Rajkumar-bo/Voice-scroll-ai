@@ -29,10 +29,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,6 +79,10 @@ import com.example.ui.components.entrance3D
 import com.example.ui.components.floating3D
 import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.glassInnerPanelColor
+import com.example.ui.theme.glassPanelOverlay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -88,9 +94,13 @@ fun PrivacyAndLogsScreen(
     sandbox: PrivacySandboxState,
     auditLogs: List<AuditLogEntry>,
     telemetryLogs: List<TelemetryEventLog> = emptyList(),
+    tunnelEventCount: Int = 0,
+    gestureTraceCount: Int = 0,
+    isExportingDiagnostics: Boolean = false,
     activeSessionCount: Int,
     onOpenSecurityVault: () -> Unit,
     onOpenTelemetryLogs: (TelemetryLogCategory?) -> Unit = {},
+    onExportDiagnosticArchive: () -> Unit = {},
     onTogglePrivacy: (Boolean) -> Unit,
     onToggleRestoreOnType: (Boolean) -> Unit,
     onToggleCategory: (PiiCategory) -> Unit,
@@ -124,8 +134,11 @@ fun PrivacyAndLogsScreen(
                     .clickable(onClick = onOpenSecurityVault)
                     .testTag("privacy_open_security_vault"),
                 shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                color = glassInnerPanelColor(
+                    base = MaterialTheme.colorScheme.primaryContainer,
+                    accent = MaterialTheme.colorScheme.primary
+                ),
+                border = glassBorderStroke(accent = MaterialTheme.colorScheme.primary, isHighlighted = true)
             ) {
                 Row(
                     modifier = Modifier
@@ -184,8 +197,11 @@ fun PrivacyAndLogsScreen(
                     .clickable { onOpenTelemetryLogs(null) }
                     .testTag("privacy_open_telemetry_logs"),
                 shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f))
+                color = glassInnerPanelColor(
+                    base = MaterialTheme.colorScheme.secondaryContainer,
+                    accent = MaterialTheme.colorScheme.secondary
+                ),
+                border = glassBorderStroke(accent = MaterialTheme.colorScheme.secondary, isHighlighted = true)
             ) {
                 Row(
                     modifier = Modifier
@@ -222,6 +238,90 @@ fun PrivacyAndLogsScreen(
                         tint = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.size(18.dp)
                     )
+                }
+            }
+
+            // One-Tap Redacted Diagnostic Archive JSON Export Banner
+            val securityEventTotal = remember(auditLogs.size, telemetryLogs.size) {
+                auditLogs.size + telemetryLogs.size
+            }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp)
+                    .entrance3D(index = 2)
+                    .card3DDepth(
+                        tiltMultiplier = 0.85f,
+                        cornerRadius = 14.dp,
+                        accentColor = MaterialTheme.colorScheme.tertiary
+                    )
+                    .press3D()
+                    .clickable(enabled = !isExportingDiagnostics, onClick = onExportDiagnosticArchive)
+                    .testTag("export_diagnostic_archive_btn"),
+                shape = MaterialTheme.shapes.medium,
+                color = glassInnerPanelColor(
+                    base = MaterialTheme.colorScheme.tertiaryContainer,
+                    accent = MaterialTheme.colorScheme.tertiary
+                ),
+                border = glassBorderStroke(accent = MaterialTheme.colorScheme.tertiary, isHighlighted = true)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (isExportingDiagnostics) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = stringResource(R.string.diag_export_action_desc),
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.diag_export_banner_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.diag_export_banner_subtitle,
+                                tunnelEventCount,
+                                gestureTraceCount,
+                                securityEventTotal
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = if (isExportingDiagnostics) {
+                                stringResource(R.string.diag_export_banner_exporting)
+                            } else {
+                                stringResource(R.string.diag_export_banner_btn)
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
 
@@ -269,6 +369,8 @@ fun PrivacyAndLogsScreen(
                 } else {
                     AuditLogTab(
                         logs = auditLogs,
+                        isExportingDiagnostics = isExportingDiagnostics,
+                        onExportDiagnosticArchive = onExportDiagnosticArchive,
                         onClearLogs = onClearLogs
                     )
                 }
@@ -300,6 +402,11 @@ private fun PrivacyShieldTab(
     ) {
         // Master Shield Card
         item {
+            val shieldAccent = if (config.privacy.enabled) {
+                MaterialTheme.colorScheme.secondary
+            } else {
+                MaterialTheme.colorScheme.tertiary
+            }
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -307,17 +414,14 @@ private fun PrivacyShieldTab(
                     .card3DDepth(
                         tiltMultiplier = 1.0f,
                         cornerRadius = 20.dp,
-                        accentColor = if (config.privacy.enabled) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary
-                    ),
+                        accentColor = shieldAccent
+                    )
+                    .glassPanelOverlay(cornerRadius = 20.dp, accentColor = shieldAccent),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)),
-                border = BorderStroke(
-                    1.dp,
-                    if (config.privacy.enabled) {
-                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant
-                    }
+                colors = glassCardColors(accent = shieldAccent),
+                border = glassBorderStroke(
+                    accent = shieldAccent,
+                    isHighlighted = config.privacy.enabled
                 )
             ) {
                 Column(
@@ -389,10 +493,12 @@ private fun PrivacyShieldTab(
         // PII Category Toggles
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassPanelOverlay(cornerRadius = 20.dp),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = glassCardColors(),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -419,10 +525,12 @@ private fun PrivacyShieldTab(
         // Custom Secret Keywords
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassPanelOverlay(cornerRadius = 20.dp),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = glassCardColors(),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -487,10 +595,12 @@ private fun PrivacyShieldTab(
         // Interactive Redaction & Restoration Sandbox
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassPanelOverlay(cornerRadius = 20.dp, accentColor = MaterialTheme.colorScheme.tertiary),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = glassCardColors(accent = MaterialTheme.colorScheme.tertiary),
+                border = glassBorderStroke(accent = MaterialTheme.colorScheme.tertiary)
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -527,7 +637,8 @@ private fun PrivacyShieldTab(
 
                     Surface(
                         shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest
+                        color = glassInnerPanelColor(),
+                        border = glassBorderStroke(accent = MaterialTheme.colorScheme.tertiary)
                     ) {
                         Column(
                             modifier = Modifier
@@ -551,7 +662,8 @@ private fun PrivacyShieldTab(
 
                     Surface(
                         shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest
+                        color = glassInnerPanelColor(),
+                        border = glassBorderStroke(accent = MaterialTheme.colorScheme.secondary)
                     ) {
                         Column(
                             modifier = Modifier
@@ -583,6 +695,8 @@ private fun PrivacyShieldTab(
 @Composable
 private fun AuditLogTab(
     logs: List<AuditLogEntry>,
+    isExportingDiagnostics: Boolean,
+    onExportDiagnosticArchive: () -> Unit,
     onClearLogs: () -> Unit
 ) {
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
@@ -597,16 +711,44 @@ private fun AuditLogTab(
         ) {
             Text(
                 text = "Live JSON-RPC & Tool Activity",
-                style = MaterialTheme.typography.titleMedium
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            TextButton(
-                onClick = onClearLogs,
-                enabled = logs.isNotEmpty(),
-                modifier = Modifier.testTag("clear_logs_button")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.clear_logs))
+                IconButton(
+                    onClick = onExportDiagnosticArchive,
+                    enabled = !isExportingDiagnostics,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("audit_export_diagnostics_btn")
+                ) {
+                    if (isExportingDiagnostics) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = stringResource(R.string.diag_export_action_desc),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onClearLogs,
+                    enabled = logs.isNotEmpty(),
+                    modifier = Modifier.testTag("clear_logs_button")
+                ) {
+                    Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(stringResource(R.string.clear_logs))
+                }
             }
         }
 
@@ -663,10 +805,18 @@ private fun AuditLogCard(entry: AuditLogEntry, formattedTime: String) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .glassPanelOverlay(
+                cornerRadius = 16.dp,
+                accentColor = if (entry.success) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+            )
             .clickable { expanded = !expanded },
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        colors = glassCardColors(
+            accent = if (entry.success) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+        ),
+        border = glassBorderStroke(
+            accent = if (entry.success) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+        )
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -757,7 +907,7 @@ private fun AuditLogCard(entry: AuditLogEntry, formattedTime: String) {
             AnimatedVisibility(visible = expanded) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceContainerLowest
+                    color = glassInnerPanelColor()
                 ) {
                     Text(
                         text = "REQ: ${entry.requestSummary}\nRES: ${entry.responseSummary}",

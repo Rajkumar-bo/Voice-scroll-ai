@@ -694,9 +694,11 @@
     <string name="tunnel_backoff_preset_patient">Patient (2s–60s)</string>
     <string name="tunnel_backoff_summary">Doubles retry wait up to cap with ±%1$d%% random jitter and resets after 20s healthy uptime.</string>
 
-    <!-- Permanent Cloud Relay & Temporary loca.lt Fix -->
+    <!-- Permanent Cloud Relay & Universal HTTPS Tunnel Info -->
     <string name="temp_tunnel_banner_title">Temporary Tunnel Detected (%1$s)</string>
     <string name="temp_tunnel_banner_body">Temporary loca.lt tunnels inject an HTML splash page ("Tunnel Password / Reminder") that blocks Google Gemini, Claude.ai, and ChatGPT cloud connectors ("We had trouble connecting to this server"), and go offline when the phone sleeps. Switch to Permanent Cloud Relay, Cloudflare Named Tunnel, ngrok, or Tailscale Funnel for 24/7 1-paste connection.</string>
+    <string name="universal_tunnel_info_title">Universal HTTPS Active (%1$s)</string>
+    <string name="universal_tunnel_info_body">Zero-config splash-free https:// tunnel (Pinggy / localhost.run) works directly with Google Gemini, Claude, ChatGPT, Cursor &amp; VS Code. Enable Always-On Hosting or connect a free Permanent Cloud Relay if you want a static domain that never rotates.</string>
     <string name="temp_tunnel_switch_permanent_btn">Switch to Permanent Relay</string>
     <string name="temp_tunnel_enable_always_on_btn">Enable 24/7 Always-On</string>
     <string name="temp_tunnel_always_on_active">24/7 Always-On Active</string>
@@ -851,4 +853,86 @@
     <string name="hot_sync_auto_toggle_title">Continuous background hot-sync</string>
     <string name="hot_sync_auto_toggle_subtitle">Polls lightweight JSON manifest (&lt;64 KB) every 5 min</string>
     <string name="hot_sync_now_btn">Hot-Sync Now</string>
+
+    <!-- 3D Multi-App Workflow Playbook Templates -->
+    <string name="playbook_templates_title">3D Workflow Templates (%1$d)</string>
+    <string name="playbook_browse_all_btn">Browse All</string>
+    <string name="playbook_sheet_title">Multi-App 3D Workflow Templates</string>
+    <string name="playbook_sheet_subtitle">Pre-built animated automation graphs — tap to load or press Play</string>
+    <string name="playbook_close_sheet_desc">Close workflow templates sheet</string>
+    <string name="playbook_run_template_desc">Load and run %1$s</string>
+    <string name="playbook_quick_launcher_badge">%1$d TEMPLATES</string>
+
+    <!-- Live Tunnel Latency & Bandwidth Monitor Graph -->
+    <string name="tunnel_monitor_title">Live Latency &amp; Bandwidth</string>
+    <string name="tunnel_monitor_subtitle">Real-time dual-axis RTT &amp; UID throughput stream</string>
+    <string name="tunnel_monitor_badge_live">LIVE</string>
+    <string name="tunnel_monitor_badge_paused">PAUSED</string>
+    <string name="tunnel_monitor_pause_desc">Pause live telemetry sampling</string>
+    <string name="tunnel_monitor_resume_desc">Resume live telemetry sampling</string>
+    <string name="tunnel_monitor_reset_desc">Clear telemetry graph history</string>
+    <string name="tunnel_monitor_series_all">All</string>
+    <string name="tunnel_monitor_series_latency">Latency</string>
+    <string name="tunnel_monitor_series_bandwidth">Bandwidth</string>
+    <string name="tunnel_monitor_ping_btn">Ping</string>
+    <string name="tunnel_monitor_pinging">Pinging…</string>
+    <string name="tunnel_monitor_kpi_rtt">LATENCY</string>
+    <string name="tunnel_monitor_kpi_rx">DOWN (RX)</string>
+    <string name="tunnel_monitor_kpi_tx">UP (TX)</string>
+    <string name="tunnel_monitor_kpi_total">SESSION</string>
+    <string name="tunnel_monitor_legend_latency">RTT (ms)</string>
+    <string name="tunnel_monitor_legend_rx">RX (KB/s)</string>
+    <string name="tunnel_monitor_legend_tx">TX (KB/s)</string>
+    <string name="tunnel_monitor_scrub_hint">%1$d pts • Drag chart to inspect</string>
+    <string name="tunnel_monitor_scrub_active_hint">Tap point again to clear tooltip</string>
+    <string name="tunnel_monitor_uid_unsupported_hint">Device kernel does not report per-UID TrafficStats counters; latency telemetry remains active.</string>
+
+    <!-- AI Agent Console Real-Time Speech-to-Intent HUD -->
+    <string name="agent_voice_mic_start_desc">Start voice command streaming</string>
+    <string name="agent_voice_mic_stop_desc">Stop voice command streaming</string>
+    <string name="agent_voice_status_listening">LISTENING LIVE</string>
+    <string name="agent_voice_status_refining">GEMINI PARSING</string>
+    <string name="agent_voice_status_ready">INTENT READY</string>
+    <string name="agent_voice_auto_run">Auto-Run</string>
+    <string name="agent_voice_confirm_first">Confirm</string>
+    <string name="agent_voice_listening_placeholder">Speak a command like “Tap Submit”, “Scroll down”, or “Check battery &amp; notifications”…</string>
+    <string name="agent_voice_badge_gemini">Gemini Refined</string>
+    <string name="agent_voice_badge_instant">Live Preview</string>
+    <string name="agent_voice_run_btn">Execute Intent</string>
+    <string name="agent_voice_edit_btn">Edit</string>
+    <string name="agent_voice_dismiss_desc">Dismiss parsed voice intent</string>
+    <string name="agent_voice_recent_label">Recent Voice:</string>
+
+    <!-- One-Tap Diagnostic Log Archive Export -->
+    <string name="diag_export_banner_title">One-Tap Diagnostic Archive (JSON)</string>
+    <string name="diag_export_banner_subtitle">%1$d tunnel events • %2$d gesture traces • %3$d security events</string>
+    <string name="diag_export_banner_btn">Export</string>
+    <string name="diag_export_banner_exporting">Bundling…</string>
+    <string name="diag_export_action_desc">Export redacted tunnel stats, gesture traces, and security audit archive as JSON</string>
+    <string name="diag_export_chooser_title">Share Diagnostic JSON Archive</string>
+    <string name="diag_export_success_toast">Diagnostic archive ready (%1$s • %2$d KB)</string>
+    <string name="diag_export_failed_toast">Diagnostic export failed: %1$s</string>
+
+    <!-- Accessibility Touch Feedback Customizer -->
+    <string name="touch_fb_title">Accessibility Touch Feedback</string>
+    <string name="touch_fb_subtitle">Customize haptic motor intensity and synthesized click pitch for touch &amp; screen mirror gestures</string>
+    <string name="touch_fb_reset_btn">Reset</string>
+    <string name="touch_fb_reset_desc">Reset haptic intensity and click pitch to defaults</string>
+    <string name="touch_fb_haptics_toggle">Tactile Haptics</string>
+    <string name="touch_fb_audio_toggle">Synth Audio Click</string>
+    <string name="touch_fb_intensity_label">Haptic Motor Intensity</string>
+    <string name="touch_fb_freq_label">Synthesized Click Frequency</string>
+    <string name="touch_fb_test_tap">Test Tap</string>
+    <string name="touch_fb_test_double">Double-Tap</string>
+    <string name="touch_fb_test_swipe">Swipe Glide</string>
+    <string name="touch_fb_customize_chip">Tune</string>
+
+    <!-- Dynamic Glassmorphism Dark/Light Theme Style Switcher -->
+    <string name="theme_glass_title">Theme &amp; Glassmorphism Style</string>
+    <string name="theme_glass_subtitle">Switch Dark/Light mode and frosted glass depth across all control panels and cards</string>
+    <string name="theme_glass_reset_desc">Reset theme mode and glassmorphism style to defaults</string>
+    <string name="theme_glass_appearance_label">Color Polarity</string>
+    <string name="theme_glass_surface_label">Glassmorphism Surface Style</string>
+    <string name="theme_glass_done_btn">Done</string>
+    <string name="theme_glass_card_title">Theme &amp; Glassmorphism</string>
 </resources>

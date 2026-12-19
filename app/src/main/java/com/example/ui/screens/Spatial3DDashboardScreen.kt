@@ -78,6 +78,8 @@ import com.example.ui.components.VolumetricBarMetric
 import com.example.ui.components.entrance3D
 import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassChromeContainerColor
 import com.example.update.HotSyncStatus
 import com.example.update.LiveHotSyncSnapshot
 
@@ -161,8 +163,8 @@ fun Spatial3DDashboardScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 720.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-            border = BorderStroke(1.dp, primary.copy(alpha = 0.25f))
+            color = glassChromeContainerColor(),
+            border = glassBorderStroke(accent = primary)
         ) {
             Row(
                 modifier = Modifier

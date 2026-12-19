@@ -686,20 +686,41 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         val bounds = Rect()
         matched.getBoundsInScreen(bounds)
         val visualId = if (bounds.width() > 0 && bounds.height() > 0 &&
-            normalized in listOf("click", "tap", "long_click", "long_press")
+            normalized in listOf("click", "tap", "long_click", "long_press", "scroll_forward", "scroll_backward")
         ) {
             val isLong = normalized == "long_click" || normalized == "long_press"
+            val isScroll = normalized == "scroll_forward" || normalized == "scroll_backward"
+            val visualType = when {
+                isLong -> GestureVisualType.LONG_PRESS
+                isScroll -> GestureVisualType.SCROLL
+                else -> GestureVisualType.NODE_CLICK
+            }
+            val cx = bounds.centerX().toFloat()
+            val cy = bounds.centerY().toFloat()
+            val points = if (isScroll) {
+                val dy = (bounds.height() * 0.25f).coerceAtLeast(36f)
+                val sy = if (normalized == "scroll_forward") cy + dy else cy - dy
+                val ey = if (normalized == "scroll_forward") cy - dy else cy + dy
+                listOf(GesturePoint(cx, sy), GesturePoint(cx, ey))
+            } else {
+                listOf(GesturePoint(cx, cy))
+            }
+            val dur = when {
+                isLong -> 500L
+                isScroll -> 260L
+                else -> 140L
+            }
             emitLiveGestureVisual(
-                type = if (isLong) GestureVisualType.LONG_PRESS else GestureVisualType.NODE_CLICK,
+                type = visualType,
                 label = "Node $normalized (${bounds.centerX()},${bounds.centerY()})",
                 strokes = listOf(
                     GestureStrokeSpec(
-                        points = listOf(GesturePoint(bounds.centerX().toFloat(), bounds.centerY().toFloat())),
+                        points = points,
                         startTimeMs = 0L,
-                        durationMs = if (isLong) 500L else 140L
+                        durationMs = dur
                     )
                 ),
-                durationMs = if (isLong) 500L else 140L,
+                durationMs = dur,
                 holdDurationMs = if (isLong) 500L else 0L,
                 targetRefId = target?.takeIf { it.startsWith("@") }
             )
@@ -1854,7 +1875,8 @@ class RemoteControlAccessibilityService : AccessibilityService() {
             context = this,
             type = type,
             audioEnabled = cfg.gestureAudioEnabled,
-            hapticsEnabled = cfg.gestureHapticsEnabled
+            hapticsEnabled = cfg.gestureHapticsEnabled,
+            eventId = id
         )
         val visualEvent = GestureVisualEvent(
             id = id,

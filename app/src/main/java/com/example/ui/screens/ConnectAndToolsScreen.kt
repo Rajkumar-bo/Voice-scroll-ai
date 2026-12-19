@@ -91,7 +91,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.AppThemeMode
 import com.example.data.AuthMode
+import com.example.data.GlassmorphismStyle
 import com.example.data.MacroRetryDefaults
 import com.example.data.McpToolDescriptor
 import com.example.data.OAuthAuthorizedClient
@@ -99,6 +101,7 @@ import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
 import com.example.data.ToolCategory
 import com.example.data.TunnelAutoTurboDefaults
+import com.example.data.TunnelConnectionMetrics
 import com.example.data.TunnelMode
 import com.example.data.TunnelProxyType
 import com.example.data.TunnelReconnectDefaults
@@ -108,11 +111,21 @@ import com.example.mcp.ClientConfigGenerator
 import com.example.mcp.ClientGuideSnippet
 import com.example.mcp.LoopbackTestResult
 import com.example.mcp.McpToolRegistry
+import com.example.mcp.TunnelProbeState
+import com.example.mcp.WebSocketPingState
+import com.example.service.GestureVisualType
 import com.example.ui.components.AnimatedContent3D
 import com.example.ui.components.Terminal3DWaveGrid
+import com.example.ui.components.ThemeGlassSwitcherCard
+import com.example.ui.components.TouchFeedbackCustomizerCard
+import com.example.ui.components.TunnelLiveMonitorChart
 import com.example.ui.components.card3DDepth
 import com.example.ui.components.entrance3D
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.glassInnerPanelColor
+import com.example.ui.theme.glassPanelOverlay
 import com.example.update.UpdateCheckState
 
 @Composable
@@ -125,6 +138,10 @@ fun ConnectAndToolsScreen(
     toolTestOutput: Pair<String, String>?,
     selectedSubTab: Int,
     updateState: UpdateCheckState,
+    tunnelProbeState: TunnelProbeState = TunnelProbeState(),
+    tunnelMetrics: TunnelConnectionMetrics = TunnelConnectionMetrics(),
+    wsPingState: WebSocketPingState = WebSocketPingState(),
+    onPingTunnel: () -> Unit = {},
     onSelectSubTab: (Int) -> Unit,
     onCheckForUpdates: () -> Unit,
     onSaveUpdateSettings: (String, String, Boolean) -> Unit,
@@ -164,6 +181,15 @@ fun ConnectAndToolsScreen(
     onUpdateMacroRetrySettings: (Boolean, Int) -> Unit = { _, _ -> },
     onOpenMacroRetryConfig: () -> Unit = {},
     onOpenConnectorDiagnostics: () -> Unit = {},
+    onToggleGestureAudio: (Boolean) -> Unit = {},
+    onToggleGestureHaptics: (Boolean) -> Unit = {},
+    onUpdateGestureHapticIntensity: (Float, Boolean) -> Unit = { _, _ -> },
+    onUpdateGestureClickFrequencyHz: (Int, Boolean) -> Unit = { _, _ -> },
+    onPreviewTouchFeedback: (GestureVisualType) -> Unit = {},
+    onResetTouchFeedbackDefaults: () -> Unit = {},
+    onSelectThemeMode: (AppThemeMode) -> Unit = {},
+    onSelectGlassStyle: (GlassmorphismStyle) -> Unit = {},
+    onResetThemeAndGlass: () -> Unit = {},
     onDismissToolOutput: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -265,6 +291,10 @@ fun ConnectAndToolsScreen(
                     0 -> ClientsAndTunnelTab(
                         config = config,
                         stats = stats,
+                        tunnelProbeState = tunnelProbeState,
+                        tunnelMetrics = tunnelMetrics,
+                        wsPingState = wsPingState,
+                        onPingTunnel = onPingTunnel,
                         authorizedClients = authorizedClients,
                         loopbackTest = loopbackTest,
                         isRunningSelfTest = isRunningSelfTest,
@@ -298,6 +328,15 @@ fun ConnectAndToolsScreen(
                         onUpdateMacroRetrySettings = onUpdateMacroRetrySettings,
                         onOpenMacroRetryConfig = onOpenMacroRetryConfig,
                         onOpenConnectorDiagnostics = onOpenConnectorDiagnostics,
+                        onToggleGestureAudio = onToggleGestureAudio,
+                        onToggleGestureHaptics = onToggleGestureHaptics,
+                        onUpdateGestureHapticIntensity = onUpdateGestureHapticIntensity,
+                        onUpdateGestureClickFrequencyHz = onUpdateGestureClickFrequencyHz,
+                        onPreviewTouchFeedback = onPreviewTouchFeedback,
+                        onResetTouchFeedbackDefaults = onResetTouchFeedbackDefaults,
+                        onSelectThemeMode = onSelectThemeMode,
+                        onSelectGlassStyle = onSelectGlassStyle,
+                        onResetThemeAndGlass = onResetThemeAndGlass,
                         onUpdateApiKeys = onUpdateApiKeys
                     )
                     1 -> McpToolsTab(
@@ -324,6 +363,10 @@ fun ConnectAndToolsScreen(
 private fun ClientsAndTunnelTab(
     config: ServerConfig,
     stats: ServerRuntimeStats,
+    tunnelProbeState: TunnelProbeState,
+    tunnelMetrics: TunnelConnectionMetrics,
+    wsPingState: WebSocketPingState,
+    onPingTunnel: () -> Unit,
     authorizedClients: List<OAuthAuthorizedClient>,
     loopbackTest: LoopbackTestResult?,
     isRunningSelfTest: Boolean,
@@ -357,6 +400,15 @@ private fun ClientsAndTunnelTab(
     onUpdateMacroRetrySettings: (Boolean, Int) -> Unit,
     onOpenMacroRetryConfig: () -> Unit,
     onOpenConnectorDiagnostics: () -> Unit,
+    onToggleGestureAudio: (Boolean) -> Unit,
+    onToggleGestureHaptics: (Boolean) -> Unit,
+    onUpdateGestureHapticIntensity: (Float, Boolean) -> Unit,
+    onUpdateGestureClickFrequencyHz: (Int, Boolean) -> Unit,
+    onPreviewTouchFeedback: (GestureVisualType) -> Unit,
+    onResetTouchFeedbackDefaults: () -> Unit,
+    onSelectThemeMode: (AppThemeMode) -> Unit,
+    onSelectGlassStyle: (GlassmorphismStyle) -> Unit,
+    onResetThemeAndGlass: () -> Unit,
     onUpdateApiKeys: (String, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
@@ -403,6 +455,7 @@ private fun ClientsAndTunnelTab(
 
         // 2. Public HTTPS Tunnel URL Card (For Claude.ai Web & ChatGPT)
         item {
+            val tunnelAccent = if (isHttpsLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -410,15 +463,11 @@ private fun ClientsAndTunnelTab(
                     .card3DDepth(
                         tiltMultiplier = 1.0f,
                         cornerRadius = 20.dp,
-                        accentColor = if (isHttpsLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+                        accentColor = tunnelAccent
                     ),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)),
-                border = BorderStroke(
-                    1.dp,
-                    if (isHttpsLive) MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
-                    else MaterialTheme.colorScheme.outlineVariant
-                )
+                colors = glassCardColors(accent = tunnelAccent),
+                border = glassBorderStroke(accent = tunnelAccent, isHighlighted = isHttpsLive)
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -518,7 +567,7 @@ private fun ClientsAndTunnelTab(
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = if (stats.tunnelStatus == TunnelStatus.CONNECTING && config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
-                                        "Allocating temporary https://*.loca.lt/mcp..."
+                                        "Allocating splash-free https://*.pinggy.link/mcp..."
                                     } else {
                                         activeEndpoint
                                     },
@@ -774,6 +823,15 @@ private fun ClientsAndTunnelTab(
                             }
                         }
                     }
+
+                    TunnelLiveMonitorChart(
+                        activeUrl = config.effectiveBaseUrl(stats.localIp, stats.liveTunnelUrl),
+                        tunnelStatus = stats.tunnelStatus,
+                        probeState = tunnelProbeState,
+                        tunnelMetrics = tunnelMetrics,
+                        wsPingState = wsPingState,
+                        onPingNow = onPingTunnel
+                    )
 
                     // Auto-Turbo Failover Option on High WebSocket Ping
                     val wsWarnThreshold = TunnelAutoTurboDefaults.normalize(config.wsPingWarningThresholdMs)
@@ -1129,10 +1187,12 @@ private fun ClientsAndTunnelTab(
         // Loopback Self-Test Card
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassPanelOverlay(cornerRadius = 22.dp),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = glassCardColors(),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -1230,11 +1290,12 @@ private fun ClientsAndTunnelTab(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(MaterialTheme.shapes.medium)
+                    .glassPanelOverlay(cornerRadius = 16.dp)
                     .clickable { showAllClientGuides = !showAllClientGuides }
                     .testTag("toggle_client_guides_header"),
                 shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surfaceContainerLow),
+                border = glassBorderStroke()
             ) {
                 Row(
                     modifier = Modifier
@@ -1271,10 +1332,12 @@ private fun ClientsAndTunnelTab(
         // Server Network, Auth & OAuth 2.1 Card
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassPanelOverlay(cornerRadius = 22.dp),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = glassCardColors(),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -1527,13 +1590,42 @@ private fun ClientsAndTunnelTab(
             }
         }
 
+        // Accessibility Touch Feedback Customizer Panel (Haptic Intensity & Synthesized Click Frequency)
+        item {
+            TouchFeedbackCustomizerCard(
+                gestureAudioEnabled = config.gestureAudioEnabled,
+                gestureHapticsEnabled = config.gestureHapticsEnabled,
+                hapticIntensity = config.gestureHapticIntensity,
+                clickFrequencyHz = config.gestureClickFrequencyHz,
+                onToggleGestureAudio = onToggleGestureAudio,
+                onToggleGestureHaptics = onToggleGestureHaptics,
+                onUpdateHapticIntensity = onUpdateGestureHapticIntensity,
+                onUpdateClickFrequencyHz = onUpdateGestureClickFrequencyHz,
+                onPreviewFeedback = onPreviewTouchFeedback,
+                onResetDefaults = onResetTouchFeedbackDefaults
+            )
+        }
+
+        // Dynamic Theme & Glassmorphism Style Switcher
+        item {
+            ThemeGlassSwitcherCard(
+                themeMode = config.themeMode,
+                glassStyle = config.glassStyle,
+                onSelectThemeMode = onSelectThemeMode,
+                onSelectGlassStyle = onSelectGlassStyle,
+                onResetDefaults = onResetThemeAndGlass
+            )
+        }
+
         // Optional Direct AI Keys for Built-in Agent Tab (Claude & ChatGPT BYOK)
         item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassPanelOverlay(cornerRadius = 22.dp),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = glassCardColors(),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -1607,10 +1699,12 @@ private fun ClientGuideCard(guide: ClientGuideSnippet) {
     val context = LocalContext.current
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassPanelOverlay(cornerRadius = 16.dp),
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        colors = glassCardColors(),
+        border = glassBorderStroke()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -1850,10 +1944,12 @@ private fun McpToolCard(
     onOpenPlayground: () -> Unit
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassPanelOverlay(cornerRadius = 16.dp),
         shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        colors = glassCardColors(),
+        border = glassBorderStroke()
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -2002,6 +2098,7 @@ private fun ClaudeQuickConnectCard(
         }
     }
 
+    val quickConnectAccent = if (isRunning && isTunnelLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -2009,17 +2106,16 @@ private fun ClaudeQuickConnectCard(
             .card3DDepth(
                 tiltMultiplier = 1.1f,
                 cornerRadius = 22.dp,
-                accentColor = if (isRunning && isTunnelLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+                accentColor = quickConnectAccent
             ),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
-        ),
-        border = BorderStroke(
-            1.5.dp,
-            if (isRunning && isTunnelLive) MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
-            else if (isRunning) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-            else MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+        colors = glassCardColors(accent = quickConnectAccent),
+        border = glassBorderStroke(
+            accent = if (isRunning && isTunnelLive) MaterialTheme.colorScheme.secondary
+            else if (isRunning) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.error,
+            isHighlighted = isRunning,
+            width = 1.5.dp
         )
     ) {
         Column(
@@ -2219,7 +2315,7 @@ private fun ClaudeQuickConnectCard(
                 }
             }
 
-            if (config.isUsingTemporaryTunnel(stats.liveTunnelUrl)) {
+            if (config.isSplashWallBlocked(stats.liveTunnelUrl)) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
                     color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
@@ -2779,7 +2875,7 @@ private fun ClaudeQuickConnectCard(
                                 adb reverse tcp:${config.port} tcp:${config.port}
 
                                 # 2. In claude_desktop_config.json or any local MCP client, use:
-                                "url": "http://localhost:${config.port}/mcp"
+                                "url": "https://localhost:${config.port}/mcp"
                             """.trimIndent()
                             ClaudeSnippetBox(
                                 title = "USB Cable Zero-Lag Bridge (ADB)",
@@ -2839,7 +2935,7 @@ private fun ClaudeQuickConnectCard(
                     TroubleshootItem(
                         num = "1",
                         title = "Gemini / Claude says 'We had trouble connecting to this server'?",
-                        desc = "Built-in *.loca.lt tunnels inject an HTML Tunnel Password / Reminder splash screen for cloud servers. Switch to Permanent Cloud Relay (free Cloudflare Worker template below), Cloudflare Named Tunnel, ngrok, or Tailscale Funnel."
+                        desc = "Ensure Universal HTTPS (Pinggy / localhost.run) is live or use Permanent Cloud Relay / Cloudflare Tunnel / Tailscale Funnel. Legacy *.loca.lt domains inject an HTML splash page that blocks cloud AI connectors."
                     )
                     TroubleshootItem(
                         num = "2",

@@ -76,6 +76,8 @@ class SettingsRepository(private val context: Context) {
 
         val GESTURE_AUDIO_ENABLED = booleanPreferencesKey("gesture_audio_enabled")
         val GESTURE_HAPTICS_ENABLED = booleanPreferencesKey("gesture_haptics_enabled")
+        val GESTURE_HAPTIC_INTENSITY = floatPreferencesKey("gesture_haptic_intensity")
+        val GESTURE_CLICK_FREQUENCY_HZ = intPreferencesKey("gesture_click_frequency_hz")
         val SCREEN_GESTURE_OVERLAY_ENABLED = booleanPreferencesKey("screen_gesture_overlay_enabled")
         val GESTURE_TRAILS_ENABLED = booleanPreferencesKey("gesture_trails_enabled")
         val MOUNTED_PHONE_FOLDERS_JSON = stringPreferencesKey("mounted_phone_folders_json")
@@ -137,6 +139,8 @@ class SettingsRepository(private val context: Context) {
         val TUNNEL_BACKOFF_JITTER_PCT = intPreferencesKey("tunnel_backoff_jitter_pct")
         val PERSISTENT_RELAY_URL = stringPreferencesKey("persistent_relay_url")
         val PERSISTENT_RELAY_SECRET = stringPreferencesKey("persistent_relay_secret")
+        val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
+        val GLASSMORPHISM_STYLE = stringPreferencesKey("glassmorphism_style")
     }
 
     private fun generateTermuxToken(): String {
@@ -235,6 +239,12 @@ class SettingsRepository(private val context: Context) {
             oauthSecurity = oauthPolicy,
             gestureAudioEnabled = prefs[Keys.GESTURE_AUDIO_ENABLED] ?: true,
             gestureHapticsEnabled = prefs[Keys.GESTURE_HAPTICS_ENABLED] ?: true,
+            gestureHapticIntensity = TouchFeedbackDefaults.normalizeHapticIntensity(
+                prefs[Keys.GESTURE_HAPTIC_INTENSITY] ?: TouchFeedbackDefaults.DEFAULT_HAPTIC_INTENSITY
+            ),
+            gestureClickFrequencyHz = TouchFeedbackDefaults.normalizeClickFrequencyHz(
+                prefs[Keys.GESTURE_CLICK_FREQUENCY_HZ] ?: TouchFeedbackDefaults.DEFAULT_CLICK_FREQ_HZ
+            ),
             screenGestureOverlayEnabled = prefs[Keys.SCREEN_GESTURE_OVERLAY_ENABLED] ?: true,
             gestureTrailsEnabled = prefs[Keys.GESTURE_TRAILS_ENABLED] ?: true,
             macroLatencyWarningEnabled = prefs[Keys.MACRO_LATENCY_WARNING_ENABLED] ?: true,
@@ -325,7 +335,13 @@ class SettingsRepository(private val context: Context) {
             ),
             tunnelBackoffJitterPct = TunnelReconnectDefaults.normalizeJitterPct(
                 prefs[Keys.TUNNEL_BACKOFF_JITTER_PCT] ?: TunnelReconnectDefaults.DEFAULT_JITTER_PCT
-            )
+            ),
+            themeMode = prefs[Keys.APP_THEME_MODE]?.let { raw ->
+                runCatching { AppThemeMode.valueOf(raw) }.getOrNull()
+            } ?: ThemeGlassDefaults.DEFAULT_THEME_MODE,
+            glassStyle = prefs[Keys.GLASSMORPHISM_STYLE]?.let { raw ->
+                runCatching { GlassmorphismStyle.valueOf(raw) }.getOrNull()
+            } ?: ThemeGlassDefaults.DEFAULT_GLASS_STYLE
         )
     }
 
@@ -425,6 +441,8 @@ class SettingsRepository(private val context: Context) {
             }
             prefs[Keys.GESTURE_AUDIO_ENABLED] = updated.gestureAudioEnabled
             prefs[Keys.GESTURE_HAPTICS_ENABLED] = updated.gestureHapticsEnabled
+            prefs[Keys.GESTURE_HAPTIC_INTENSITY] = TouchFeedbackDefaults.normalizeHapticIntensity(updated.gestureHapticIntensity)
+            prefs[Keys.GESTURE_CLICK_FREQUENCY_HZ] = TouchFeedbackDefaults.normalizeClickFrequencyHz(updated.gestureClickFrequencyHz)
             prefs[Keys.SCREEN_GESTURE_OVERLAY_ENABLED] = updated.screenGestureOverlayEnabled
             prefs[Keys.GESTURE_TRAILS_ENABLED] = updated.gestureTrailsEnabled
             val (safeWarnMs, safeCritMs) = MacroLatencyThresholdDefaults.normalize(
@@ -490,6 +508,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.PERSISTENT_RELAY_URL] = updated.persistentRelayUrl.trim()
             prefs[Keys.PERSISTENT_RELAY_SECRET] = updated.persistentRelaySecret.trim()
                 .ifBlank { generateRelaySecret() }
+            prefs[Keys.APP_THEME_MODE] = updated.themeMode.name
+            prefs[Keys.GLASSMORPHISM_STYLE] = updated.glassStyle.name
         }
         ServerPersistenceHelper.syncPreferences(
             context = context,

@@ -23,6 +23,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import com.example.ui.theme.LocalGlassThemeStyle
+import com.example.ui.theme.glassCardContainerColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -97,10 +99,14 @@ fun Stereoscopic3DDepthCard(
     cornerRadius: Dp = 20.dp,
     primaryRim: Color = MaterialTheme.colorScheme.primary,
     secondaryRim: Color = MaterialTheme.colorScheme.secondary,
-    containerColor: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+    containerColor: Color = glassCardContainerColor(accent = primaryRim),
     content: @Composable () -> Unit
 ) {
     val tilt = LocalTilt3D.current
+    val glassTheme = LocalGlassThemeStyle.current
+    val resolvedContainer = containerColor.copy(alpha = glassTheme.panelAlpha.coerceIn(0.32f, 1f))
+    val specScale = (glassTheme.specularAlpha / 0.12f).coerceIn(0.25f, 2.2f)
+    val rimScale = (glassTheme.borderGlowAlpha / 0.44f).coerceIn(0.4f, 1.85f)
 
     Box(
         modifier = modifier
@@ -119,13 +125,13 @@ fun Stereoscopic3DDepthCard(
 
                 // Left stereoscopic plane (cyan/primary ghost plane)
                 drawRoundRect(
-                    color = primaryRim.copy(alpha = (0.16f * stereoDepth).coerceIn(0f, 0.28f)),
+                    color = primaryRim.copy(alpha = (0.16f * stereoDepth * rimScale).coerceIn(0f, 0.30f)),
                     topLeft = Offset(-sepPx - rollShift * 0.6f, 3.dp.toPx() + pitchShift * 0.5f),
                     size = size,
                     cornerRadius = cr
                 )
                 drawRoundRect(
-                    color = primaryRim.copy(alpha = (0.42f * stereoDepth).coerceIn(0f, 0.62f)),
+                    color = primaryRim.copy(alpha = (0.42f * stereoDepth * rimScale).coerceIn(0f, 0.68f)),
                     topLeft = Offset(-sepPx - rollShift * 0.6f, 3.dp.toPx() + pitchShift * 0.5f),
                     size = size,
                     cornerRadius = cr,
@@ -134,13 +140,13 @@ fun Stereoscopic3DDepthCard(
 
                 // Right stereoscopic plane (emerald/secondary ghost plane)
                 drawRoundRect(
-                    color = secondaryRim.copy(alpha = (0.15f * stereoDepth).coerceIn(0f, 0.26f)),
+                    color = secondaryRim.copy(alpha = (0.15f * stereoDepth * rimScale).coerceIn(0f, 0.28f)),
                     topLeft = Offset(sepPx - rollShift * 0.35f, 5.dp.toPx() + pitchShift * 0.7f),
                     size = size,
                     cornerRadius = cr
                 )
                 drawRoundRect(
-                    color = secondaryRim.copy(alpha = (0.38f * stereoDepth).coerceIn(0f, 0.58f)),
+                    color = secondaryRim.copy(alpha = (0.38f * stereoDepth * rimScale).coerceIn(0f, 0.62f)),
                     topLeft = Offset(sepPx - rollShift * 0.35f, 5.dp.toPx() + pitchShift * 0.7f),
                     size = size,
                     cornerRadius = cr,
@@ -160,8 +166,8 @@ fun Stereoscopic3DDepthCard(
                     drawRoundRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                primaryRim.copy(alpha = 0.14f),
-                                Color.White.copy(alpha = 0.05f),
+                                primaryRim.copy(alpha = (0.14f * specScale).coerceIn(0.02f, 0.34f)),
+                                Color.White.copy(alpha = (0.05f * specScale).coerceIn(0.01f, 0.22f)),
                                 Color.Transparent
                             ),
                             center = Offset(gx, gy),
@@ -172,9 +178,9 @@ fun Stereoscopic3DDepthCard(
                     drawRoundRect(
                         brush = Brush.linearGradient(
                             colors = listOf(
-                                primaryRim.copy(alpha = 0.65f),
-                                Color.White.copy(alpha = 0.22f),
-                                secondaryRim.copy(alpha = 0.65f)
+                                primaryRim.copy(alpha = (0.65f * rimScale).coerceIn(0.16f, 0.90f)),
+                                Color.White.copy(alpha = (0.22f * specScale).coerceIn(0.04f, 0.48f)),
+                                secondaryRim.copy(alpha = (0.65f * rimScale).coerceIn(0.16f, 0.90f))
                             )
                         ),
                         cornerRadius = cr,
@@ -182,7 +188,7 @@ fun Stereoscopic3DDepthCard(
                     )
                 },
             shape = RoundedCornerShape(cornerRadius),
-            color = containerColor
+            color = resolvedContainer
         ) {
             content()
         }

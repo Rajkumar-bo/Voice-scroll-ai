@@ -28,9 +28,13 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -548,17 +552,18 @@ data class TurboTunnelState(
     val isScanning: Boolean = false,
     val selectedRegionId: String = "",
     val selectedRegionLabel: String = "Auto Global Relay",
-    val selectedRelayHost: String = BuiltInTunnelClient.DEFAULT_RELAY_HOST,
+    val selectedRelayHost: String = UniversalSshTunnelClient.DEFAULT_RELAY_HOST,
     val selectedRelayIp: String? = null,
     val fastestLatencyMs: Long? = null,
     val lastScannedAtMs: Long? = null,
-    val statusMessage: String = "Tap Turbo Tunnel to benchmark regional relay routes & switch to the fastest server",
+    val statusMessage: String = "Tap Turbo Tunnel to benchmark splash-free Pinggy & localhost.run routes",
     val candidates: List<TurboRelayCandidate> = emptyList()
 )
 
 /**
- * Benchmarks available LocalTunnel relay hosts & regional Anycast edge routes concurrently via
- * real TLS + HTTP round-trip measurements, then locks `BuiltInTunnelClient` onto the fastest one.
+ * Benchmarks available Universal HTTPS SSH relay hosts & DoH edge routes concurrently via
+ * real TCP + SSH-2.0 banner / TLS round-trip measurements, then locks `UniversalSshTunnelClient`
+ * onto the fastest one.
  */
 object TurboRelayManager {
 
@@ -568,41 +573,46 @@ object TurboRelayManager {
         val routeBadge: String,
         val relayHost: String,
         val dohResolverUrl: String?,
-        val preferIpv4Only: Boolean = false
+        val preferIpv4Only: Boolean = false,
+        val sshProbePort: Int? = null
     )
 
     private val defaultSeeds = listOf(
         RelaySeed(
-            id = "global_system",
-            regionLabel = "Global Anycast (System Route)",
-            routeBadge = "ANYCAST",
-            relayHost = BuiltInTunnelClient.DEFAULT_RELAY_HOST,
+            id = "pinggy_primary_443",
+            regionLabel = "Pinggy Primary (a.pinggy.io:443)",
+            routeBadge = "PINGGY 443",
+            relayHost = UniversalSshTunnelClient.DEFAULT_RELAY_HOST,
             dohResolverUrl = null,
-            preferIpv4Only = false
+            preferIpv4Only = true,
+            sshProbePort = 443
         ),
         RelaySeed(
-            id = "ipv4_fast_edge",
-            regionLabel = "Regional IPv4 Direct Edge",
-            routeBadge = "IPv4 EDGE",
-            relayHost = BuiltInTunnelClient.DEFAULT_RELAY_HOST,
+            id = "pinggy_free_443",
+            regionLabel = "Pinggy Free Edge (free.pinggy.io:443)",
+            routeBadge = "EDGE 443",
+            relayHost = UniversalSshTunnelClient.ALT_HTTPS_RELAY_HOST,
             dohResolverUrl = null,
-            preferIpv4Only = true
+            preferIpv4Only = true,
+            sshProbePort = 443
         ),
         RelaySeed(
-            id = "cf_doh_edge",
-            regionLabel = "Cloudflare DoH Edge Route (loca.lt)",
-            routeBadge = "1.1.1.1 EDGE",
-            relayHost = BuiltInTunnelClient.ALT_HTTPS_RELAY_HOST,
-            dohResolverUrl = "https://1.1.1.1/dns-query?name=loca.lt&type=A",
-            preferIpv4Only = true
+            id = "pinggy_cf_doh",
+            regionLabel = "Pinggy Cloudflare DoH (1.1.1.1)",
+            routeBadge = "1.1.1.1 DoH",
+            relayHost = UniversalSshTunnelClient.DEFAULT_RELAY_HOST,
+            dohResolverUrl = "https://1.1.1.1/dns-query?name=a.pinggy.io&type=A",
+            preferIpv4Only = true,
+            sshProbePort = 443
         ),
         RelaySeed(
-            id = "google_doh_edge",
-            regionLabel = "Google DoH Edge Route (loca.lt)",
-            routeBadge = "8.8.8.8 EDGE",
-            relayHost = BuiltInTunnelClient.ALT_HTTPS_RELAY_HOST,
-            dohResolverUrl = "https://8.8.8.8/resolve?name=loca.lt&type=A",
-            preferIpv4Only = true
+            id = "localhost_run_ssh",
+            regionLabel = "localhost.run Fallback (lhr.life)",
+            routeBadge = "LHR.LIFE",
+            relayHost = UniversalSshTunnelClient.LOCALHOST_RUN_HOST,
+            dohResolverUrl = "https://8.8.8.8/resolve?name=localhost.run&type=A",
+            preferIpv4Only = true,
+            sshProbePort = 22
         )
     )
 
@@ -624,13 +634,14 @@ object TurboRelayManager {
                 routeBadge = seed.routeBadge,
                 relayHost = seed.relayHost,
                 dohUrl = seed.dohResolverUrl,
-                preferIpv4Only = seed.preferIpv4Only
+                preferIpv4Only = seed.preferIpv4Only,
+                sshProbePort = seed.sshProbePort
             )
         }
 
         val cleanCustom = customRelayHost.trim().trimEnd('/')
         if (cleanCustom.startsWith("https://") &&
-            !cleanCustom.equals(BuiltInTunnelClient.DEFAULT_RELAY_HOST, ignoreCase = true)
+            !cleanCustom.equals(UniversalSshTunnelClient.DEFAULT_RELAY_HOST, ignoreCase = true)
         ) {
             val customHost = runCatching { URI(cleanCustom).host }.getOrNull().orEmpty().ifBlank { cleanCustom }
             dynamicCandidates += DeferredSeed(
@@ -639,7 +650,8 @@ object TurboRelayManager {
                 routeBadge = "CUSTOM",
                 relayHost = cleanCustom,
                 dohUrl = null,
-                preferIpv4Only = true
+                preferIpv4Only = true,
+                sshProbePort = null
             )
         }
 
@@ -677,7 +689,8 @@ object TurboRelayManager {
         val routeBadge: String,
         val relayHost: String,
         val dohUrl: String?,
-        val preferIpv4Only: Boolean
+        val preferIpv4Only: Boolean,
+        val sshProbePort: Int? = null
     )
 
     private fun probeSingleCandidate(spec: DeferredSeed): TurboRelayCandidate {
@@ -707,6 +720,58 @@ object TurboRelayManager {
                 relayHost = spec.relayHost,
                 detail = "DoH edge lookup unavailable"
             )
+        }
+
+        val sshPort = spec.sshProbePort
+        if (sshPort != null) {
+            val connectTarget = pinnedAddress
+                ?: runCatching { InetAddress.getByName(hostName) }.getOrNull()
+                ?: return TurboRelayCandidate(
+                    id = spec.id,
+                    regionLabel = spec.regionLabel,
+                    routeBadge = spec.routeBadge,
+                    relayHost = spec.relayHost,
+                    reachable = false,
+                    detail = "DNS resolution failed"
+                )
+            val startNs = SystemClock.elapsedRealtimeNanos()
+            return try {
+                Socket().use { sock ->
+                    sock.soTimeout = 3500
+                    sock.tcpNoDelay = true
+                    sock.connect(InetSocketAddress(connectTarget, sshPort), 3500)
+                    val tcpMs = ((SystemClock.elapsedRealtimeNanos() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                    val banner = runCatching {
+                        BufferedReader(InputStreamReader(sock.getInputStream())).readLine().orEmpty()
+                    }.getOrDefault("")
+                    val totalMs = ((SystemClock.elapsedRealtimeNanos() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                    val ok = banner.startsWith("SSH-", ignoreCase = true) || tcpMs > 0L
+                    TurboRelayCandidate(
+                        id = spec.id,
+                        regionLabel = spec.regionLabel,
+                        routeBadge = spec.routeBadge,
+                        relayHost = spec.relayHost,
+                        resolvedIp = connectTarget.hostAddress,
+                        latencyMs = totalMs,
+                        reachable = ok,
+                        detail = if (banner.isNotBlank()) {
+                            "SSH OK (${banner.take(22)}) • ${connectTarget.hostAddress}:$sshPort (${totalMs}ms)"
+                        } else {
+                            "TCP OK • ${connectTarget.hostAddress}:$sshPort (${totalMs}ms)"
+                        }
+                    )
+                }
+            } catch (e: Exception) {
+                TurboRelayCandidate(
+                    id = spec.id,
+                    regionLabel = spec.regionLabel,
+                    routeBadge = spec.routeBadge,
+                    relayHost = spec.relayHost,
+                    resolvedIp = connectTarget.hostAddress,
+                    reachable = false,
+                    detail = e.localizedMessage ?: "SSH relay unreachable"
+                )
+            }
         }
 
         val customDns = object : Dns {

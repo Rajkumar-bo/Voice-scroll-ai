@@ -97,6 +97,11 @@ import com.example.ui.components.depthLayer3D
 import com.example.ui.components.entrance3D
 import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassCardContainerColor
+import com.example.ui.theme.glassChromeContainerColor
+import com.example.ui.theme.glassInnerPanelColor
+import com.example.ui.theme.glassPanelOverlay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -266,8 +271,8 @@ private fun DiagnosticsTopHeader(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        color = glassChromeContainerColor(),
+        border = glassBorderStroke()
     ) {
         Row(
             modifier = Modifier
@@ -345,10 +350,11 @@ private fun ProfileSelectorCard(
         modifier = Modifier
             .fillMaxWidth()
             .entrance3D(index = 0)
-            .card3DDepth(tiltMultiplier = 0.7f, cornerRadius = 18.dp, accentColor = MaterialTheme.colorScheme.primary),
+            .card3DDepth(tiltMultiplier = 0.7f, cornerRadius = 18.dp, accentColor = MaterialTheme.colorScheme.primary)
+            .glassPanelOverlay(cornerRadius = 16.dp, accentColor = MaterialTheme.colorScheme.primary),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        color = glassCardContainerColor(accent = MaterialTheme.colorScheme.primary),
+        border = glassBorderStroke(accent = MaterialTheme.colorScheme.primary)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -385,8 +391,8 @@ private fun ProfileSelectorCard(
             }
             Surface(
                 shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                color = glassInnerPanelColor(),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier
@@ -429,10 +435,11 @@ private fun TargetUrlAndRunCard(
         modifier = Modifier
             .fillMaxWidth()
             .entrance3D(index = 1)
-            .card3DDepth(tiltMultiplier = 0.8f, cornerRadius = 18.dp, accentColor = MaterialTheme.colorScheme.secondary),
+            .card3DDepth(tiltMultiplier = 0.8f, cornerRadius = 18.dp, accentColor = MaterialTheme.colorScheme.secondary)
+            .glassPanelOverlay(cornerRadius = 16.dp, accentColor = MaterialTheme.colorScheme.secondary),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        color = glassCardContainerColor(accent = MaterialTheme.colorScheme.secondary),
+        border = glassBorderStroke(accent = MaterialTheme.colorScheme.secondary)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -879,10 +886,11 @@ private fun DiagnosticPhaseCard(
         modifier = Modifier
             .fillMaxWidth()
             .entrance3D(index = phaseIndex + 2)
-            .card3DDepth(tiltMultiplier = 0.7f, cornerRadius = 18.dp, accentColor = phaseAccent),
+            .card3DDepth(tiltMultiplier = 0.7f, cornerRadius = 18.dp, accentColor = phaseAccent)
+            .glassPanelOverlay(cornerRadius = 16.dp, accentColor = phaseAccent),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-        border = BorderStroke(1.dp, phaseAccent.copy(alpha = 0.50f))
+        color = glassCardContainerColor(accent = phaseAccent),
+        border = glassBorderStroke(accent = phaseAccent)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -956,8 +964,8 @@ private fun DiagnosticStepRow(
             }
             .testTag("diag_step_${step.id}"),
         shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+        color = glassInnerPanelColor(accent = accent),
+        border = glassBorderStroke(accent = accent)
     ) {
         Column(
             modifier = Modifier.padding(10.dp),
@@ -1123,10 +1131,12 @@ private fun RecentReportsCard(
 ) {
     val formatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassPanelOverlay(cornerRadius = 16.dp),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        color = glassCardContainerColor(),
+        border = glassBorderStroke()
     ) {
         Column(
             modifier = Modifier.padding(14.dp),

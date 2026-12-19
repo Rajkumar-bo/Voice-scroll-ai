@@ -10,10 +10,14 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.SoundEffectConstants
+import com.example.data.AppStateRegistry
+import com.example.data.TouchFeedbackDefaults
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -27,16 +31,31 @@ object GestureFeedbackEngine {
         Thread(r, "GestureAudioFeedback").apply { isDaemon = true }
     }
 
-    private val tapPcm: ShortArray by lazy { synthesizeTapTick(freqHz = 1420.0, overtoneHz = 2840.0, durationMs = 20, gain = 0.24) }
-    private val doubleTapPcm: ShortArray by lazy { synthesizeDoubleTapTick() }
-    private val longPressPcm: ShortArray by lazy { synthesizeTapTick(freqHz = 660.0, overtoneHz = 990.0, durationMs = 36, gain = 0.26) }
-    private val swipePcm: ShortArray by lazy { synthesizeSwipeGlide(startHz = 740.0, endHz = 1340.0, durationMs = 48, gain = 0.20) }
-    private val pinchPcm: ShortArray by lazy { synthesizeHarmonicChime(freq1 = 980.0, freq2 = 1470.0, durationMs = 38, gain = 0.21) }
+    private data class PcmVoiceBank(
+        val quantizedFreqHz: Int,
+        val tapPcm: ShortArray,
+        val touchDownPcm: ShortArray,
+        val dragTickPcm: ShortArray,
+        val doubleTapPcm: ShortArray,
+        val longPressPcm: ShortArray,
+        val swipePcm: ShortArray,
+        val pinchPcm: ShortArray
+    )
+
+    private val bankLock = Any()
+    private val voiceBankCache = object : LinkedHashMap<Int, PcmVoiceBank>(10, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, PcmVoiceBank>?): Boolean = size > 8
+    }
+
     private val warningAlertPcm: ShortArray by lazy { synthesizeWarningLatencyAlert() }
     private val criticalAlertPcm: ShortArray by lazy { synthesizeCriticalLatencyAlert() }
     private val connectorLinkedPcm: ShortArray by lazy { synthesizeConnectorLinkedChime() }
     private val lastLatencyAlertMs = AtomicLong(0L)
     private val lastConnectorLinkCueMs = AtomicLong(0L)
+    private val lastMirrorTouchDownMs = AtomicLong(0L)
+    private val lastMirrorDragTickMs = AtomicLong(0L)
+    private val recentEventIdsLock = Any()
+    private val recentEventIds = LinkedHashSet<String>()
 
     fun playConnectorLinkedFeedback(
         context: Context,
@@ -89,41 +108,238 @@ object GestureFeedbackEngine {
         }
     }
 
+    /**
+     * Plays subtle synthesized haptic and micro-acoustic click feedback for a synthesized
+     * accessibility or preview touch gesture. Optionally records [eventId] so screen mirror
+     * observers do not duplicate feedback for the same event.
+     */
     fun playGestureFeedback(
         context: Context,
         type: GestureVisualType,
         audioEnabled: Boolean,
-        hapticsEnabled: Boolean
+        hapticsEnabled: Boolean,
+        eventId: String? = null,
+        hapticIntensity: Float = AppStateRegistry.config.value.gestureHapticIntensity,
+        clickFrequencyHz: Int = AppStateRegistry.config.value.gestureClickFrequencyHz
     ) {
+        if (eventId != null) {
+            markEventPlayed(eventId)
+        }
+        if (!audioEnabled && !hapticsEnabled) return
+        val appCtx = context.applicationContext
+        val normalizedIntensity = TouchFeedbackDefaults.normalizeHapticIntensity(hapticIntensity)
+        val normalizedFreqHz = TouchFeedbackDefaults.normalizeClickFrequencyHz(clickFrequencyHz)
         if (hapticsEnabled) {
-            triggerHaptics(context.applicationContext, type)
+            triggerHaptics(appCtx, type, normalizedIntensity)
         }
         if (audioEnabled) {
-            val pcm = when (type) {
-                GestureVisualType.TAP,
-                GestureVisualType.NODE_CLICK -> tapPcm
-                GestureVisualType.DOUBLE_TAP -> doubleTapPcm
-                GestureVisualType.LONG_PRESS,
-                GestureVisualType.DRAG_DROP -> longPressPcm
-                GestureVisualType.SWIPE,
-                GestureVisualType.SCROLL -> swipePcm
-                GestureVisualType.PINCH_IN,
-                GestureVisualType.PINCH_OUT,
-                GestureVisualType.MULTI_TOUCH -> pinchPcm
-                GestureVisualType.BACK,
-                GestureVisualType.NAVIGATION,
-                GestureVisualType.TEXT_INPUT -> tapPcm
-            }
-            playPcmAsync(context.applicationContext, pcm)
+            playPcmAsync(appCtx, pcmForGestureType(type, normalizedFreqHz))
         }
     }
 
-    private fun triggerHaptics(context: Context, type: GestureVisualType) {
+    /**
+     * Plays feedback at most once per [event.id], allowing screen mirror composables to react
+     * to synthesized remote/automated gestures without double-playing service-triggered cues.
+     */
+    fun playForVisualEventOnce(
+        context: Context,
+        event: GestureVisualEvent,
+        audioEnabled: Boolean,
+        hapticsEnabled: Boolean,
+        hapticIntensity: Float = AppStateRegistry.config.value.gestureHapticIntensity,
+        clickFrequencyHz: Int = AppStateRegistry.config.value.gestureClickFrequencyHz
+    ): Boolean {
+        if (!audioEnabled && !hapticsEnabled) return false
+        if (!markEventPlayed(event.id)) return false
+        val appCtx = context.applicationContext
+        val normalizedIntensity = TouchFeedbackDefaults.normalizeHapticIntensity(hapticIntensity)
+        val normalizedFreqHz = TouchFeedbackDefaults.normalizeClickFrequencyHz(clickFrequencyHz)
+        if (hapticsEnabled) {
+            triggerHaptics(appCtx, event.type, normalizedIntensity)
+        }
+        if (audioEnabled) {
+            playPcmAsync(appCtx, pcmForGestureType(event.type, normalizedFreqHz))
+        }
+        return true
+    }
+
+    /**
+     * Subtle soft-glass pre-click feedback when touching down on an interactive screen mirror.
+     */
+    fun playScreenMirrorTouchDown(
+        context: Context,
+        audioEnabled: Boolean,
+        hapticsEnabled: Boolean,
+        hapticIntensity: Float = AppStateRegistry.config.value.gestureHapticIntensity,
+        clickFrequencyHz: Int = AppStateRegistry.config.value.gestureClickFrequencyHz
+    ) {
+        if (!audioEnabled && !hapticsEnabled) return
+        if (!tryAcquireThrottle(lastMirrorTouchDownMs, 55L)) return
+        val appCtx = context.applicationContext
+        val normalizedIntensity = TouchFeedbackDefaults.normalizeHapticIntensity(hapticIntensity)
+        val normalizedFreqHz = TouchFeedbackDefaults.normalizeClickFrequencyHz(clickFrequencyHz)
+        if (hapticsEnabled) {
+            triggerSubtleMicroHaptic(appCtx, baseDurationMs = 10L, baseAmplitude = 82, intensity = normalizedIntensity)
+        }
+        if (audioEnabled) {
+            playPcmAsync(appCtx, voiceBankFor(normalizedFreqHz).touchDownPcm)
+        }
+    }
+
+    /**
+     * Gentle throttled tactile and micro-grain tick while dragging/swiping across the screen mirror.
+     */
+    fun playScreenMirrorDragTick(
+        context: Context,
+        audioEnabled: Boolean,
+        hapticsEnabled: Boolean,
+        hapticIntensity: Float = AppStateRegistry.config.value.gestureHapticIntensity,
+        clickFrequencyHz: Int = AppStateRegistry.config.value.gestureClickFrequencyHz
+    ) {
+        if (!audioEnabled && !hapticsEnabled) return
+        if (!tryAcquireThrottle(lastMirrorDragTickMs, 85L)) return
+        val appCtx = context.applicationContext
+        val normalizedIntensity = TouchFeedbackDefaults.normalizeHapticIntensity(hapticIntensity)
+        val normalizedFreqHz = TouchFeedbackDefaults.normalizeClickFrequencyHz(clickFrequencyHz)
+        if (hapticsEnabled) {
+            triggerSubtleMicroHaptic(appCtx, baseDurationMs = 8L, baseAmplitude = 64, intensity = normalizedIntensity)
+        }
+        if (audioEnabled) {
+            playPcmAsync(appCtx, voiceBankFor(normalizedFreqHz).dragTickPcm)
+        }
+    }
+
+    internal fun pcmForGestureType(
+        type: GestureVisualType,
+        clickFrequencyHz: Int = TouchFeedbackDefaults.DEFAULT_CLICK_FREQ_HZ
+    ): ShortArray {
+        val bank = voiceBankFor(clickFrequencyHz)
+        return when (type) {
+            GestureVisualType.TAP,
+            GestureVisualType.NODE_CLICK -> bank.tapPcm
+            GestureVisualType.DOUBLE_TAP -> bank.doubleTapPcm
+            GestureVisualType.LONG_PRESS,
+            GestureVisualType.DRAG_DROP -> bank.longPressPcm
+            GestureVisualType.SWIPE,
+            GestureVisualType.SCROLL -> bank.swipePcm
+            GestureVisualType.PINCH_IN,
+            GestureVisualType.PINCH_OUT,
+            GestureVisualType.MULTI_TOUCH -> bank.pinchPcm
+            GestureVisualType.BACK,
+            GestureVisualType.NAVIGATION,
+            GestureVisualType.TEXT_INPUT -> bank.tapPcm
+        }
+    }
+
+    internal fun synthesizeMirrorTouchDownSample(
+        clickFrequencyHz: Int = TouchFeedbackDefaults.DEFAULT_CLICK_FREQ_HZ
+    ): ShortArray = voiceBankFor(clickFrequencyHz).touchDownPcm
+
+    internal fun synthesizeMirrorDragTickSample(
+        clickFrequencyHz: Int = TouchFeedbackDefaults.DEFAULT_CLICK_FREQ_HZ
+    ): ShortArray = voiceBankFor(clickFrequencyHz).dragTickPcm
+
+    fun computeScaledAmplitude(baseAmplitude: Int, intensity: Float): Int {
+        val norm = TouchFeedbackDefaults.normalizeHapticIntensity(intensity)
+        // Map 0.15..1.0 smoothly onto 1..255 with perceptual response
+        val scaled = baseAmplitude * (0.28f + 1.05f * norm)
+        return scaled.roundToInt().coerceIn(22, 255)
+    }
+
+    fun computeScaledDurationMs(baseDurationMs: Long, intensity: Float): Long {
+        val norm = TouchFeedbackDefaults.normalizeHapticIntensity(intensity)
+        val mult = 0.72f + 0.56f * norm
+        return (baseDurationMs * mult).roundToInt().toLong().coerceIn(6L, 48L)
+    }
+
+    private fun voiceBankFor(rawFreqHz: Int): PcmVoiceBank {
+        val safeFreq = TouchFeedbackDefaults.normalizeClickFrequencyHz(rawFreqHz)
+        val quantized = ((safeFreq + 5) / 10) * 10
+        synchronized(bankLock) {
+            voiceBankCache[quantized]?.let { return it }
+            val ratio = quantized.toDouble() / TouchFeedbackDefaults.DEFAULT_CLICK_FREQ_HZ.toDouble()
+            val tapHz = quantized.toDouble()
+            val touchDownHz = (1880.0 * ratio).coerceIn(550.0, 4200.0)
+            val dragHz = (1120.0 * ratio).coerceIn(400.0, 3200.0)
+            val longPressHz = (660.0 * ratio).coerceIn(260.0, 1800.0)
+            val swipeStartHz = (740.0 * ratio).coerceIn(300.0, 2200.0)
+            val swipeEndHz = (1340.0 * ratio).coerceIn(450.0, 3600.0)
+            val pinchHz1 = (980.0 * ratio).coerceIn(360.0, 2600.0)
+            val pinchHz2 = (1470.0 * ratio).coerceIn(540.0, 3900.0)
+
+            val created = PcmVoiceBank(
+                quantizedFreqHz = quantized,
+                tapPcm = synthesizeTapTick(freqHz = tapHz, overtoneHz = tapHz * 2.0, durationMs = 20, gain = 0.24),
+                touchDownPcm = synthesizeTapTick(freqHz = touchDownHz, overtoneHz = touchDownHz * 2.0, durationMs = 10, gain = 0.13),
+                dragTickPcm = synthesizeTapTick(freqHz = dragHz, overtoneHz = dragHz * 2.0, durationMs = 8, gain = 0.08),
+                doubleTapPcm = synthesizeDoubleTapTick(ratio),
+                longPressPcm = synthesizeTapTick(freqHz = longPressHz, overtoneHz = longPressHz * 1.5, durationMs = 36, gain = 0.26),
+                swipePcm = synthesizeSwipeGlide(startHz = swipeStartHz, endHz = swipeEndHz, durationMs = 48, gain = 0.20),
+                pinchPcm = synthesizeHarmonicChime(freq1 = pinchHz1, freq2 = pinchHz2, durationMs = 38, gain = 0.21)
+            )
+            voiceBankCache[quantized] = created
+            return created
+        }
+    }
+
+    private fun markEventPlayed(eventId: String): Boolean {
+        synchronized(recentEventIdsLock) {
+            if (!recentEventIds.add(eventId)) return false
+            while (recentEventIds.size > 64) {
+                val oldest = recentEventIds.firstOrNull() ?: break
+                recentEventIds.remove(oldest)
+            }
+            return true
+        }
+    }
+
+    private fun tryAcquireThrottle(stamp: AtomicLong, minIntervalMs: Long): Boolean {
+        val now = System.currentTimeMillis()
+        while (true) {
+            val prev = stamp.get()
+            if (now - prev < minIntervalMs) return false
+            if (stamp.compareAndSet(prev, now)) return true
+        }
+    }
+
+    private fun triggerSubtleMicroHaptic(
+        context: Context,
+        baseDurationMs: Long,
+        baseAmplitude: Int,
+        intensity: Float
+    ) {
+        runCatching {
+            val vibrator = resolveVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            val durMs = computeScaledDurationMs(baseDurationMs, intensity)
+            val amp = computeScaledAmplitude(baseAmplitude, intensity)
+            val usePredefinedDefault = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                abs(intensity - TouchFeedbackDefaults.DEFAULT_HAPTIC_INTENSITY) < 0.05f &&
+                !vibrator.hasAmplitudeControl()
+            if (usePredefinedDefault) {
+                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(durMs, amp))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(durMs)
+            }
+        }
+    }
+
+    private fun triggerHaptics(
+        context: Context,
+        type: GestureVisualType,
+        intensity: Float = TouchFeedbackDefaults.DEFAULT_HAPTIC_INTENSITY
+    ) {
         runCatching {
             val vibrator = resolveVibrator(context) ?: return
             if (!vibrator.hasVibrator()) return
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val supportsAmplitude = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && vibrator.hasAmplitudeControl()
+            val isCustomized = abs(intensity - TouchFeedbackDefaults.DEFAULT_HAPTIC_INTENSITY) >= 0.05f
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !supportsAmplitude && !isCustomized) {
                 val effectId = when (type) {
                     GestureVisualType.TAP,
                     GestureVisualType.NODE_CLICK -> VibrationEffect.EFFECT_CLICK
@@ -142,23 +358,39 @@ object GestureFeedbackEngine {
                 vibrator.vibrate(VibrationEffect.createPredefined(effectId))
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val effect = when (type) {
-                    GestureVisualType.DOUBLE_TAP -> VibrationEffect.createWaveform(
-                        longArrayOf(0L, 14L, 52L, 16L),
-                        intArrayOf(0, 120, 0, 145),
-                        -1
-                    )
+                    GestureVisualType.DOUBLE_TAP -> {
+                        val d1 = computeScaledDurationMs(13L, intensity)
+                        val d2 = computeScaledDurationMs(15L, intensity)
+                        val a1 = computeScaledAmplitude(130, intensity)
+                        val a2 = computeScaledAmplitude(160, intensity)
+                        VibrationEffect.createWaveform(
+                            longArrayOf(0L, d1, 52L, d2),
+                            intArrayOf(0, a1, 0, a2),
+                            -1
+                        )
+                    }
                     GestureVisualType.LONG_PRESS,
-                    GestureVisualType.DRAG_DROP -> VibrationEffect.createOneShot(28L, 150)
+                    GestureVisualType.DRAG_DROP -> VibrationEffect.createOneShot(
+                        computeScaledDurationMs(26L, intensity),
+                        computeScaledAmplitude(175, intensity)
+                    )
                     GestureVisualType.SWIPE,
+                    GestureVisualType.SCROLL,
                     GestureVisualType.PINCH_IN,
                     GestureVisualType.PINCH_OUT,
-                    GestureVisualType.MULTI_TOUCH -> VibrationEffect.createOneShot(14L, 95)
-                    else -> VibrationEffect.createOneShot(16L, 125)
+                    GestureVisualType.MULTI_TOUCH -> VibrationEffect.createOneShot(
+                        computeScaledDurationMs(13L, intensity),
+                        computeScaledAmplitude(115, intensity)
+                    )
+                    else -> VibrationEffect.createOneShot(
+                        computeScaledDurationMs(16L, intensity),
+                        computeScaledAmplitude(145, intensity)
+                    )
                 }
                 vibrator.vibrate(effect)
             } else {
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(18L)
+                vibrator.vibrate(computeScaledDurationMs(18L, intensity))
             }
         }
     }
@@ -246,10 +478,12 @@ object GestureFeedbackEngine {
         return out
     }
 
-    private fun synthesizeDoubleTapTick(): ShortArray {
-        val first = synthesizeTapTick(freqHz = 1360.0, overtoneHz = 2720.0, durationMs = 17, gain = 0.22)
+    private fun synthesizeDoubleTapTick(pitchRatio: Double = 1.0): ShortArray {
+        val f1 = (1360.0 * pitchRatio).coerceIn(450.0, 3200.0)
+        val f2 = (1640.0 * pitchRatio).coerceIn(550.0, 3800.0)
+        val first = synthesizeTapTick(freqHz = f1, overtoneHz = f1 * 2.0, durationMs = 17, gain = 0.22)
         val gapSamples = (SAMPLE_RATE * 54) / 1000
-        val second = synthesizeTapTick(freqHz = 1640.0, overtoneHz = 3280.0, durationMs = 18, gain = 0.24)
+        val second = synthesizeTapTick(freqHz = f2, overtoneHz = f2 * 2.0, durationMs = 18, gain = 0.24)
         val out = ShortArray(first.size + gapSamples + second.size)
         first.copyInto(out, 0)
         second.copyInto(out, first.size + gapSamples)

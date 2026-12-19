@@ -43,10 +43,12 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SyncProblem
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -84,6 +86,8 @@ import com.example.ui.components.card3DDepth
 import com.example.ui.components.depthLayer3D
 import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassChromeContainerColor
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -95,6 +99,8 @@ fun TelemetryLogsScreen(
     onSelectCategory: (TelemetryLogCategory?) -> Unit,
     onClearLogs: (TelemetryLogCategory?) -> Unit,
     onBack: () -> Unit,
+    isExportingDiagnostics: Boolean = false,
+    onExportDiagnosticArchive: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -177,8 +183,8 @@ fun TelemetryLogsScreen(
                         accentColor = MaterialTheme.colorScheme.primary
                     ),
                 shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.42f))
+                color = glassChromeContainerColor(base = MaterialTheme.colorScheme.surfaceContainerHigh),
+                border = glassBorderStroke(accent = MaterialTheme.colorScheme.primary, isHighlighted = true)
             ) {
                 Row(
                     modifier = Modifier
@@ -234,6 +240,29 @@ fun TelemetryLogsScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+
+                    if (onExportDiagnosticArchive != null) {
+                        IconButton(
+                            onClick = onExportDiagnosticArchive,
+                            enabled = !isExportingDiagnostics,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("telemetry_export_diagnostics_btn")
+                        ) {
+                            if (isExportingDiagnostics) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Share,
+                                    contentDescription = stringResource(R.string.diag_export_action_desc),
+                                    tint = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
+                        }
                     }
 
                     if (filteredLogs.isNotEmpty()) {

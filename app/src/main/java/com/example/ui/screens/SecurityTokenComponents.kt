@@ -71,6 +71,10 @@ import com.example.data.OAuthScope
 import com.example.security.OAuthManager
 import com.example.ui.components.formatTokenCountdown
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.glassInnerPanelColor
+import com.example.ui.theme.glassPanelOverlay
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -88,12 +92,19 @@ internal fun OneTimeSecretBanner(
     var revealed by remember(plainSecret) { mutableStateOf(false) }
 
     Card(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .glassPanelOverlay(cornerRadius = 20.dp, accentColor = MaterialTheme.colorScheme.tertiary),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+        colors = glassCardColors(
+            accent = MaterialTheme.colorScheme.tertiary,
+            base = MaterialTheme.colorScheme.tertiaryContainer
         ),
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.tertiary)
+        border = glassBorderStroke(
+            accent = MaterialTheme.colorScheme.tertiary,
+            isHighlighted = true,
+            width = 1.5.dp
+        )
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -125,8 +136,8 @@ internal fun OneTimeSecretBanner(
 
             Surface(
                 shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                color = glassInnerPanelColor(),
+                border = glassBorderStroke()
             ) {
                 Column(
                     modifier = Modifier
@@ -218,12 +229,18 @@ internal fun OAuthClientCredentialCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .glassPanelOverlay(
+                cornerRadius = 20.dp,
+                accentColor = if (client.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+            )
             .testTag("oauth_client_card_${client.clientId}"),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(
-            1.dp,
-            if (client.enabled) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+        colors = glassCardColors(
+            accent = if (client.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+        ),
+        border = glassBorderStroke(
+            accent = if (client.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            isHighlighted = !client.enabled
         )
     ) {
         Column(
@@ -320,7 +337,8 @@ internal fun OAuthClientCredentialCard(
             if (!client.secretPreview.isNullOrBlank()) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                    color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = glassBorderStroke()
                 ) {
                     Row(
                         modifier = Modifier
@@ -478,12 +496,14 @@ internal fun ActiveOAuthSessionCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .glassPanelOverlay(cornerRadius = 20.dp, accentColor = statusAccent)
             .testTag("oauth_session_card_${session.sessionId}"),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(
-            if (isExpired || isExpiringSoon) 1.4.dp else 1.dp,
-            statusAccent.copy(alpha = if (isExpired || isExpiringSoon) 0.78f else 0.45f)
+        colors = glassCardColors(accent = statusAccent),
+        border = glassBorderStroke(
+            accent = statusAccent,
+            isHighlighted = isExpired || isExpiringSoon,
+            width = if (isExpired || isExpiringSoon) 1.4.dp else 1.dp
         )
     ) {
         Column(
@@ -772,8 +792,8 @@ internal fun EditClientScopesDialog(
                     val isChecked = scope in selected
                     Surface(
                         shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surfaceContainerLow),
+                        border = glassBorderStroke()
                     ) {
                         Row(
                             modifier = Modifier

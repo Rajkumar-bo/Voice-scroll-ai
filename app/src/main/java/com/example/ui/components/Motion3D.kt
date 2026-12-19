@@ -63,6 +63,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.example.ui.theme.LocalGlassThemeStyle
+import com.example.ui.theme.glassCardContainerColor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -207,6 +209,7 @@ fun Modifier.card3DDepth(
     enableSpecular: Boolean = true
 ): Modifier = composed {
     val tilt = LocalTilt3D.current
+    val glassTheme = LocalGlassThemeStyle.current
     val resolvedAccent = accentColor ?: MaterialTheme.colorScheme.primary
 
     this
@@ -220,6 +223,8 @@ fun Modifier.card3DDepth(
             if (size.width <= 1f || size.height <= 1f) return@drawWithContent
             val radiusPx = cornerRadius.toPx()
             val cr = CornerRadius(radiusPx, radiusPx)
+            val specScale = (glassTheme.specularAlpha / 0.12f).coerceIn(0.25f, 2.2f)
+            val rimScale = (glassTheme.borderGlowAlpha / 0.44f).coerceIn(0.4f, 1.85f)
 
             if (enableSpecular) {
                 val lightX = size.width * (0.5f + tilt.roll * 0.42f)
@@ -228,8 +233,8 @@ fun Modifier.card3DDepth(
                 drawRoundRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            resolvedAccent.copy(alpha = 0.11f),
-                            Color.White.copy(alpha = 0.04f),
+                            resolvedAccent.copy(alpha = (0.11f * specScale).coerceIn(0.02f, 0.28f)),
+                            Color.White.copy(alpha = (0.045f * specScale).coerceIn(0.01f, 0.16f)),
                             Color.Transparent
                         ),
                         center = Offset(lightX, lightY),
@@ -243,9 +248,9 @@ fun Modifier.card3DDepth(
             drawRoundRect(
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        resolvedAccent.copy(alpha = 0.36f),
-                        Color.White.copy(alpha = 0.08f),
-                        resolvedAccent.copy(alpha = 0.20f)
+                        resolvedAccent.copy(alpha = (0.36f * rimScale).coerceIn(0.12f, 0.80f)),
+                        Color.White.copy(alpha = (0.10f * specScale).coerceIn(0.03f, 0.35f)),
+                        resolvedAccent.copy(alpha = (0.20f * rimScale).coerceIn(0.08f, 0.55f))
                     ),
                     start = Offset(0f, 0f),
                     end = Offset(size.width, size.height)
@@ -305,15 +310,16 @@ fun Floating3DDepthCard(
     modifier: Modifier = Modifier,
     shape: Shape = MaterialTheme.shapes.large,
     cornerRadius: Dp = 20.dp,
-    containerColor: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+    containerColor: Color = glassCardContainerColor(accent = accentColor),
     borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
     borderWidth: Dp = 1.dp,
-    accentColor: Color = MaterialTheme.colorScheme.primary,
     tiltMultiplier: Float = 1.0f,
     maxTiltDeg: Float = 8.5f,
     content: @Composable () -> Unit
 ) {
     val globalTilt = LocalTilt3D.current
+    val glassTheme = LocalGlassThemeStyle.current
     val cardTilt = remember(globalTilt) { Card3DTiltState(globalTilt) }
     val animScope = rememberCoroutineScope()
 
@@ -323,7 +329,19 @@ fun Floating3DDepthCard(
     val pressAnim = remember { Animatable(0f) }
     cardTilt.bindAnimations(touchPitchAnim.asState(), touchRollAnim.asState(), pressAnim.asState())
 
-    val shadowSlabColor = MaterialTheme.colorScheme.surfaceContainerLowest
+    val shadowSlabColor = if (glassTheme.isDark) {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    } else {
+        MaterialTheme.colorScheme.outline
+    }
+    val resolvedContainerColor = containerColor.copy(
+        alpha = glassTheme.panelAlpha.coerceIn(0.32f, 1f)
+    )
+    val resolvedBorderColor = if (borderColor == MaterialTheme.colorScheme.outlineVariant) {
+        accentColor.copy(alpha = (glassTheme.borderGlowAlpha * 0.65f).coerceIn(0.18f, 0.72f))
+    } else {
+        borderColor
+    }
 
     Box(
         modifier = modifier
@@ -404,14 +422,19 @@ fun Floating3DDepthCard(
                 // Plane -2: Deep floating ambient shadow & glowing backplate
                 val p2Dx = (-roll * 8.dp.toPx() * tiltMultiplier)
                 val p2Dy = (pitch * 8.dp.toPx() * tiltMultiplier) + (6.dp.toPx() * (1f - press * 0.35f))
+                val p2Alpha = if (glassTheme.isDark) {
+                    (0.54f * glassTheme.panelAlpha).coerceIn(0.20f, 0.60f)
+                } else {
+                    (0.18f * glassTheme.panelAlpha).coerceIn(0.08f, 0.24f)
+                }
                 drawRoundRect(
-                    color = shadowSlabColor.copy(alpha = 0.56f),
+                    color = shadowSlabColor.copy(alpha = p2Alpha),
                     topLeft = Offset(p2Dx, p2Dy),
                     size = size,
                     cornerRadius = cr
                 )
                 drawRoundRect(
-                    color = accentColor.copy(alpha = 0.22f),
+                    color = accentColor.copy(alpha = (glassTheme.borderGlowAlpha * 0.45f).coerceIn(0.08f, 0.42f)),
                     topLeft = Offset(p2Dx, p2Dy),
                     size = size,
                     cornerRadius = cr,
@@ -422,13 +445,13 @@ fun Floating3DDepthCard(
                 val p1Dx = (-roll * 3.8.dp.toPx() * tiltMultiplier)
                 val p1Dy = (pitch * 3.8.dp.toPx() * tiltMultiplier) + (2.8.dp.toPx() * (1f - press * 0.35f))
                 drawRoundRect(
-                    color = containerColor.copy(alpha = 0.42f),
+                    color = resolvedContainerColor.copy(alpha = (glassTheme.innerPanelAlpha * 0.56f).coerceIn(0.18f, 0.58f)),
                     topLeft = Offset(p1Dx, p1Dy),
                     size = size,
                     cornerRadius = cr
                 )
                 drawRoundRect(
-                    color = accentColor.copy(alpha = 0.30f),
+                    color = accentColor.copy(alpha = (glassTheme.borderGlowAlpha * 0.64f).coerceIn(0.12f, 0.58f)),
                     topLeft = Offset(p1Dx, p1Dy),
                     size = size,
                     cornerRadius = cr,
@@ -459,6 +482,8 @@ fun Floating3DDepthCard(
                     val press = cardTilt.pressProgress
                     val radiusPx = cornerRadius.toPx()
                     val cr = CornerRadius(radiusPx, radiusPx)
+                    val specScale = (glassTheme.specularAlpha / 0.12f).coerceIn(0.25f, 2.2f)
+                    val rimScale = (glassTheme.borderGlowAlpha / 0.44f).coerceIn(0.4f, 1.85f)
 
                     // Dynamic specular 3D spotlight sweeping across the card as it tilts
                     val lightX = size.width * (0.5f + roll * 0.46f)
@@ -467,8 +492,8 @@ fun Floating3DDepthCard(
                     drawRoundRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                accentColor.copy(alpha = (0.14f + press * 0.06f).coerceIn(0f, 1f)),
-                                Color.White.copy(alpha = (0.06f + press * 0.04f).coerceIn(0f, 1f)),
+                                accentColor.copy(alpha = ((0.14f + press * 0.06f) * specScale).coerceIn(0.02f, 0.34f)),
+                                Color.White.copy(alpha = ((0.06f + press * 0.04f) * specScale).coerceIn(0.01f, 0.22f)),
                                 Color.Transparent
                             ),
                             center = Offset(lightX, lightY),
@@ -483,8 +508,8 @@ fun Floating3DDepthCard(
                         brush = Brush.linearGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                Color.White.copy(alpha = (0.055f + press * 0.035f).coerceIn(0f, 1f)),
-                                accentColor.copy(alpha = 0.09f),
+                                Color.White.copy(alpha = ((0.055f + press * 0.035f) * specScale).coerceIn(0.01f, 0.20f)),
+                                accentColor.copy(alpha = (0.09f * specScale).coerceIn(0.01f, 0.24f)),
                                 Color.Transparent
                             ),
                             start = Offset(sheenOffset - size.width * 0.35f, 0f),
@@ -497,9 +522,9 @@ fun Floating3DDepthCard(
                     drawRoundRect(
                         brush = Brush.linearGradient(
                             colors = listOf(
-                                accentColor.copy(alpha = 0.52f),
-                                Color.White.copy(alpha = 0.16f),
-                                accentColor.copy(alpha = 0.28f)
+                                accentColor.copy(alpha = (0.52f * rimScale).coerceIn(0.16f, 0.88f)),
+                                Color.White.copy(alpha = (0.18f * specScale).coerceIn(0.04f, 0.45f)),
+                                accentColor.copy(alpha = (0.28f * rimScale).coerceIn(0.10f, 0.65f))
                             ),
                             start = Offset(
                                 x = if (roll >= 0f) 0f else size.width,
@@ -515,8 +540,8 @@ fun Floating3DDepthCard(
                     )
                 },
             shape = shape,
-            colors = CardDefaults.cardColors(containerColor = containerColor),
-            border = BorderStroke(borderWidth, borderColor)
+            colors = CardDefaults.cardColors(containerColor = resolvedContainerColor),
+            border = BorderStroke(borderWidth, resolvedBorderColor)
         ) {
             CompositionLocalProvider(LocalCard3DTilt provides cardTilt) {
                 content()

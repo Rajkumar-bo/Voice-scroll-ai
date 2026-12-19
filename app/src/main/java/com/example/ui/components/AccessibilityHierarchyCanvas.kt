@@ -44,6 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -67,7 +69,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.service.GestureFeedbackEngine
 import com.example.service.GestureVisualEvent
+import com.example.service.GestureVisualStatus
+import com.example.service.GestureVisualType
 import com.example.service.IndexedUiNode
 import com.example.ui.theme.MonoFontFamily
 
@@ -105,8 +110,11 @@ fun AccessibilitySpatialWireframeCanvas(
     isConnected: Boolean,
     gestureEvents: List<GestureVisualEvent>,
     onSelectNode: (IndexedUiNode) -> Unit,
+    gestureAudioEnabled: Boolean = true,
+    gestureHapticsEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val safeW = screenWidth.coerceAtLeast(360)
     val safeH = screenHeight.coerceAtLeast(640)
     val aspect = (safeW.toFloat() / safeH.toFloat()).coerceIn(0.40f, 0.72f)
@@ -148,6 +156,18 @@ fun AccessibilitySpatialWireframeCanvas(
         label = "reticle_pulse"
     )
 
+    LaunchedEffect(gestureEvents.firstOrNull()?.id, gestureAudioEnabled, gestureHapticsEnabled) {
+        val newest = gestureEvents.firstOrNull() ?: return@LaunchedEffect
+        if (newest.status == GestureVisualStatus.ACTIVE) {
+            GestureFeedbackEngine.playForVisualEventOnce(
+                context = context,
+                event = newest,
+                audioEnabled = gestureAudioEnabled,
+                hapticsEnabled = gestureHapticsEnabled
+            )
+        }
+    }
+
     Surface(
         modifier = modifier
             .aspectRatio(aspect)
@@ -165,7 +185,7 @@ fun AccessibilitySpatialWireframeCanvas(
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(visibleNodes, safeW, safeH) {
+                    .pointerInput(visibleNodes, safeW, safeH, gestureAudioEnabled, gestureHapticsEnabled) {
                         detectTapGestures { tapOffset ->
                             if (size.width <= 0 || size.height <= 0) return@detectTapGestures
                             val deviceX = (tapOffset.x / size.width.toFloat()) * safeW
@@ -180,7 +200,19 @@ fun AccessibilitySpatialWireframeCanvas(
                                     n.bounds.width().toLong() * n.bounds.height().toLong()
                                 }
                             if (hit != null) {
+                                GestureFeedbackEngine.playGestureFeedback(
+                                    context = context,
+                                    type = GestureVisualType.NODE_CLICK,
+                                    audioEnabled = gestureAudioEnabled,
+                                    hapticsEnabled = gestureHapticsEnabled
+                                )
                                 onSelectNode(hit)
+                            } else {
+                                GestureFeedbackEngine.playScreenMirrorTouchDown(
+                                    context = context,
+                                    audioEnabled = gestureAudioEnabled,
+                                    hapticsEnabled = gestureHapticsEnabled
+                                )
                             }
                         }
                     }

@@ -64,6 +64,10 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.BuildConfig
 import com.example.R
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassChromeContainerColor
+import com.example.ui.theme.glassInnerPanelColor
+import com.example.ui.theme.glassPanelOverlay
 import com.example.update.ApkInstallDiagnostics
 import com.example.update.AppUpdateChecker
 import com.example.update.GitHubReleaseInfo
@@ -104,11 +108,12 @@ fun UpdatePromptDialog(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .widthIn(max = 520.dp)
+                .glassPanelOverlay(cornerRadius = 24.dp, accentColor = MaterialTheme.colorScheme.secondary)
                 .testTag("update_available_prompt_dialog"),
             shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            color = glassChromeContainerColor(base = MaterialTheme.colorScheme.surfaceContainerHigh),
             tonalElevation = 8.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f))
+            border = glassBorderStroke(accent = MaterialTheme.colorScheme.secondary, isHighlighted = true)
         ) {
             Column(
                 modifier = Modifier
@@ -193,8 +198,11 @@ fun UpdatePromptDialog(
                 // Version Delta Banner
                 Surface(
                     shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)),
+                    color = glassInnerPanelColor(
+                        base = MaterialTheme.colorScheme.secondaryContainer,
+                        accent = MaterialTheme.colorScheme.secondary
+                    ),
+                    border = glassBorderStroke(accent = MaterialTheme.colorScheme.secondary, isHighlighted = true),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -248,8 +256,8 @@ fun UpdatePromptDialog(
                 // APK Asset Metadata Card
                 Surface(
                     shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = glassBorderStroke(),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(

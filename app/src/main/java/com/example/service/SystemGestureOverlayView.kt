@@ -234,6 +234,9 @@ class SystemGestureOverlayView(context: Context) : View(context) {
             canvas.drawCircle(cx, cy, r2, strokePaint)
         }
 
+        // Glowing spark burst radiating outward from impact
+        drawSparkBurst(canvas, cx, cy, visual.id.hashCode(), motion, fade, color, dp(56f), count = 12)
+
         // Glowing center core dot
         val coreRadius = dp(7f) * (1f + 0.2f * sin(motion * 3.14159f))
         fillPaint.color = color
@@ -282,6 +285,10 @@ class SystemGestureOverlayView(context: Context) : View(context) {
             strokePaint.alpha = (a2 * 255).toInt().coerceIn(0, 255)
             strokePaint.strokeWidth = dp(3.5f)
             canvas.drawCircle(cx, cy, r2, strokePaint)
+        }
+
+        if (m2 > 0f) {
+            drawSparkBurst(canvas, cx, cy, visual.id.hashCode() + 13, m2, fade, COLOR_VIOLET, dp(64f), count = 14)
         }
 
         fillPaint.color = color
@@ -354,16 +361,21 @@ class SystemGestureOverlayView(context: Context) : View(context) {
         strokePaint.alpha = (fade * 0.95f * 255).toInt().coerceIn(0, 255)
         canvas.drawLine(sx, sy, ex, ey, strokePaint)
 
-        // Animated traveling head dot
+        // Animated traveling head dot & glowing ember trail
         val curX = sx + (ex - sx) * motion
         val curY = sy + (ey - sy) * motion
-        fillPaint.color = COLOR_WHITE
-        fillPaint.alpha = (fade * 255).toInt().coerceIn(0, 255)
-        canvas.drawCircle(curX, curY, dp(7f), fillPaint)
+        drawTrailSparks(canvas, sx, sy, curX, curY, visual.id.hashCode(), fade, color, count = 12)
+        fillPaint.color = color
+        fillPaint.alpha = (fade * 0.45f * 255).toInt().coerceIn(0, 255)
+        canvas.drawCircle(curX, curY, dp(14f), fillPaint)
 
         fillPaint.color = color
-        fillPaint.alpha = (fade * 0.8f * 255).toInt().coerceIn(0, 255)
-        canvas.drawCircle(curX, curY, dp(11f), fillPaint)
+        fillPaint.alpha = (fade * 0.85f * 255).toInt().coerceIn(0, 255)
+        canvas.drawCircle(curX, curY, dp(9.5f), fillPaint)
+
+        fillPaint.color = COLOR_WHITE
+        fillPaint.alpha = (fade * 255).toInt().coerceIn(0, 255)
+        canvas.drawCircle(curX, curY, dp(5.5f), fillPaint)
 
         // Arrowhead at destination
         drawArrowHead(canvas, sx, sy, ex, ey, color, fade)
@@ -673,5 +685,68 @@ class SystemGestureOverlayView(context: Context) : View(context) {
         textPaint.alpha = (fade * 255).toInt().coerceIn(0, 255)
         val textY = top + pillHeight * 0.5f - (textPaint.descent() + textPaint.ascent()) * 0.5f
         canvas.drawText(text, clampedX - textWidth * 0.5f, textY, textPaint)
+    }
+
+    private fun drawSparkBurst(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        seed: Int,
+        progress: Float,
+        fade: Float,
+        color: Int,
+        maxDist: Float,
+        count: Int
+    ) {
+        val t = progress.coerceIn(0f, 1f)
+        val golden = 2.3999632f
+        for (i in 0 until count) {
+            val h = ((seed * 131 + i * 7919) and 0x7FFFFFFF)
+            val angle = i * golden + (h % 23) * 0.04f
+            val speedMul = 0.55f + ((h % 100) / 100f) * 0.6f
+            val dist = maxDist * speedMul * (1f - (1f - t) * (1f - t))
+            val px = cx + cos(angle) * dist
+            val py = cy + sin(angle) * dist
+            val alpha = ((1f - t * 0.72f) * fade).coerceIn(0f, 1f)
+            val r = dp(2.0f + (h % 3) * 0.7f) * (1f - t * 0.35f)
+            fillPaint.color = if (i % 3 == 0) COLOR_WHITE else color
+            fillPaint.alpha = (alpha * 0.32f * 255).toInt().coerceIn(0, 255)
+            canvas.drawCircle(px, py, r * 2.4f, fillPaint)
+            fillPaint.alpha = (alpha * 0.92f * 255).toInt().coerceIn(0, 255)
+            canvas.drawCircle(px, py, r, fillPaint)
+        }
+    }
+
+    private fun drawTrailSparks(
+        canvas: Canvas,
+        sx: Float,
+        sy: Float,
+        hx: Float,
+        hy: Float,
+        seed: Int,
+        fade: Float,
+        color: Int,
+        count: Int
+    ) {
+        val dx = hx - sx
+        val dy = hy - sy
+        val dist = kotlin.math.hypot(dx, dy)
+        if (dist < dp(4f)) return
+        val perpX = -dy / dist
+        val perpY = dx / dist
+        for (i in 0 until count) {
+            val h = ((seed * 151 + i * 2689) and 0x7FFFFFFF)
+            val frac = (i + 0.4f) / count.toFloat()
+            val lateral = (((h % 200) / 100f) - 1f) * dp(6f + (1f - frac) * 10f)
+            val px = sx + dx * frac + perpX * lateral
+            val py = sy + dy * frac + perpY * lateral
+            val alpha = ((0.22f + 0.78f * frac) * fade).coerceIn(0f, 1f)
+            val r = dp(1.6f + (h % 3) * 0.65f) * (0.6f + 0.4f * frac)
+            fillPaint.color = if (i % 3 == 0) COLOR_WHITE else color
+            fillPaint.alpha = (alpha * 0.30f * 255).toInt().coerceIn(0, 255)
+            canvas.drawCircle(px, py, r * 2.3f, fillPaint)
+            fillPaint.alpha = (alpha * 0.90f * 255).toInt().coerceIn(0, 255)
+            canvas.drawCircle(px, py, r, fillPaint)
+        }
     }
 }

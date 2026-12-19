@@ -76,15 +76,25 @@ import com.example.ai.configureAppCheck
 import com.example.auth.authStateFlow
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.signOutUser
-import com.example.data.AuditLogEntry
+import com.example.data.AppStateRegistry
 import com.example.data.CloudSyncRepository
-import com.example.data.CloudUiState
 import com.example.data.GestureMacro
 import com.example.data.GestureMacroCodec
 import com.example.data.OAuthTokenAlertSeverity
 import com.example.service.GestureMacroJsonExporter
+import com.example.ui.AccessibilityVisualizerDestinationBranch
+import com.example.ui.AgentDestinationBranch
 import com.example.ui.AppDestination
+import com.example.ui.ConnectDestinationBranch
+import com.example.ui.ConnectorDiagnosticsBranch
+import com.example.ui.ControlDestinationBranch
+import com.example.ui.MacroRetryDestinationBranch
 import com.example.ui.MainViewModel
+import com.example.ui.PlaygroundDestinationBranch
+import com.example.ui.PrivacyDestinationBranch
+import com.example.ui.SecurityDestinationBranch
+import com.example.ui.Spatial3DDashboardDestinationBranch
+import com.example.ui.TelemetryLogsDestinationBranch
 import androidx.compose.ui.graphics.Color
 import com.example.ui.components.AccessibilityInspectorSheet
 import com.example.ui.components.AnimatedContent3D
@@ -96,24 +106,15 @@ import com.example.ui.components.Icon3DAnimated
 import com.example.ui.components.OAuthTokenAlertBannerStack
 import com.example.ui.components.ProvideTilt3DSensor
 import com.example.ui.components.SafPermissionGuideSheet
+import com.example.ui.components.ThemeGlassQuickDialog
 import com.example.ui.components.TunnelStatusHeaderBar
 import com.example.ui.components.UpdatePromptDialog
 import com.example.ui.components.press3D
 import com.example.ui.components.selected3DNavIcon
-import com.example.ui.screens.AccessibilityVisualizerScreen
-import com.example.ui.screens.AiAgentScreen
 import com.example.ui.screens.AuthScreen
-import com.example.ui.screens.ConnectAndToolsScreen
-import com.example.ui.screens.ConnectorDiagnosticsScreen
-import com.example.ui.screens.ControlDashboardScreen
-import com.example.ui.screens.MacroRetryConfigScreen
-import com.example.ui.screens.McpPlaygroundScreen
-import com.example.ui.screens.PrivacyAndLogsScreen
 import com.example.ui.screens.PlaybookFlowchartScreen
-import com.example.ui.screens.SecurityAndTokensScreen
-import com.example.ui.screens.Spatial3DDashboardScreen
-import com.example.ui.screens.TelemetryLogsScreen
 import com.example.ui.theme.RemoteMcpTheme
+import com.example.ui.theme.glassChromeContainerColor
 import com.example.mcp.DownloadsBridgeHelper
 import com.example.mcp.OpenDownloadsFilesContract
 import com.example.mcp.OpenSafeDownloadsFolderContract
@@ -145,7 +146,11 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            RemoteMcpTheme(darkTheme = true) {
+            val rootConfig by AppStateRegistry.config.collectAsStateWithLifecycle()
+            RemoteMcpTheme(
+                themeMode = rootConfig.themeMode,
+                glassStyle = rootConfig.glassStyle
+            ) {
                 ProvideTilt3DSensor {
                     Surface(
                         modifier = Modifier.fillMaxSize(),
@@ -285,6 +290,7 @@ private fun RemoteMcpAppShell(
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
     var showSafPermissionGuide by rememberSaveable { mutableStateOf(false) }
+    var showThemeSwitcherDialog by rememberSaveable { mutableStateOf(false) }
 
     fun triggerGoogleSignIn() {
         if (isSigningIn) return
@@ -310,39 +316,14 @@ private fun RemoteMcpAppShell(
     val selectedDest by vm.selectedDestination.collectAsStateWithLifecycle()
     val config by vm.config.collectAsStateWithLifecycle()
     val stats by vm.runtimeStats.collectAsStateWithLifecycle()
-    val readiness by vm.readiness.collectAsStateWithLifecycle()
     val pendingApprovals by vm.pendingApprovals.collectAsStateWithLifecycle()
     val authorizedClients by vm.authorizedClients.collectAsStateWithLifecycle()
-    val localAuditLogs by vm.auditLogs.collectAsStateWithLifecycle()
-    val cloudAuditLogsState by vm.cloudAuditLogsState.collectAsStateWithLifecycle()
-    val savedMacrosState by vm.savedMacrosState.collectAsStateWithLifecycle()
-    val cloudSyncError by vm.cloudSyncError.collectAsStateWithLifecycle()
-    val loopbackTest by vm.loopbackTest.collectAsStateWithLifecycle()
-    val isRunningSelfTest by vm.isRunningSelfTest.collectAsStateWithLifecycle()
-    val connectorDiagnostics by vm.connectorDiagnostics.collectAsStateWithLifecycle()
-    val toolTestOutput by vm.toolTestOutput.collectAsStateWithLifecycle()
-    val privacySandbox by vm.privacySandbox.collectAsStateWithLifecycle()
-    val chatMessages by vm.chatMessages.collectAsStateWithLifecycle()
-    val isAgentBusy by vm.isAgentBusy.collectAsStateWithLifecycle()
     val updateState by vm.updateState.collectAsStateWithLifecycle()
     val otaDownloadState by vm.otaDownloadState.collectAsStateWithLifecycle()
-    val hotSyncSnapshot by vm.hotSyncSnapshot.collectAsStateWithLifecycle()
     val showUpdatePrompt by vm.showUpdatePromptDialog.collectAsStateWithLifecycle()
-    val selectedConnectSubTab by vm.selectedConnectSubTab.collectAsStateWithLifecycle()
     val hasAppUpdate = updateState is UpdateCheckState.UpdateAvailable
-    val selectedPlaygroundTool by vm.selectedPlaygroundToolName.collectAsStateWithLifecycle()
-    val playgroundLogs by vm.playgroundLogs.collectAsStateWithLifecycle()
-    val isPlaygroundRunning by vm.isPlaygroundRunning.collectAsStateWithLifecycle()
     val tunnelProbeState by vm.tunnelProbeState.collectAsStateWithLifecycle()
-    val tunnelMetrics by vm.tunnelMetrics.collectAsStateWithLifecycle()
-    val wsPingState by vm.wsPingState.collectAsStateWithLifecycle()
-    val turboTunnelState by vm.turboTunnelState.collectAsStateWithLifecycle()
-    val registeredOAuthClients by vm.registeredOAuthClients.collectAsStateWithLifecycle()
     val oauthTokenAlerts by vm.oauthTokenAlerts.collectAsStateWithLifecycle()
-    val selectedSecuritySubTab by vm.selectedSecuritySubTab.collectAsStateWithLifecycle()
-    val oneTimeClientSecret by vm.oneTimeClientSecret.collectAsStateWithLifecycle()
-    val securityFeedback by vm.securityFeedback.collectAsStateWithLifecycle()
-    val tokenVaultStatus by vm.tokenVaultStatus.collectAsStateWithLifecycle()
 
     LaunchedEffect(vm) {
         vm.uiToastEvents.collect { msg ->
@@ -356,59 +337,17 @@ private fun RemoteMcpAppShell(
     val accessibilitySnapshot by vm.accessibilitySnapshot.collectAsStateWithLifecycle()
     val selectedNodeInspectionJson by vm.selectedNodeInspectionJson.collectAsStateWithLifecycle()
     val accessibilityTestStatus by vm.accessibilityTestStatus.collectAsStateWithLifecycle()
-    val workflowRuns by vm.workflowRuns.collectAsStateWithLifecycle()
-    val workflowBackend by vm.workflowBackend.collectAsStateWithLifecycle()
-    val firebaseImportFeedback by vm.firebaseImportFeedback.collectAsStateWithLifecycle()
-    val vfsState by vm.vfsState.collectAsStateWithLifecycle()
-    val vfsCurrentPath by vm.vfsCurrentPath.collectAsStateWithLifecycle()
-    val vfsEntries by vm.vfsEntries.collectAsStateWithLifecycle()
-    val vfsPreviewFile by vm.vfsPreviewFile.collectAsStateWithLifecycle()
-    val vfsFeedback by vm.vfsFeedback.collectAsStateWithLifecycle()
-    val isPhoneSearching by vm.isPhoneSearching.collectAsStateWithLifecycle()
-    val phoneSearchResult by vm.phoneSearchResult.collectAsStateWithLifecycle()
-    val phoneFilePreviewTitle by vm.phoneFilePreviewTitle.collectAsStateWithLifecycle()
-    val phoneFilePreviewContent by vm.phoneFilePreviewContent.collectAsStateWithLifecycle()
-    val isLoadingPhoneFilePreview by vm.isLoadingPhoneFilePreview.collectAsStateWithLifecycle()
-    val deviceDownloads by vm.deviceDownloads.collectAsStateWithLifecycle()
-    val isScanningDownloads by vm.isScanningDownloads.collectAsStateWithLifecycle()
-    val downloadsLastSyncedMs by vm.downloadsLastSyncedMs.collectAsStateWithLifecycle()
-    val termuxBridgeStatus by vm.termuxBridgeStatus.collectAsStateWithLifecycle()
-    val termuxPacketLogs by vm.termuxPacketLogs.collectAsStateWithLifecycle()
-    val termuxCommandHistory by vm.termuxCommandHistory.collectAsStateWithLifecycle()
-    val shizukuState by vm.shizukuState.collectAsStateWithLifecycle()
     val gestureMacros by vm.gestureMacros.collectAsStateWithLifecycle()
-    val gestureMacroPlayback by vm.gestureMacroPlayback.collectAsStateWithLifecycle()
-    val gestureMacroRunHistory by vm.gestureMacroRunHistory.collectAsStateWithLifecycle()
     val voiceMacroState by vm.voiceMacroState.collectAsStateWithLifecycle()
+    val agentVoiceState by vm.agentVoiceState.collectAsStateWithLifecycle()
     val showGestureMacroRecorder by vm.showGestureMacroRecorder.collectAsStateWithLifecycle()
     val editingTimelineMacro by vm.editingTimelineMacro.collectAsStateWithLifecycle()
     val exportingGestureMacros by vm.exportingGestureMacros.collectAsStateWithLifecycle()
-    val macroTransferFeedback by vm.macroTransferFeedback.collectAsStateWithLifecycle()
-    val telemetryEventLogs by vm.telemetryEventLogs.collectAsStateWithLifecycle()
-    val selectedTelemetryLogCategory by vm.selectedTelemetryLogCategory.collectAsStateWithLifecycle()
     val existingLibraryTags = remember(gestureMacros) {
         GestureMacroCodec.collectLibraryTags(gestureMacros).map { it.first }
     }
     var pendingSafSaveMacros by remember { mutableStateOf<List<GestureMacro>>(emptyList()) }
-
-    val mergedAuditLogs = remember(localAuditLogs, cloudAuditLogsState) {
-        val cloudEntries = (cloudAuditLogsState as? CloudUiState.Success)?.data.orEmpty().map { doc ->
-            AuditLogEntry(
-                id = "cloud_${doc.id}",
-                timestampMs = doc.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
-                source = doc.source,
-                method = doc.method,
-                toolName = doc.toolName,
-                requestSummary = doc.requestSummary,
-                responseSummary = doc.responseSummary,
-                durationMs = doc.durationMs,
-                success = doc.succeeded,
-                piiRedactions = doc.piiRedactions.toInt(),
-                estimatedTokensSaved = doc.tokensSaved.toInt()
-            )
-        }
-        if (localAuditLogs.isNotEmpty()) localAuditLogs else cloudEntries
-    }
+    var pendingMicPermissionForAgent by remember { mutableStateOf(false) }
 
     val pendingShared by incomingSharedUris.collectAsStateWithLifecycle()
     LaunchedEffect(pendingShared) {
@@ -475,16 +414,33 @@ private fun RemoteMcpAppShell(
     val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        vm.onRecordAudioPermissionResult(granted)
+        if (pendingMicPermissionForAgent) {
+            pendingMicPermissionForAgent = false
+            vm.onAgentMicPermissionResult(granted)
+        } else {
+            vm.onRecordAudioPermissionResult(granted)
+        }
     }
 
     fun handleToggleVoiceListening() {
         if (voiceMacroState.isActivelyListening) {
             vm.stopVoiceMacroListening()
         } else if (!vm.hasMicrophonePermission()) {
+            pendingMicPermissionForAgent = false
             recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         } else {
             vm.startVoiceMacroListening()
+        }
+    }
+
+    fun handleToggleAgentVoiceListening() {
+        if (agentVoiceState.isListening) {
+            vm.stopAgentVoiceListening()
+        } else if (!vm.hasMicrophonePermission()) {
+            pendingMicPermissionForAgent = true
+            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            vm.startAgentVoiceListening()
         }
     }
 
@@ -580,6 +536,17 @@ private fun RemoteMcpAppShell(
         )
     }
 
+    if (showThemeSwitcherDialog) {
+        ThemeGlassQuickDialog(
+            themeMode = config.themeMode,
+            glassStyle = config.glassStyle,
+            onSelectThemeMode = vm::updateThemeMode,
+            onSelectGlassStyle = vm::updateGlassStyle,
+            onResetDefaults = vm::resetThemeAndGlassDefaults,
+            onDismiss = { showThemeSwitcherDialog = false }
+        )
+    }
+
     if (showGestureMacroRecorder) {
         GestureMacroRecorderDialog(
             latestScreenSnapshot = accessibilitySnapshot ?: latestScreenSnapshot,
@@ -649,13 +616,14 @@ private fun RemoteMcpAppShell(
                         } else {
                             vm.openSecurityScreen()
                         }
-                    }
+                    },
+                    onOpenThemeSwitcher = { showThemeSwitcherDialog = true }
                 )
             },
             bottomBar = {
                 if (!useRail) {
                     NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                        containerColor = glassChromeContainerColor()
                     ) {
                         NAV_ITEMS.forEach { item ->
                             val selected = selectedDest == item.destination
@@ -690,7 +658,7 @@ private fun RemoteMcpAppShell(
             ) {
                 if (useRail) {
                     NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                        containerColor = glassChromeContainerColor()
                     ) {
                         NAV_ITEMS.forEach { item ->
                             val selected = selectedDest == item.destination
@@ -733,463 +701,112 @@ private fun RemoteMcpAppShell(
                             directionOf = { initial, target -> target.ordinal.compareTo(initial.ordinal) },
                             label = "main_nav_3d"
                         ) { dest ->
-                        when (dest) {
-                        AppDestination.CONTROL -> ControlDashboardScreen(
-                            config = config,
-                            stats = stats,
-                            readiness = readiness,
-                            pendingApprovals = pendingApprovals,
-                            isSignedIn = vm.isSignedIn,
-                            isSigningIn = isSigningIn,
-                            userDisplayName = vm.currentUserDisplayName,
-                            userEmail = vm.currentUserEmail,
-                            cloudSyncError = cloudSyncError,
-                            authError = authError,
-                            onDismissCloudError = vm::dismissCloudSyncError,
-                            onDismissAuthError = { authError = null },
-                            onSignInWithGoogle = ::triggerGoogleSignIn,
-                            onSignOut = {
-                                onSignOutToAuth()
-                                signOutUser(credentialManager, scope)
-                            },
-                            onToggleServer = vm::toggleServer,
-                            onToggleContinuousServer = vm::updateContinuousServer,
-                            onToggleStartOnBoot = vm::updateStartOnBoot,
-                            onToggleContinuousAccessibility = vm::updateContinuousAccessibility,
-                            onToggleLockServerUrl = vm::updateLockServerUrl,
-                            onStartTunnel = { vm.startBuiltInTunnel() },
-                            onOpenAccessibilitySettings = { launchSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
-                            onOpenNotificationSettings = { launchSystemSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) },
-                            onOpenBatterySettings = { launchSystemSettings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) },
-                            onRequestPostNotifications = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                            },
-                            onApproveOAuth = vm::approveOAuthRequest,
-                            onDenyOAuth = vm::denyOAuthRequest,
-                            onToggleReadOnly = vm::toggleReadOnlyMode,
-                            onTogglePrivacy = vm::togglePrivacyEnabled,
-                            onSelectTokenOptimization = vm::updateTokenOptimization,
-                            onOpenConnectTab = { vm.selectDestination(AppDestination.CONNECT) },
-                            accessibilityTelemetry = accessibilityTelemetry,
-                            gestureVisualEvents = gestureVisualEvents,
-                            latestScreenSnapshot = accessibilitySnapshot ?: latestScreenSnapshot,
-                            onScanLiveScreen = vm::scanLiveAccessibilityNodes,
-                            onPreviewTap = vm::dispatchPreviewTap,
-                            onPreviewSwipe = vm::dispatchPreviewSwipe,
-                            onPreviewPinch = vm::dispatchPreviewPinch,
-                            onToggleGestureAudio = vm::toggleGestureAudio,
-                            onToggleGestureHaptics = vm::toggleGestureHaptics,
-                            onToggleScreenOverlay = vm::toggleScreenGestureOverlay,
-                            onScrollLive = vm::dispatchLiveScroll,
-                            onTriggerBack = vm::dispatchLiveBack,
-                            onTapLiveNode = vm::dispatchLiveNodeClick,
-                            onClearGestureTrails = vm::clearGestureVisualEvents,
-                            onOpenAccessibilityInspector = vm::openAccessibilityInspector,
-                            onOpenAccessibilityVisualizer = vm::openAccessibilityVisualizer,
-                            updateState = updateState,
-                            onCheckForUpdates = { vm.checkForAppUpdates() },
-                            onOpenUpdatesSection = vm::openUpdatesSection,
-                            onOpenUpdatePrompt = vm::openUpdatePromptNow,
-                            workflowRuns = workflowRuns,
-                            workflowBackend = workflowBackend,
-                            firebaseImportFeedback = firebaseImportFeedback,
-                            onLaunchAutonomousWorkflow = { goal, dryRun -> vm.launchAutonomousWorkflow(goal, dryRun) },
-                            onCancelAutonomousWorkflow = vm::cancelAutonomousWorkflow,
-                            onClearFinishedWorkflows = vm::clearFinishedWorkflowRuns,
-                            onImportGoogleServicesJson = vm::importGoogleServicesJson,
-                            onDismissFirebaseImportFeedback = vm::dismissFirebaseImportFeedback,
-                            vfsState = vfsState,
-                            vfsCurrentPath = vfsCurrentPath,
-                            vfsEntries = vfsEntries,
-                            vfsPreviewFile = vfsPreviewFile,
-                            vfsFeedback = vfsFeedback,
-                            onRefreshVfs = vm::refreshVfs,
-                            onSelectVfsPath = vm::navigateVfs,
-                            onNavigateVfsUp = vm::navigateVfsUp,
-                            onOpenVfsPreview = vm::previewVfsFile,
-                            onCloseVfsPreview = vm::closeVfsPreview,
-                            onCreateVfsSnapshot = vm::createVfsSnapshot,
-                            onRestoreVfsSnapshot = vm::restoreVfsSnapshot,
-                            onDeleteVfsSnapshot = vm::deleteVfsSnapshot,
-                            onExportVfsZip = vm::exportVfsPathZip,
-                            onClearVfsScratch = vm::clearVfsScratch,
-                            onDismissVfsFeedback = vm::dismissVfsFeedback,
-                            deviceDownloads = deviceDownloads,
-                            isScanningDownloads = isScanningDownloads,
-                            downloadsLastSyncedMs = downloadsLastSyncedMs,
-                            isPhoneSearching = isPhoneSearching,
-                            phoneSearchResult = phoneSearchResult,
-                            phoneFilePreviewTitle = phoneFilePreviewTitle,
-                            phoneFilePreviewContent = phoneFilePreviewContent,
-                            isLoadingPhoneFilePreview = isLoadingPhoneFilePreview,
-                            onRefreshDeviceDownloads = vm::refreshDeviceDownloads,
-                            onPickPhoneFiles = { pickPhoneFilesLauncher.launch(arrayOf("*/*")) },
-                            onPreviewDeviceDownload = vm::previewDeviceDownload,
-                            onClosePhoneFilePreview = vm::closePhoneFilePreview,
-                            onRemoveDeviceDownload = { entry -> vm.removePhoneFile(entry.uri) },
-                            onMountPhoneFolder = ::launchSafeDownloadsFolderPicker,
-                            onRemovePhoneFolder = vm::removePhoneFolder,
-                            onOpenSafGuide = { showSafPermissionGuide = true },
-                            onRunPhoneSearch = vm::runQuickPhoneSearch,
-                            onClearPhoneSearchResult = vm::clearPhoneSearchResult,
-                            onCommitDownloadsRenderer3D = vm::updateDownloadsRenderer3D,
-                            onResetDownloadsRenderer3D = vm::resetDownloadsRenderer3D,
-                            termuxBridgeStatus = termuxBridgeStatus,
-                            termuxPacketLogs = termuxPacketLogs,
-                            termuxCommandHistory = termuxCommandHistory,
-                            onToggleTermuxBridgeEnabled = vm::toggleTermuxBridgeEnabled,
-                            onToggleTermuxAutoMonitor = vm::toggleTermuxAutoMonitor,
-                            onTestTermuxBridge = vm::checkTermuxBridgeStatus,
-                            onOpenTermuxApp = vm::openTermuxApp,
-                            onRegenerateTermuxToken = vm::regenerateTermuxBridgeToken,
-                            onRunTermuxOrPhoneShell = vm::runDashboardShellCommand,
-                            onClearTermuxOutput = vm::clearTermuxCommandOutput,
-                            onClearTermuxPackets = vm::clearTermuxPacketLogs,
-                            onRemoveTermuxHistoryItem = vm::removeTermuxHistoryItem,
-                            onClearTermuxHistory = vm::clearTermuxCommandHistory,
-                            shizukuState = shizukuState,
-                            onRequestShizukuPermission = vm::requestShizukuPermission,
-                            onOpenShizukuApp = vm::openShizukuManager,
-                            onRefreshShizukuStatus = vm::refreshShizukuStatus,
-                            onTestShizukuRebind = vm::testShizukuRebind,
-                            onBoostPermissionsWithShizuku = vm::boostPermissionsWithShizuku,
-                            onRunShizukuQuickInspect = vm::runShizukuQuickInspect,
-                            onRunShizukuAdbShell = vm::runShizukuAdbShell,
-                            onClearShizukuOutput = vm::clearShizukuOutput,
-                            gestureMacros = gestureMacros,
-                            gestureMacroPlayback = gestureMacroPlayback,
-                            gestureMacroRunHistory = gestureMacroRunHistory,
-                            voiceMacroState = voiceMacroState,
-                            gestureMacroTransferFeedback = macroTransferFeedback,
-                            onOpenGestureRecorder = vm::openGestureMacroRecorder,
-                            onPlayGestureMacro = { macro -> vm.playGestureMacro(macro) },
-                            onStopGesturePlayback = vm::stopGestureMacroPlayback,
-                            onClearGestureRunHistory = vm::clearGestureMacroRunHistory,
-                            onToggleVoiceListening = ::handleToggleVoiceListening,
-                            onToggleVoiceContinuous = vm::setVoiceContinuousHandsFree,
-                            onToggleVoiceConfirmation = vm::setVoiceConfirmationEnabled,
-                            onClearVoiceCommands = vm::clearVoiceCommandHistory,
-                            onEditGestureTimeline = vm::openGestureTimelineEditor,
-                            onExportGestureMacros = vm::openGestureMacroExport,
-                            onImportGestureMacrosJson = {
-                                importMacroJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                            },
-                            onDismissMacroTransferFeedback = vm::dismissMacroTransferFeedback,
-                            onRunGestureMacroWithAgent = vm::runGestureMacroWithAgent,
-                            onDeleteGestureMacro = vm::deleteGestureMacro,
-                            onUpdateMacroLatencyThresholds = vm::updateMacroLatencyThresholds,
-                            onUpdateMacroRetrySettings = vm::updateMacroLatencyRetrySettings,
-                            onResetMacroLatencyThresholds = vm::resetMacroLatencyThresholds,
-                            wsPingState = wsPingState,
-                            turboTunnelState = turboTunnelState,
-                            tunnelMetrics = tunnelMetrics,
-                            tunnelProbeState = tunnelProbeState,
-                            onToggleWsMonitor = vm::toggleWebSocketMonitor,
-                            onPingWsNow = vm::pingWebSocketNow,
-                            onToggleTurboTunnel = vm::toggleTurboTunnel,
-                            onRescanTurboRelays = vm::rescanTurboRelays,
-                            onSelectTurboRelay = vm::selectTurboRelayCandidate,
-                            onPingTunnel = vm::pingConfiguredTunnel,
-                            onBurstPingTunnel = vm::runTunnelBurstTest,
-                            onReconnectTunnel = vm::reconnectBuiltInTunnel,
-                            onOpenTelemetryLogs = vm::openTelemetryLogsScreen,
-                            onOpenMacroRetryConfig = vm::openMacroRetryConfigScreen,
-                            onEnableKeylessClaude = vm::enableKeylessClaudeAccess,
-                            onOpenPlaybookFlowchart = vm::openPlaybookScreen,
-                            onOpenSpatial3DDashboard = vm::openSpatial3DDashboard
-                        )
+                            when (dest) {
+                                AppDestination.CONTROL -> ControlDestinationBranch(
+                                    vm = vm,
+                                    config = config,
+                                    stats = stats,
+                                    tunnelProbeState = tunnelProbeState,
+                                    pendingApprovals = pendingApprovals,
+                                    isSigningIn = isSigningIn,
+                                    authError = authError,
+                                    onDismissAuthError = { authError = null },
+                                    onSignInWithGoogle = ::triggerGoogleSignIn,
+                                    onSignOut = {
+                                        onSignOutToAuth()
+                                        signOutUser(credentialManager, scope)
+                                    },
+                                    onLaunchSystemSettings = ::launchSystemSettings,
+                                    onRequestPostNotifications = {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    },
+                                    onPickPhoneFiles = { pickPhoneFilesLauncher.launch(arrayOf("*/*")) },
+                                    onMountPhoneFolder = ::launchSafeDownloadsFolderPicker,
+                                    onOpenSafGuide = { showSafPermissionGuide = true },
+                                    onToggleVoiceListening = ::handleToggleVoiceListening,
+                                    onImportGestureMacrosJson = {
+                                        importMacroJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                    }
+                                )
 
-                        AppDestination.AGENT -> AiAgentScreen(
-                            config = config,
-                            stats = stats,
-                            messages = chatMessages,
-                            savedMacrosState = savedMacrosState,
-                            isSignedIn = vm.isSignedIn,
-                            isBusy = isAgentBusy,
-                            onSelectProvider = vm::selectAiProvider,
-                            onSendPrompt = vm::sendAgentMessage,
-                            onSaveMacro = { title, prompt -> vm.saveAutomationMacro(title, prompt) },
-                            onDeleteMacro = vm::deleteAutomationMacro,
-                            onSignInWithGoogle = ::triggerGoogleSignIn,
-                            onClearChat = vm::clearChat,
-                            onOpenApiKeys = { vm.selectDestination(AppDestination.CONNECT) },
-                            onConnectClaudeNoKey = vm::enableKeylessClaudeAccess,
-                            gestureMacros = gestureMacros,
-                            onOpenGestureRecorder = vm::openGestureMacroRecorder,
-                            onRunGestureMacro = vm::runGestureMacroWithAgent
-                        )
+                                AppDestination.AGENT -> AgentDestinationBranch(
+                                    vm = vm,
+                                    config = config,
+                                    stats = stats,
+                                    onSignInWithGoogle = ::triggerGoogleSignIn,
+                                    onToggleVoiceListening = ::handleToggleAgentVoiceListening
+                                )
 
-                        AppDestination.PLAYGROUND -> McpPlaygroundScreen(
-                            config = config,
-                            selectedToolName = selectedPlaygroundTool,
-                            logs = playgroundLogs,
-                            isRunning = isPlaygroundRunning,
-                            onSelectTool = vm::selectPlaygroundTool,
-                            onRunTool = vm::runPlaygroundTool,
-                            onRunDiagnosticSuite = vm::runSafeDiagnosticSuite,
-                            onClearLogs = vm::clearPlaygroundLogs,
-                            onClearLogsByIds = vm::clearPlaygroundLogsByIds,
-                            onTrimOlderLogs = vm::trimPlaygroundLogsKeepLatest
-                        )
+                                AppDestination.PLAYGROUND -> PlaygroundDestinationBranch(
+                                    vm = vm,
+                                    config = config
+                                )
 
-                        AppDestination.CONNECT -> ConnectDestinationBranch(
-                            vm = vm,
-                            config = config,
-                            stats = stats,
-                            authorizedClients = authorizedClients,
-                            loopbackTest = loopbackTest,
-                            isRunningSelfTest = isRunningSelfTest,
-                            toolTestOutput = toolTestOutput,
-                            selectedSubTab = selectedConnectSubTab,
-                            updateState = updateState
-                        )
+                                AppDestination.CONNECT -> ConnectDestinationBranch(
+                                    vm = vm,
+                                    config = config,
+                                    stats = stats,
+                                    tunnelProbeState = tunnelProbeState,
+                                    authorizedClients = authorizedClients,
+                                    updateState = updateState
+                                )
 
-                        AppDestination.PRIVACY -> PrivacyAndLogsScreen(
-                            config = config,
-                            stats = stats,
-                            sandbox = privacySandbox,
-                            auditLogs = mergedAuditLogs,
-                            telemetryLogs = telemetryEventLogs,
-                            activeSessionCount = authorizedClients.size,
-                            onOpenSecurityVault = vm::openSecurityScreen,
-                            onOpenTelemetryLogs = vm::openTelemetryLogsScreen,
-                            onTogglePrivacy = vm::togglePrivacyEnabled,
-                            onToggleRestoreOnType = vm::togglePrivacyRestoreOnType,
-                            onToggleCategory = vm::togglePiiCategory,
-                            onAddKeyword = vm::addCustomKeyword,
-                            onRemoveKeyword = vm::removeCustomKeyword,
-                            onSandboxInputChange = vm::updatePrivacySandboxInput,
-                            onClearVault = vm::clearPrivacyVault,
-                            onClearLogs = vm::clearAuditLogs
-                        )
+                                AppDestination.PRIVACY -> PrivacyDestinationBranch(
+                                    vm = vm,
+                                    config = config,
+                                    stats = stats,
+                                    tunnelProbeState = tunnelProbeState,
+                                    authorizedClients = authorizedClients
+                                )
 
-                        AppDestination.SECURITY -> SecurityDestinationBranch(
-                            vm = vm,
-                            config = config,
-                            stats = stats,
-                            registeredClients = registeredOAuthClients,
-                            activeSessions = authorizedClients,
-                            pendingApprovals = pendingApprovals,
-                            oneTimeSecret = oneTimeClientSecret,
-                            feedbackMessage = securityFeedback,
-                            vaultStatus = tokenVaultStatus,
-                            selectedSubTab = selectedSecuritySubTab
-                        )
+                                AppDestination.SECURITY -> SecurityDestinationBranch(
+                                    vm = vm,
+                                    config = config,
+                                    stats = stats,
+                                    activeSessions = authorizedClients,
+                                    pendingApprovals = pendingApprovals
+                                )
 
-                        AppDestination.TELEMETRY_LOGS -> TelemetryLogsScreen(
-                            logs = telemetryEventLogs,
-                            selectedCategory = selectedTelemetryLogCategory,
-                            onSelectCategory = vm::selectTelemetryLogCategory,
-                            onClearLogs = vm::clearTelemetryEventLogs,
-                            onBack = vm::closeTelemetryLogsScreen
-                        )
+                                AppDestination.TELEMETRY_LOGS -> TelemetryLogsDestinationBranch(vm = vm)
 
-                        AppDestination.MACRO_RETRY_CONFIG -> MacroRetryConfigScreen(
-                            policy = config.toMacroRetryPolicy(),
-                            wsPingThresholdMs = config.wsPingWarningThresholdMs,
-                            macroLatencyWarnMs = config.macroLatencyWarningMs,
-                            onSavePolicy = vm::updateMacroRetryPolicy,
-                            onResetPolicy = vm::resetMacroRetryPolicy,
-                            onBack = vm::closeMacroRetryConfigScreen
-                        )
+                                AppDestination.MACRO_RETRY_CONFIG -> MacroRetryDestinationBranch(
+                                    vm = vm,
+                                    config = config
+                                )
 
-                        AppDestination.ACCESSIBILITY_VISUALIZER -> AccessibilityVisualizerScreen(
-                            telemetry = accessibilityTelemetry,
-                            snapshot = accessibilitySnapshot ?: latestScreenSnapshot,
-                            gestureEvents = gestureVisualEvents,
-                            readOnlyMode = config.readOnlyMode,
-                            remoteVisualizerUrl = "${config.effectiveBaseUrl(stats.localIp, stats.liveTunnelUrl).trimEnd('/')}/visualizer",
-                            actionFeedback = accessibilityTestStatus,
-                            onScanNow = vm::scanVisualizerNodes,
-                            onPerformNodeAction = vm::performVisualizerNodeAction,
-                            onTypeTextIntoNode = vm::typeTextIntoVisualizerNode,
-                            onPerformSystemNav = vm::performVisualizerSystemNav,
-                            onOpenAccessibilitySettings = { launchSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
-                            onBack = vm::closeAccessibilityVisualizer
-                        )
+                                AppDestination.ACCESSIBILITY_VISUALIZER -> AccessibilityVisualizerDestinationBranch(
+                                    vm = vm,
+                                    config = config,
+                                    stats = stats,
+                                    onOpenAccessibilitySettings = { launchSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) }
+                                )
 
-                        AppDestination.CONNECTOR_DIAGNOSTICS -> ConnectorDiagnosticsBranch(
-                            vm = vm,
-                            state = connectorDiagnostics,
-                            config = config,
-                            stats = stats
-                        )
+                                AppDestination.CONNECTOR_DIAGNOSTICS -> ConnectorDiagnosticsBranch(
+                                    vm = vm,
+                                    config = config,
+                                    stats = stats
+                                )
 
-                        AppDestination.PLAYBOOK_FLOWCHART -> PlaybookFlowchartScreen(
-                            onBack = { vm.selectDestination(AppDestination.CONTROL) }
-                        )
+                                AppDestination.PLAYBOOK_FLOWCHART -> PlaybookFlowchartScreen(
+                                    onBack = { vm.selectDestination(AppDestination.CONTROL) }
+                                )
 
-                        AppDestination.SPATIAL_3D_DASHBOARD -> Spatial3DDashboardScreen(
-                            config = config,
-                            stats = stats,
-                            tunnelMetrics = tunnelMetrics,
-                            accessibilityTelemetry = accessibilityTelemetry,
-                            activeClientCount = authorizedClients.size + pendingApprovals.size,
-                            hotSyncSnapshot = hotSyncSnapshot,
-                            onToggleServer = vm::toggleServer,
-                            onTriggerHotSync = vm::triggerHotSyncNow,
-                            onScanLiveScreen = vm::scanLiveAccessibilityNodes,
-                            onOpenVisualizer = vm::openAccessibilityVisualizer,
-                            onTapCenter = { vm.dispatchPreviewTap(0.5f, 0.5f) },
-                            onScrollDown = { vm.dispatchLiveScroll("down") },
-                            onScrollUp = { vm.dispatchLiveScroll("up") },
-                            onTriggerBack = vm::dispatchLiveBack,
-                            onSwipeRight = { vm.dispatchPreviewSwipe(0.18f, 0.5f, 0.82f, 0.5f) },
-                            onPinchZoom = { vm.dispatchPreviewPinch(true) },
-                            onOpenInspector = vm::openAccessibilityInspector,
-                            onClearTrails = vm::clearGestureVisualEvents,
-                            onOpenAccessibilitySettings = { launchSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
-                            onOpenPlaybookFlowchart = vm::openPlaybookScreen,
-                            onOpenUpdatesSection = vm::openUpdatesSection,
-                            onBack = vm::closeSpatial3DDashboard
-                        )
-                        }
+                                AppDestination.SPATIAL_3D_DASHBOARD -> Spatial3DDashboardDestinationBranch(
+                                    vm = vm,
+                                    config = config,
+                                    stats = stats,
+                                    activeClientCount = authorizedClients.size + pendingApprovals.size,
+                                    onOpenAccessibilitySettings = { launchSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) }
+                                )
+                            }
                         }
                     }
                 }
             }
         }
     }
-}
-
-@Composable
-private fun ConnectDestinationBranch(
-    vm: MainViewModel,
-    config: com.example.data.ServerConfig,
-    stats: com.example.data.ServerRuntimeStats,
-    authorizedClients: List<com.example.data.OAuthAuthorizedClient>,
-    loopbackTest: com.example.mcp.LoopbackTestResult?,
-    isRunningSelfTest: Boolean,
-    toolTestOutput: Pair<String, String>?,
-    selectedSubTab: Int,
-    updateState: com.example.update.UpdateCheckState
-) {
-    ConnectAndToolsScreen(
-        config = config,
-        stats = stats,
-        authorizedClients = authorizedClients,
-        loopbackTest = loopbackTest,
-        isRunningSelfTest = isRunningSelfTest,
-        toolTestOutput = toolTestOutput,
-        selectedSubTab = selectedSubTab,
-        updateState = updateState,
-        onSelectSubTab = vm::selectConnectSubTab,
-        onCheckForUpdates = { vm.checkForAppUpdates() },
-        onSaveUpdateSettings = vm::saveUpdateSettings,
-        onOpenUpdatePrompt = vm::openUpdatePromptNow,
-        onClearSkippedVersion = vm::clearSkippedUpdateVersion,
-        onRunSelfTest = vm::runLoopbackSelfTest,
-        onUpdatePort = vm::updatePort,
-        onUpdateBindAll = vm::updateBindAllInterfaces,
-        onToggleContinuousServer = vm::updateContinuousServer,
-        onToggleStartOnBoot = vm::updateStartOnBoot,
-        onToggleContinuousAccessibility = vm::updateContinuousAccessibility,
-        onToggleLockServerUrl = vm::updateLockServerUrl,
-        onUpdateAuthMode = vm::updateAuthMode,
-        onRegenerateToken = vm::regenerateBearerToken,
-        onStartTunnel = vm::startBuiltInTunnel,
-        onStopTunnel = vm::stopBuiltInTunnel,
-        onUpdateTunnel = vm::updateTunnelConfig,
-        onUpdateTunnelTransportSettings = vm::updateTunnelTransportSettings,
-        onUpdatePersistentRelayConfig = vm::updatePersistentRelayConfig,
-        onRegeneratePersistentRelaySecret = vm::regeneratePersistentRelaySecret,
-        onEnableAlwaysOnHosting = vm::enableAlwaysOnHosting,
-        onRevokeClient = vm::revokeAuthorizedClient,
-        onTriggerOAuthDemo = {
-            vm.triggerOAuthApprovalPreview()
-            vm.selectDestination(AppDestination.CONTROL)
-        },
-        onUpdateApiKeys = vm::updateExternalApiKeys,
-        onToggleTool = vm::toggleToolEnabled,
-        onRunToolNow = vm::runToolNow,
-        onOpenInPlayground = vm::openToolInPlayground,
-        onOpenSecurityVault = vm::openSecurityScreen,
-        onOptimizeForClaude = vm::optimizeForClaude,
-        onToggleAutoStartTunnel = vm::setAutoStartTunnelOnLaunch,
-        onToggleAutoCopyClaudeUrl = vm::setAutoCopyClaudeUrlOnConnect,
-        onToggleConnectorLinkAudio = vm::setConnectorLinkAudioEnabled,
-        onToggleConnectorLinkHaptics = vm::setConnectorLinkHapticsEnabled,
-        onPreviewConnectorLinkCue = vm::previewConnectorLinkCue,
-        onUpdateAutoTurboSettings = vm::updateAutoTurboSettings,
-        onToggleAutoReconnectOnWsDrop = vm::updateAutoReconnectOnWsDrop,
-        onUpdateMacroRetrySettings = vm::updateMacroLatencyRetrySettings,
-        onOpenMacroRetryConfig = vm::openMacroRetryConfigScreen,
-        onOpenConnectorDiagnostics = { vm.openConnectorDiagnostics() },
-        onDismissToolOutput = vm::dismissToolTestOutput
-    )
-}
-
-@Composable
-private fun ConnectorDiagnosticsBranch(
-    vm: MainViewModel,
-    state: com.example.ui.ConnectorDiagnosticsUiState,
-    config: com.example.data.ServerConfig,
-    stats: com.example.data.ServerRuntimeStats
-) {
-    ConnectorDiagnosticsScreen(
-        state = state,
-        config = config,
-        stats = stats,
-        onSelectProfile = vm::selectDiagnosticsProfile,
-        onTargetUrlChange = vm::updateDiagnosticsTargetUrl,
-        onRunSimulation = vm::runConnectorHandshakeSimulation,
-        onSelectReport = vm::selectDiagnosticsReport,
-        onClearReports = vm::clearDiagnosticsReports,
-        onBack = vm::closeConnectorDiagnostics
-    )
-}
-
-@Composable
-private fun SecurityDestinationBranch(
-    vm: MainViewModel,
-    config: com.example.data.ServerConfig,
-    stats: com.example.data.ServerRuntimeStats,
-    registeredClients: List<com.example.data.OAuthClientCredential>,
-    activeSessions: List<com.example.data.OAuthAuthorizedClient>,
-    pendingApprovals: List<com.example.data.OAuthPendingApproval>,
-    oneTimeSecret: Triple<String, String, String>?,
-    feedbackMessage: String?,
-    vaultStatus: com.example.security.TokenVaultStatus,
-    selectedSubTab: Int
-) {
-    SecurityAndTokensScreen(
-        config = config,
-        stats = stats,
-        registeredClients = registeredClients,
-        activeSessions = activeSessions,
-        pendingApprovals = pendingApprovals,
-        oneTimeSecret = oneTimeSecret,
-        feedbackMessage = feedbackMessage,
-        vaultStatus = vaultStatus,
-        selectedSubTab = selectedSubTab,
-        onSelectSubTab = vm::selectSecuritySubTab,
-        onBack = vm::closeSecurityScreen,
-        onUpdateAuthMode = vm::updateAuthMode,
-        onRegenerateBearerToken = vm::regenerateBearerToken,
-        onCreateClient = vm::createOAuthClient,
-        onRotateClientSecret = { clientId -> vm.rotateOAuthClientSecret(clientId, revokeExistingSessions = true) },
-        onUpdateClientScopes = vm::updateOAuthClientScopes,
-        onToggleClientEnabled = vm::toggleOAuthClientEnabled,
-        onDeleteClient = vm::deleteOAuthClient,
-        onIssueLocalSession = vm::issueLocalSessionForClient,
-        onApproveOAuth = vm::approveOAuthRequest,
-        onDenyOAuth = vm::denyOAuthRequest,
-        onTriggerDemoApproval = vm::triggerOAuthApprovalPreview,
-        onTriggerExpiringTokenPreview = vm::triggerExpiringTokenPreview,
-        onRefreshSession = vm::refreshOAuthSession,
-        onRotateSessionToken = vm::rotateOAuthSessionToken,
-        onRevokeSession = vm::revokeSession,
-        onRevokeAllSessions = vm::revokeAllSessions,
-        onToggleDefaultScope = vm::toggleDefaultOAuthScope,
-        onUpdatePolicy = vm::updateOAuthSecurityPolicy,
-        onRotateVaultKey = vm::rotateVaultMasterKey,
-        onRotateAllTokens = vm::rotateAllOAuthTokens,
-        onDismissOneTimeSecret = vm::dismissOneTimeClientSecret,
-        onDismissFeedback = vm::dismissSecurityFeedback,
-        onOpenConnectorDiagnostics = { vm.openConnectorDiagnostics() }
-    )
 }
 
 @Composable

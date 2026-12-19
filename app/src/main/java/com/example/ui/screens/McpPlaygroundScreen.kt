@@ -67,6 +67,11 @@ import com.example.ui.components.card3DDepth
 import com.example.ui.components.entrance3D
 import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.glassCardContainerColor
+import com.example.ui.theme.glassInnerPanelColor
+import com.example.ui.theme.glassPanelOverlay
 
 @Composable
 fun McpPlaygroundScreen(
@@ -345,10 +350,11 @@ private fun PlaygroundHeaderCard(
                 tiltMultiplier = 1.0f,
                 cornerRadius = 20.dp,
                 accentColor = MaterialTheme.colorScheme.primary
-            ),
+            )
+            .glassPanelOverlay(cornerRadius = 20.dp, accentColor = MaterialTheme.colorScheme.primary),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        colors = glassCardColors(accent = MaterialTheme.colorScheme.primary),
+        border = glassBorderStroke(accent = MaterialTheme.colorScheme.primary)
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             Terminal3DWaveGrid(
@@ -490,7 +496,8 @@ private fun ToolPickerSection(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainerLow
+                color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surfaceContainerLow),
+                border = glassBorderStroke()
             ) {
                 Text(
                     text = "No tools match \"$searchQuery\".",
@@ -512,17 +519,17 @@ private fun ToolPickerSection(
                     Surface(
                         shape = MaterialTheme.shapes.medium,
                         color = if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer
+                            glassCardContainerColor(
+                                base = MaterialTheme.colorScheme.primaryContainer,
+                                accent = MaterialTheme.colorScheme.primary
+                            )
                         } else {
-                            MaterialTheme.colorScheme.surface
+                            glassCardContainerColor()
                         },
-                        border = BorderStroke(
-                            width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant
-                            }
+                        border = glassBorderStroke(
+                            accent = MaterialTheme.colorScheme.primary,
+                            isHighlighted = isSelected,
+                            width = if (isSelected) 1.5.dp else 1.dp
                         ),
                         modifier = Modifier
                             .widthIn(min = 148.dp, max = 210.dp)

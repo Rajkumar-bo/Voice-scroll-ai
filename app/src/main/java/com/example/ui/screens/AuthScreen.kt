@@ -58,6 +58,10 @@ import com.example.ui.components.card3DDepth
 import com.example.ui.components.entrance3D
 import com.example.ui.components.floating3D
 import com.example.ui.components.press3D
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassCardColors
+import com.example.ui.theme.glassInnerPanelColor
+import com.example.ui.theme.glassPanelOverlay
 
 @Composable
 fun AuthScreen(
@@ -135,10 +139,11 @@ fun AuthScreen(
                         tiltMultiplier = 1.15f,
                         cornerRadius = 26.dp,
                         accentColor = MaterialTheme.colorScheme.primary
-                    ),
+                    )
+                    .glassPanelOverlay(cornerRadius = 26.dp, accentColor = MaterialTheme.colorScheme.primary),
                 shape = MaterialTheme.shapes.extraLarge,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                colors = glassCardColors(accent = MaterialTheme.colorScheme.primary),
+                border = glassBorderStroke(accent = MaterialTheme.colorScheme.primary)
             ) {
                 Column(
                     modifier = Modifier
@@ -302,7 +307,8 @@ private fun FeatureBullet(
 ) {
     Surface(
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        color = glassInnerPanelColor(base = MaterialTheme.colorScheme.surfaceVariant),
+        border = glassBorderStroke(),
         modifier = modifier.fillMaxWidth()
     ) {
         Row(

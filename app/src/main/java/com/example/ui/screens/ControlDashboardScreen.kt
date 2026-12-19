@@ -93,6 +93,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.AppThemeMode
 import com.example.data.AuthMode
 import com.example.data.AutonomousWorkflowRun
 import com.example.data.DeviceDownloadEntry
@@ -101,6 +102,7 @@ import com.example.data.DownloadsRenderer3DConfig
 import com.example.data.GestureMacro
 import com.example.data.GestureMacroPlaybackState
 import com.example.data.GestureMacroRunRecord
+import com.example.data.GlassmorphismStyle
 import com.example.data.OAuthPendingApproval
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
@@ -117,6 +119,7 @@ import com.example.mcp.TurboRelayCandidate
 import com.example.mcp.TurboTunnelState
 import com.example.mcp.WebSocketPingState
 import com.example.service.GestureVisualEvent
+import com.example.service.GestureVisualType
 import com.example.service.IndexedUiNode
 import com.example.service.ScreenSnapshot
 import com.example.service.FloatingHolographicHudService
@@ -138,6 +141,7 @@ import com.example.ui.components.PlaybookQuickLauncherCard
 import com.example.ui.components.ShizukuAdbBridgeCard
 import com.example.ui.components.TermuxShellBridgeCard
 import com.example.ui.components.Text3DAnimated
+import com.example.ui.components.ThemeGlassSwitcherCard
 import com.example.ui.components.VfsExplorerCard
 import com.example.ui.components.WebSocketTurboDashboardWidget
 import com.example.ui.components.depthLayer3D
@@ -145,6 +149,11 @@ import com.example.ui.components.entrance3D
 import com.example.ui.components.floating3D
 import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.glassBorderStroke
+import com.example.ui.theme.glassCardContainerColor
+import com.example.ui.theme.glassChromeContainerColor
+import com.example.ui.theme.glassInnerPanelColor
+import com.example.ui.theme.glassPanelOverlay
 import com.example.update.UpdateCheckState
 import com.example.vfs.VfsEntry
 import com.example.vfs.VfsTelemetryState
@@ -190,6 +199,10 @@ fun ControlDashboardScreen(
     onPreviewPinch: (Boolean) -> Unit,
     onToggleGestureAudio: (Boolean) -> Unit,
     onToggleGestureHaptics: (Boolean) -> Unit,
+    onUpdateGestureHapticIntensity: (Float, Boolean) -> Unit = { _, _ -> },
+    onUpdateGestureClickFrequencyHz: (Int, Boolean) -> Unit = { _, _ -> },
+    onPreviewTouchFeedback: (GestureVisualType) -> Unit = {},
+    onResetTouchFeedbackDefaults: () -> Unit = {},
     onToggleScreenOverlay: (Boolean) -> Unit = {},
     onScrollLive: (String) -> Unit = {},
     onTriggerBack: () -> Unit = {},
@@ -306,6 +319,9 @@ fun ControlDashboardScreen(
     onEnableKeylessClaude: () -> Unit = {},
     onOpenPlaybookFlowchart: () -> Unit = {},
     onOpenSpatial3DDashboard: () -> Unit = {},
+    onSelectThemeMode: (AppThemeMode) -> Unit = {},
+    onSelectGlassStyle: (GlassmorphismStyle) -> Unit = {},
+    onResetThemeAndGlass: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -328,6 +344,7 @@ fun ControlDashboardScreen(
             "termux_shell_bridge",
             "readiness_checklist",
             "quick_guardrails",
+            "theme_glass_studio",
             "dashboard_app_update"
         )
     }
@@ -578,9 +595,15 @@ fun ControlDashboardScreen(
                         gestureEvents = gestureVisualEvents,
                         gestureAudioEnabled = config.gestureAudioEnabled,
                         gestureHapticsEnabled = config.gestureHapticsEnabled,
+                        gestureHapticIntensity = config.gestureHapticIntensity,
+                        gestureClickFrequencyHz = config.gestureClickFrequencyHz,
                         screenGestureOverlayEnabled = config.screenGestureOverlayEnabled,
                         onToggleGestureAudio = onToggleGestureAudio,
                         onToggleGestureHaptics = onToggleGestureHaptics,
+                        onUpdateGestureHapticIntensity = onUpdateGestureHapticIntensity,
+                        onUpdateGestureClickFrequencyHz = onUpdateGestureClickFrequencyHz,
+                        onPreviewTouchFeedback = onPreviewTouchFeedback,
+                        onResetTouchFeedbackDefaults = onResetTouchFeedbackDefaults,
                         onToggleScreenOverlay = onToggleScreenOverlay,
                         onScanScreen = onScanLiveScreen,
                         onPreviewTap = onPreviewTap,
@@ -887,6 +910,25 @@ fun ControlDashboardScreen(
                 }
             }
 
+            item(key = "theme_glass_studio") {
+                CollapsibleDashboardCard(
+                    cardKey = "theme_glass_studio",
+                    title = stringResource(R.string.theme_glass_title),
+                    badgeText = "${config.themeMode.shortBadge} • ${config.glassStyle.shortBadge}",
+                    badgeColor = MaterialTheme.colorScheme.primary,
+                    isExpanded = "theme_glass_studio" in expandedCardKeys,
+                    onToggle = { toggleCard("theme_glass_studio") }
+                ) {
+                    ThemeGlassSwitcherCard(
+                        themeMode = config.themeMode,
+                        glassStyle = config.glassStyle,
+                        onSelectThemeMode = onSelectThemeMode,
+                        onSelectGlassStyle = onSelectGlassStyle,
+                        onResetDefaults = onResetThemeAndGlass
+                    )
+                }
+            }
+
             item(key = "dashboard_app_update") {
                 val updBadge = when (updateState) {
                     is UpdateCheckState.UpdateAvailable -> "UPDATE READY"
@@ -937,10 +979,12 @@ private fun PinnedHeroStatusBar(
     }
 
     Surface(
-        modifier = modifier.testTag("pinned_hero_status_bar"),
+        modifier = modifier
+            .glassPanelOverlay(cornerRadius = 22.dp, accentColor = dotColor)
+            .testTag("pinned_hero_status_bar"),
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
-        border = BorderStroke(1.dp, dotColor.copy(alpha = 0.45f)),
+        color = glassChromeContainerColor(base = MaterialTheme.colorScheme.surfaceContainerHigh),
+        border = glassBorderStroke(accent = dotColor, isHighlighted = true),
         tonalElevation = 4.dp
     ) {
         Row(
@@ -1034,14 +1078,15 @@ private fun CollapsibleDashboardCard(
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .clip(MaterialTheme.shapes.medium)
+                .glassPanelOverlay(cornerRadius = 16.dp, accentColor = badgeColor)
                 .clickable(onClick = onToggle)
                 .testTag("collapse_toggle_$cardKey"),
             shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.9f),
-            border = BorderStroke(
-                1.dp,
-                if (isExpanded) badgeColor.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant
-            )
+            color = glassInnerPanelColor(
+                base = MaterialTheme.colorScheme.surfaceContainerLow,
+                accent = if (isExpanded) badgeColor else Color.Unspecified
+            ),
+            border = glassBorderStroke(accent = badgeColor, isHighlighted = isExpanded)
         ) {
             Row(
                 modifier = Modifier
@@ -1066,6 +1111,7 @@ private fun CollapsibleDashboardCard(
                         "termux_shell_bridge" -> "💻"
                         "readiness_checklist" -> "✅"
                         "quick_guardrails" -> "🛡️"
+                        "theme_glass_studio" -> "🎨"
                         "dashboard_app_update" -> "🚀"
                         else -> "💎"
                     }
@@ -1170,7 +1216,7 @@ private fun ServerPowerHeroCard(
             .entrance3D(index = 1),
         shape = MaterialTheme.shapes.large,
         cornerRadius = 20.dp,
-        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        containerColor = glassCardContainerColor(accent = glowColor),
         borderColor = if (stats.isRunning) {
             MaterialTheme.colorScheme.secondary.copy(alpha = 0.58f)
         } else {
@@ -1348,11 +1394,7 @@ private fun ServerPowerHeroCard(
                                     strokeWidth = 2.dp
                                 )
                                 Text(
-                                    text = if (config.lockServerUrl && config.tunnelSubdomain.isNotBlank()) {
-                                        "Connecting https://${config.tunnelSubdomain}.loca.lt/mcp..."
-                                    } else {
-                                        "Negotiating https://*.loca.lt/mcp..."
-                                    },
+                                    text = "Connecting splash-free https://*.pinggy.link/mcp...",
                                     fontFamily = MonoFontFamily,
                                     fontSize = 12.5.sp,
                                     color = MaterialTheme.colorScheme.primary
@@ -2015,7 +2057,10 @@ private fun OAuthApprovalBanner(
             .entrance3D(index = 2),
         shape = MaterialTheme.shapes.large,
         cornerRadius = 20.dp,
-        containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.92f),
+        containerColor = glassCardContainerColor(
+            base = MaterialTheme.colorScheme.tertiaryContainer,
+            accent = MaterialTheme.colorScheme.tertiary
+        ),
         borderColor = MaterialTheme.colorScheme.tertiary,
         borderWidth = 1.5.dp,
         accentColor = MaterialTheme.colorScheme.tertiary,
@@ -2162,7 +2207,7 @@ private fun MetricTile(
         modifier = modifier,
         shape = MaterialTheme.shapes.medium,
         cornerRadius = 14.dp,
-        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+        containerColor = glassCardContainerColor(accent = accent),
         borderColor = MaterialTheme.colorScheme.outlineVariant,
         accentColor = accent,
         tiltMultiplier = 1.25f,
@@ -2205,7 +2250,7 @@ private fun ReadinessChecklistCard(
             .entrance3D(index = 5),
         shape = MaterialTheme.shapes.large,
         cornerRadius = 20.dp,
-        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        containerColor = glassCardContainerColor(accent = MaterialTheme.colorScheme.primary),
         borderColor = MaterialTheme.colorScheme.outlineVariant,
         accentColor = MaterialTheme.colorScheme.primary,
         tiltMultiplier = 0.9f,
@@ -2397,7 +2442,7 @@ private fun QuickGuardrailsCard(
             .entrance3D(index = 6),
         shape = MaterialTheme.shapes.large,
         cornerRadius = 20.dp,
-        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        containerColor = glassCardContainerColor(accent = MaterialTheme.colorScheme.tertiary),
         borderColor = MaterialTheme.colorScheme.outlineVariant,
         accentColor = MaterialTheme.colorScheme.tertiary,
         tiltMultiplier = 0.9f,
@@ -2520,15 +2565,16 @@ private fun AccountStatusBar(
     onSignInWithGoogle: () -> Unit,
     onSignOut: () -> Unit
 ) {
+    val accountAccent = if (isSignedIn) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
     Floating3DDepthCard(
         modifier = Modifier
             .fillMaxWidth()
             .entrance3D(index = 0),
         shape = MaterialTheme.shapes.medium,
         cornerRadius = 16.dp,
-        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        containerColor = glassCardContainerColor(accent = accountAccent),
         borderColor = MaterialTheme.colorScheme.outlineVariant,
-        accentColor = if (isSignedIn) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+        accentColor = accountAccent,
         tiltMultiplier = 0.85f,
         maxTiltDeg = 7.5f
     ) {
