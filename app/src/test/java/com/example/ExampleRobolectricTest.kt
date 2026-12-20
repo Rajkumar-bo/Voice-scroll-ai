@@ -1953,4 +1953,49 @@ class ExampleRobolectricTest {
       com.example.data.AppStateRegistry.updateRuntimeStats { prevStats }
     }
   }
+
+  @Test
+  fun `verify UniversalSshTunnelClient surfaces route progress and transitions to ERROR instead of sticking on CONNECTING`() {
+    val client = com.example.mcp.UniversalSshTunnelClient()
+    val observed = java.util.Collections.synchronizedList(
+      mutableListOf<Pair<com.example.data.TunnelStatus, String?>>()
+    )
+    val errorLatch = java.util.concurrent.CountDownLatch(1)
+
+    // Use a closed local SOCKS5 proxy so all SSH routes fail fast and deterministically offline.
+    val closedPort = java.net.ServerSocket(0).use { it.localPort }
+    val proxy = com.example.mcp.TunnelProxyConfig(
+      type = com.example.data.TunnelProxyType.SOCKS5,
+      host = "127.0.0.1",
+      port = closedPort
+    )
+
+    try {
+      client.start(
+        localPort = 8765,
+        proxyConfig = proxy,
+        backoffPolicy = com.example.mcp.TunnelBackoffPolicy(baseDelayMs = 200L, maxDelayMs = 500L, jitterPercent = 0),
+        onStateChanged = { status, _, _, err ->
+          observed.add(status to err)
+          if (status == com.example.data.TunnelStatus.ERROR && !err.isNullOrBlank()) {
+            errorLatch.countDown()
+          }
+        }
+      )
+
+      val gotError = errorLatch.await(15, java.util.concurrent.TimeUnit.SECONDS)
+      org.junit.Assert.assertTrue(
+        "Expected UniversalSshTunnelClient to transition to ERROR after first failed cascade, observed: $observed",
+        gotError
+      )
+      org.junit.Assert.assertTrue(
+        "Expected live per-route progress messages while connecting, observed: $observed",
+        observed.any { (status, msg) ->
+          status == com.example.data.TunnelStatus.CONNECTING && msg?.contains("Trying ") == true
+        }
+      )
+    } finally {
+      client.stop()
+    }
+  }
 }

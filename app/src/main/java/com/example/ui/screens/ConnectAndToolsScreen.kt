@@ -567,7 +567,8 @@ private fun ClientsAndTunnelTab(
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = if (stats.tunnelStatus == TunnelStatus.CONNECTING && config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
-                                        "Allocating splash-free https://*.pinggy.link/mcp..."
+                                        stats.tunnelError?.takeIf { it.isNotBlank() }
+                                            ?: "Allocating splash-free https://*.pinggy.link/mcp..."
                                     } else {
                                         activeEndpoint
                                     },

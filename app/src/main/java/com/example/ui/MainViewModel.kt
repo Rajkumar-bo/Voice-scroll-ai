@@ -880,12 +880,15 @@ class MainViewModel(
                 val isPublic = config.value.hasPublicHttpsUrl(runtimeStats.value.liveTunnelUrl)
                 when {
                     tunnelStatus == TunnelStatus.CONNECTING -> {
+                        val liveDetail = runtimeStats.value.tunnelError?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: "Establishing public HTTPS tunnel..."
                         _tunnelProbeState.update {
                             it.copy(
                                 targetBaseUrl = baseUrl,
                                 isPublicTunnel = isPublic,
                                 health = ConnectionHealthState.CONNECTING,
-                                lastMessage = "Establishing public HTTPS tunnel..."
+                                lastMessage = liveDetail
                             )
                         }
                     }
@@ -964,6 +967,28 @@ class MainViewModel(
                     }
                 }
             }
+        }
+
+        // Keep header/card progress text in sync with live per-route tunnel status while connecting
+        viewModelScope.launch {
+            AppStateRegistry.runtimeStats
+                .map { it.tunnelStatus to it.tunnelError.orEmpty() }
+                .distinctUntilChanged()
+                .collect { (status, err) ->
+                    if (status == TunnelStatus.CONNECTING && err.isNotBlank()) {
+                        _tunnelProbeState.update { current ->
+                            if (current.health == ConnectionHealthState.CONNECTING && current.lastMessage != err) {
+                                current.copy(lastMessage = err)
+                            } else current
+                        }
+                    } else if (status == TunnelStatus.ERROR && err.isNotBlank()) {
+                        _tunnelProbeState.update { current ->
+                            if (current.health == ConnectionHealthState.ERROR && current.lastMessage != err) {
+                                current.copy(lastMessage = err)
+                            } else current
+                        }
+                    }
+                }
         }
 
         // Periodic 12s keep-warm & live latency heartbeat while server/tunnel is active

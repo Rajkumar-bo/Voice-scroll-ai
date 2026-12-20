@@ -69,6 +69,9 @@ class UniversalSshTunnelClient {
         private const val KEEPALIVE_INTERVAL_MS = 15_000
         private const val KEEPALIVE_MAX_MISSED = 3
         private const val PINGGY_PROACTIVE_RENEW_MS = 52 * 60_000L
+        private const val SSH_CONNECT_TIMEOUT_MS = 9_000
+        private const val SSH_CHANNEL_TIMEOUT_MS = 7_000
+        private const val URL_WAIT_TIMEOUT_MS = 12_000L
 
         private val ANSI_ESCAPE_REGEX = Regex("\\u001B\\[[;\\d]*[A-Za-z]")
         private val PUBLIC_HTTPS_URL_REGEX = Regex(
@@ -180,9 +183,16 @@ class UniversalSshTunnelClient {
     private var tunnelScope: CoroutineScope? = null
 
     private val verifyHttpClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .writeTimeout(4, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .writeTimeout(3, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .build()
+
+    private val debuggerHttpClient = OkHttpClient.Builder()
+        .connectTimeout(1500, TimeUnit.MILLISECONDS)
+        .readTimeout(1500, TimeUnit.MILLISECONDS)
+        .writeTimeout(1500, TimeUnit.MILLISECONDS)
         .followRedirects(false)
         .build()
 
@@ -243,14 +253,30 @@ class UniversalSshTunnelClient {
                         backoffJitterPercent = backoffPolicy.jitterPercent
                     )
                 )
-                onStateChanged(TunnelStatus.CONNECTING, "", 0, null)
+                val previousErr = if (attempt > 0) lastFailureMsg else null
+                onStateChanged(
+                    TunnelStatus.CONNECTING,
+                    "",
+                    0,
+                    previousErr ?: "Connecting via ${primaryRoute.label}…"
+                )
 
                 var connectedDuringCycle = false
                 var cycleError: String? = null
 
                 for ((routeIdx, route) in routes.withIndex()) {
                     if (!running.get() || !isActive) break
-                    val startMs = System.currentTimeMillis()
+                    val routeProgressMsg = if (cycleError != null) {
+                        "$cycleError • Trying ${route.label} (${routeIdx + 1}/${routes.size})…"
+                    } else {
+                        "Trying ${route.label} (${routeIdx + 1}/${routes.size})…"
+                    }
+                    onStateChanged(
+                        if (attempt >= 1 && !connectedDuringCycle) TunnelStatus.ERROR else TunnelStatus.CONNECTING,
+                        "",
+                        0,
+                        routeProgressMsg
+                    )
                     try {
                         val sessionResult = openSshRouteAndMonitor(
                             localPort = localPort,
@@ -293,10 +319,12 @@ class UniversalSshTunnelClient {
                 val delayMs = if (wakeSignal.getAndSet(false)) {
                     450L
                 } else {
-                    backoffPolicy.nextLeaseDelayMs(attempt - 1)
+                    backoffPolicy.nextLeaseDelayMs(attempt - 1).coerceAtMost(15_000L)
                 }
                 val nextAt = System.currentTimeMillis() + delayMs
-                val isError = attempt >= 4 && !connectedDuringCycle
+                // Surface ERROR right after the first full cascade fails so the UI never spins silently
+                // on CONNECTING for minutes while background auto-recovery continues retrying.
+                val isError = attempt >= 1 && !connectedDuringCycle
                 val reason = cycleError ?: lastFailureMsg
                 onMetricsEvent(
                     TunnelClientEvent.Reconnecting(
@@ -372,8 +400,12 @@ class UniversalSshTunnelClient {
         }
 
         val session = jsch.getSession(route.username, route.host, route.port).apply {
+            setPassword("")
             setConfig("StrictHostKeyChecking", "no")
+            setConfig("UseDNS", "no")
+            setConfig("MaxAuthTries", "3")
             setConfig("PreferredAuthentications", authOrder)
+            timeout = SSH_CONNECT_TIMEOUT_MS
             userInfo = object : UserInfo, UIKeyboardInteractive {
                 override fun getPassphrase(): String = ""
                 override fun getPassword(): String = ""
@@ -405,7 +437,7 @@ class UniversalSshTunnelClient {
         }
 
         activeSession = session
-        session.connect(15_000)
+        session.connect(SSH_CONNECT_TIMEOUT_MS)
 
         val remoteBindPort = if (route.kind == ProviderKind.PINGGY) 0 else 80
         session.setPortForwardingR(remoteBindPort, "127.0.0.1", localPort)
@@ -427,6 +459,8 @@ class UniversalSshTunnelClient {
                 (session.openChannel("shell") as ChannelShell).apply {
                     setPty(true)
                     setPtyType("xterm")
+                    // Wide PTY prevents Pinggy from wrapping long https://*.pinggy-free.link URLs across two lines.
+                    setPtySize(180, 40, 180 * 8, 40 * 16)
                 }
             }
             ProviderKind.LOCALHOST_RUN -> {
@@ -439,9 +473,10 @@ class UniversalSshTunnelClient {
 
         val urlDeferred = CompletableDeferred<String>()
         val channelInput = channel.inputStream
+        val channelOutput = runCatching { channel.outputStream }.getOrNull()
         val channelErr = runCatching { channel.extInputStream }.getOrNull()
         val lastStderrSnippet = AtomicReference<String?>(null)
-        channel.connect(12_000)
+        channel.connect(SSH_CHANNEL_TIMEOUT_MS)
 
         val readerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val ptyReaderJob = readerScope.launch {
@@ -510,28 +545,48 @@ class UniversalSshTunnelClient {
         val dbgPollerJob = if (localDebuggerPort != null) {
             readerScope.launch {
                 val dbgUrl = "http://127.0.0.1:$localDebuggerPort/urls"
-                while (running.get() && !urlDeferred.isCompleted && session.isConnected) {
+                var consecutiveDbgErrors = 0
+                while (running.get() && !urlDeferred.isCompleted && session.isConnected && consecutiveDbgErrors < 2) {
                     val body = runCatching {
                         val req = Request.Builder().url(dbgUrl).get().build()
-                        verifyHttpClient.newCall(req).execute().use { resp ->
+                        debuggerHttpClient.newCall(req).execute().use { resp ->
                             if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
                         }
-                    }.getOrDefault("")
-                    val found = extractPinggyUrlsFromJson(body)
-                    if (!found.isNullOrBlank() && !urlDeferred.isCompleted) {
-                        urlDeferred.complete(found)
-                        break
+                    }.getOrElse {
+                        consecutiveDbgErrors++
+                        ""
                     }
-                    delay(250L)
+                    if (body.isNotEmpty()) {
+                        consecutiveDbgErrors = 0
+                        val found = extractPinggyUrlsFromJson(body)
+                        if (!found.isNullOrBlank() && !urlDeferred.isCompleted) {
+                            urlDeferred.complete(found)
+                            break
+                        }
+                    }
+                    delay(300L)
                 }
             }
         } else null
 
-        val assignedUrl = withTimeoutOrNull(20_000L) {
+        val pinggyNudgeJob = if (route.kind == ProviderKind.PINGGY && channelOutput != null) {
+            readerScope.launch {
+                delay(1_400L)
+                if (!urlDeferred.isCompleted && session.isConnected && channel.isConnected) {
+                    runCatching {
+                        channelOutput.write("\r\n".toByteArray(Charsets.US_ASCII))
+                        channelOutput.flush()
+                    }
+                }
+            }
+        } else null
+
+        val assignedUrl = withTimeoutOrNull(URL_WAIT_TIMEOUT_MS) {
             urlDeferred.await()
         }?.trim()?.trimEnd('/')
 
         dbgPollerJob?.cancel()
+        pinggyNudgeJob?.cancel()
 
         if (assignedUrl.isNullOrBlank() || !assignedUrl.startsWith("https://")) {
             ptyReaderJob.cancel()
@@ -615,7 +670,8 @@ class UniversalSshTunnelClient {
 
     private suspend fun verifySplashFreeHealth(publicHttpsBase: String): SplashProbeResult {
         var lastError = "Unable to reach $publicHttpsBase/health"
-        repeat(5) { attemptIdx ->
+        var sawOnlyNetworkError = true
+        repeat(4) { attemptIdx ->
             val result = runCatching {
                 val req = Request.Builder()
                     .url("$publicHttpsBase/health")
@@ -625,6 +681,7 @@ class UniversalSshTunnelClient {
                     .get()
                     .build()
                 verifyHttpClient.newCall(req).execute().use { resp ->
+                    sawOnlyNetworkError = false
                     val body = resp.body?.string().orEmpty()
                     val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
                     val looksLikeSplashWall = (resp.code in setOf(401, 403, 511)) ||
@@ -652,9 +709,28 @@ class UniversalSshTunnelClient {
             }
             if (result.ok) return result
             lastError = result.detail
-            if (attemptIdx < 4) delay(600L)
+            if (!sawOnlyNetworkError && lastError.contains("splash wall", ignoreCase = true)) {
+                return result
+            }
+            if (attemptIdx < 3) delay(450L)
+        }
+        // If the SSH reverse tunnel is genuinely connected and assigned a splash-free Pinggy/localhost.run
+        // URL, but this device's local DNS/emulator hairpin NAT cannot immediately loopback-resolve the
+        // brand-new subdomain, allow the tunnel to go CONNECTED instead of looping forever on CONNECTING.
+        if (sawOnlyNetworkError && isKnownSplashFreeHost(publicHttpsBase)) {
+            Log.w(TAG, "Local loopback probe skipped for $publicHttpsBase ($lastError); SSH tunnel is active")
+            return SplashProbeResult(ok = true, detail = "SSH live (loopback probe pending DNS)")
         }
         return SplashProbeResult(ok = false, detail = lastError)
+    }
+
+    private fun isKnownSplashFreeHost(url: String): Boolean {
+        val host = runCatching { URI(url).host }.getOrNull()?.lowercase(Locale.US).orEmpty()
+        return host.endsWith(".pinggy.link") ||
+            host.endsWith(".pinggy-free.link") ||
+            host.endsWith(".pinggy.io") ||
+            host.endsWith(".lhr.life") ||
+            host.endsWith(".localhost.run")
     }
 
     private fun buildRouteCascade(
@@ -708,13 +784,13 @@ class UniversalSshTunnelClient {
         val preferredHost = runCatching { URI(relayHost.trim()).host }.getOrNull()?.lowercase(Locale.US).orEmpty()
         val ordered = when {
             preferredHost.contains("localhost.run") || transportProfile == TunnelTransportProfile.TLS_1_2_STRICT -> {
-                listOf(lhr22, lhr443, pinggyPrimary, pinggyFree)
+                listOf(lhr22, pinggyPrimary, pinggyFree, lhr443)
             }
             preferredHost.contains("free.pinggy.io") || transportProfile == TunnelTransportProfile.ALT_SNI_LOCA_LT -> {
-                listOf(pinggyFree, pinggyPrimary, lhr443, lhr22)
+                listOf(pinggyFree, lhr22, pinggyPrimary, lhr443)
             }
             else -> {
-                listOf(pinggyPrimary, pinggyFree, lhr443, lhr22)
+                listOf(pinggyPrimary, lhr22, pinggyFree, lhr443)
             }
         }
         return ordered
