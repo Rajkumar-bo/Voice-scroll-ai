@@ -353,9 +353,12 @@ class McpHttpServer(
                     hostHeader.contains(".trycloudflare.com") ||
                     hostHeader.contains(".pinggy.link") ||
                     hostHeader.contains(".pinggy-free.link") ||
+                    hostHeader.contains(".pinggy.online") ||
                     hostHeader.contains(".pinggy.io") ||
                     hostHeader.contains(".lhr.life") ||
                     hostHeader.contains(".localhost.run") ||
+                    hostHeader.contains(".serveousercontent.com") ||
+                    hostHeader.contains(".serveo.net") ||
                     hostHeader.contains(".ngrok") ||
                     hostHeader.contains(".ts.net") ||
                     hostHeader.contains(".workers.dev")

@@ -244,11 +244,20 @@ fun TunnelStatusHeaderBar(
                         }
                     }
 
+                    val headerSubLine = when {
+                        (effectiveHealth == ConnectionHealthState.CONNECTING || effectiveHealth == ConnectionHealthState.ERROR) &&
+                            !stats.tunnelError.isNullOrBlank() -> stats.tunnelError.orEmpty()
+                        else -> compactHostLabel
+                    }
                     Text(
-                        text = compactHostLabel,
+                        text = headerSubLine,
                         fontFamily = MonoFontFamily,
                         fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (effectiveHealth == ConnectionHealthState.ERROR) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

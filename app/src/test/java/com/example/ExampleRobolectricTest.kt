@@ -1947,6 +1947,19 @@ class ExampleRobolectricTest {
         "Streamable HTTP GET /mcp must not emit legacy event: endpoint",
         sseResp.contains("event: endpoint")
       )
+      // 6. Serveo reverse-proxy host MUST also emit Connection: close
+      val serveoResp = sendRawHttpRequest(
+        port = port,
+        rawRequest = "GET /mcp HTTP/1.1\r\n" +
+          "Host: demo.serveousercontent.com\r\n" +
+          "Accept: application/json\r\n\r\n",
+        readFullUntilClose = true
+      )
+      org.junit.Assert.assertTrue(serveoResp.startsWith("HTTP/1.1 200 OK"))
+      org.junit.Assert.assertTrue(
+        "Expected Connection: close for Serveo host, got: $serveoResp",
+        serveoResp.contains("Connection: close", ignoreCase = true)
+      )
     } finally {
       server.stop()
       com.example.data.AppStateRegistry.updateConfig(prevConfig)
@@ -1997,5 +2010,71 @@ class ExampleRobolectricTest {
     } finally {
       client.stop()
     }
+  }
+
+  @Test
+  fun `verify Serveo and pinggy online URL extraction and all AI client connector profiles`() {
+    assertEquals(
+      "https://demo.serveo.net",
+      com.example.mcp.UniversalSshTunnelClient.extractPublicHttpsUrlFromText(
+        "Forwarding HTTP traffic from https://demo.serveo.net\r\n"
+      )
+    )
+    assertEquals(
+      "https://abc.serveousercontent.com",
+      com.example.mcp.UniversalSshTunnelClient.extractPublicHttpsUrlFromText(
+        "\u001B[32mForwarding https://abc.serveousercontent.com\u001B[0m"
+      )
+    )
+    assertEquals(
+      "https://xyz.pinggy.online",
+      com.example.mcp.UniversalSshTunnelClient.extractPublicHttpsUrlFromText(
+        "Tunnel live: https://xyz.pinggy.online/"
+      )
+    )
+
+    val cfg = com.example.data.ServerConfig(
+      authMode = com.example.data.AuthMode.OPEN_LAN,
+      tunnelMode = com.example.data.TunnelMode.BUILT_IN_HTTPS
+    )
+    val liveUrl = "https://demo-mcp.a.free.pinggy.link"
+    val guides = com.example.mcp.ClientConfigGenerator.buildClientGuides(
+      config = cfg,
+      localIp = "192.168.1.10",
+      liveTunnelUrl = liveUrl
+    ).associateBy { it.id }
+
+    listOf(
+      "claude_ai",
+      "claude_desktop_native",
+      "claude_desktop_bridge",
+      "claude_code",
+      "gemini_app",
+      "gemini_cli",
+      "chatgpt",
+      "cursor",
+      "vscode",
+      "windsurf",
+      "adb_usb_reverse",
+      "direct_auth_url",
+      "cursor_curl"
+    ).forEach { id ->
+      org.junit.Assert.assertTrue("Missing guide profile: $id", guides.containsKey(id))
+    }
+
+    assertEquals("$liveUrl/mcp", guides.getValue("claude_ai").snippetContent)
+    assertEquals("$liveUrl/mcp", guides.getValue("gemini_app").snippetContent)
+    assertEquals("$liveUrl/mcp", guides.getValue("chatgpt").snippetContent)
+    listOf("claude_desktop_native", "gemini_cli", "cursor", "vscode", "windsurf").forEach { jsonId ->
+      val body = guides.getValue(jsonId).snippetContent
+      org.json.JSONObject(body)
+      org.junit.Assert.assertTrue("Expected $liveUrl/mcp in $jsonId", body.contains("$liveUrl/mcp"))
+    }
+    org.junit.Assert.assertTrue(
+      com.example.mcp.ClientConfigGenerator.CLAUDE_CONNECTOR_URL.startsWith("https://claude.ai/")
+    )
+    org.junit.Assert.assertTrue(
+      com.example.mcp.ClientConfigGenerator.CHATGPT_CONNECTORS_URL.startsWith("https://chatgpt.com/")
+    )
   }
 }

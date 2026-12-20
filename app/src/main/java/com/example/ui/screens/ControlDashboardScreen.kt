@@ -1361,13 +1361,14 @@ private fun ServerPowerHeroCard(
                         text = when {
                             config.hasPublicHttpsUrl(stats.liveTunnelUrl) -> "CONNECTED"
                             stats.tunnelStatus == TunnelStatus.CONNECTING -> "CONNECTING..."
+                            stats.tunnelStatus == TunnelStatus.ERROR -> "TUNNEL ERROR"
                             else -> config.authMode.label
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (config.hasPublicHttpsUrl(stats.liveTunnelUrl)) {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.primary
+                        color = when {
+                            config.hasPublicHttpsUrl(stats.liveTunnelUrl) -> MaterialTheme.colorScheme.onSecondaryContainer
+                            stats.tunnelStatus == TunnelStatus.ERROR -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.primary
                         },
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
@@ -1459,10 +1460,13 @@ private fun ServerPowerHeroCard(
                                     strokeWidth = 2.dp
                                 )
                                 Text(
-                                    text = "Connecting splash-free https://*.pinggy.link/mcp...",
+                                    text = stats.tunnelError?.takeIf { it.isNotBlank() }
+                                        ?: "Connecting splash-free HTTPS tunnel (Pinggy / localhost.run / Serveo)...",
                                     fontFamily = MonoFontFamily,
-                                    fontSize = 12.5.sp,
-                                    color = MaterialTheme.colorScheme.primary
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         } else {
@@ -1525,6 +1529,16 @@ private fun ServerPowerHeroCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
+                        val dashTunnelErr = stats.tunnelError?.trim().orEmpty()
+                        if (dashTunnelErr.isNotEmpty()) {
+                            Text(
+                                text = stringResource(R.string.universal_mcp_tunnel_error_label, dashTunnelErr),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Button(
                             onClick = onEnableKeylessClaude,
                             modifier = Modifier

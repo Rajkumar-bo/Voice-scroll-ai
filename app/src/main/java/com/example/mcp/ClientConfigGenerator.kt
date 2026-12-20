@@ -81,6 +81,10 @@ object ClientConfigGenerator {
     fun universalHttpsMcpUrl(config: ServerConfig, liveTunnelUrl: String = ""): String? =
         claudeHttpsMcpUrl(config, liveTunnelUrl)
 
+    const val CLAUDE_CONNECTOR_URL = "https://claude.ai/new?modal=add-custom-connector#customize/connectors/yours"
+    const val CHATGPT_CONNECTORS_URL = "https://chatgpt.com/#settings/Connectors"
+    const val GEMINI_APP_URL = "https://gemini.google.com/app"
+
     fun buildClientGuides(
         config: ServerConfig,
         localIp: String,
@@ -88,7 +92,6 @@ object ClientConfigGenerator {
     ): List<ClientGuideSnippet> {
         val endpoint = config.mcpEndpoint(localIp, liveTunnelUrl)
         val sseUrl = claudeSseUrl(config, localIp, liveTunnelUrl)
-        val mcpUrl = claudeMcpUrl(config, localIp, liveTunnelUrl)
         val universalUrl = universalMcpUrl(config, localIp, liveTunnelUrl)
         val httpsClaudeUrl = claudeHttpsMcpUrl(config, liveTunnelUrl)
         val hasPublicHttps = httpsClaudeUrl != null
@@ -98,33 +101,56 @@ object ClientConfigGenerator {
             hasPublicHttps && !durability.isTemporary ->
                 "Permanent HTTPS endpoint is LIVE (${durability.badge}) — paste this single https:// URL directly into any AI custom connector."
             hasPublicHttps && durability.isTemporary ->
-                "HTTPS tunnel is LIVE (${durability.badge}) — accepted by Claude, ChatGPT & remote AI connectors. Switch to Permanent Cloud Relay for 24/7 uptime."
+                "HTTPS tunnel is LIVE (${durability.badge}) — accepted by Claude, ChatGPT, Gemini & remote AI connectors. Switch to Permanent Cloud Relay for 24/7 uptime."
             else ->
                 "HTTPS REQUIRED for cloud AI connectors: Tap 'Start HTTPS' above to upgrade your local URL to https://.../mcp."
+        }
+
+        val authStepNote = when (config.authMode) {
+            AuthMode.OPEN_LAN -> "No Auth (Direct) mode is active — leave API Key, Bearer Token, and OAuth Client ID/Secret blank."
+            AuthMode.BEARER_TOKEN -> "Bearer Token auth is active — the URL already includes ?token=... or pass header Authorization: Bearer ${config.bearerToken}."
+            AuthMode.OAUTH_2_1 -> "OAuth 2.1 is active — approve the 2-digit pairing prompt on this phone when the AI client connects."
         }
 
         return listOf(
             ClientGuideSnippet(
                 id = "universal_single_url",
                 clientName = "Any AI Custom Connector (Single Universal URL)",
-                subtitle = "Claude • ChatGPT • Cursor • Gemini • VS Code • Windsurf • n8n • Zapier",
+                subtitle = "Claude • Gemini • ChatGPT • Cursor • VS Code • Windsurf • n8n • Zapier",
                 steps = listOf(
                     httpsHint,
                     "Paste this single URL into the MCP Server URL field of any AI custom connector.",
-                    "Supports Streamable HTTP (POST /mcp) and SSE (GET /mcp) automatically on one URL — leave API key / OAuth blank in No-Key mode."
+                    "Supports Streamable HTTP (POST /mcp) and SSE (GET /mcp) automatically on one URL. $authStepNote"
                 ),
                 snippetLabel = "Universal Single MCP URL",
                 snippetContent = universalUrl
+            ),
+            ClientGuideSnippet(
+                id = "claude_ai",
+                clientName = "Claude.ai & Claude Mobile (Custom Connector)",
+                subtitle = "Settings → Connectors → Add custom connector (requires public HTTPS)",
+                steps = listOf(
+                    httpsHint,
+                    "Open Claude.ai (Web or Mobile) → Settings → Connectors → Add custom connector.",
+                    "Name it \"Android Remote Control\" and paste the https:// URL below into Remote MCP Server URL.",
+                    authStepNote
+                ),
+                snippetLabel = when {
+                    !hasPublicHttps -> "HTTPS Required — Start HTTPS Tunnel First"
+                    config.authMode == AuthMode.OPEN_LAN -> "Claude.ai HTTPS No-Key Connector URL (/mcp)"
+                    else -> "Claude.ai HTTPS Connector URL (/mcp)"
+                },
+                snippetContent = httpsClaudeUrl ?: universalUrl
             ),
             ClientGuideSnippet(
                 id = "claude_desktop_native",
                 clientName = "Claude Desktop (Single URL Config)",
                 subtitle = "Paste into claude_desktop_config.json — uses the same universal MCP URL",
                 steps = listOf(
-                    "Open claude_desktop_config.json on your computer (macOS: ~/Library/Application Support/Claude/claude_desktop_config.json | Windows: %APPDATA%\\Claude\\claude_desktop_config.json).",
+                    "Open claude_desktop_config.json (macOS: ~/Library/Application Support/Claude/claude_desktop_config.json | Windows: %APPDATA%\\Claude\\claude_desktop_config.json).",
                     "Paste the JSON below under \"mcpServers\" and save.",
-                    "Ensure your computer is on the same Wi-Fi as your phone (or run `adb reverse tcp:${config.port} tcp:${config.port}` via USB).",
-                    "Restart Claude Desktop — Remote MCP tools will be active!"
+                    "Ensure your computer is on the same Wi-Fi as your phone or using the live HTTPS URL.",
+                    "Fully quit and restart Claude Desktop — Android MCP tools will appear!"
                 ),
                 snippetLabel = "Claude Desktop mcpServers JSON",
                 snippetContent = """
@@ -174,26 +200,109 @@ object ClientConfigGenerator {
                 snippetContent = "claude mcp add --transport http android-remote \"$universalUrl\""
             ),
             ClientGuideSnippet(
-                id = "claude_ai",
-                clientName = "Claude.ai & Claude Mobile (HTTPS No-Key Connector)",
-                subtitle = "Requires https:// URL — Settings -> Connectors -> Add custom connector (leave API Key / OAuth blank)",
+                id = "gemini_app",
+                clientName = "Gemini (Remote MCP / Connected Apps)",
+                subtitle = "Gemini Web, Enterprise & custom Streamable HTTP MCP connectors",
                 steps = listOf(
                     httpsHint,
-                    "In Claude.ai (Web browser or Mobile app), open Settings -> Connectors -> Add custom connector.",
-                    "Paste the https:// URL below into the MCP Server URL field and leave OAuth Client ID / Secret and API Key blank.",
-                    if (config.authMode == AuthMode.OPEN_LAN) {
-                        "No API Key (Direct) mode is active — Claude will connect immediately with zero API key!"
-                    } else {
-                        "Tip: Switch Auth Mode to 'No API Key (Direct)' or paste the URL below (token embedded) so Claude never asks for an API key."
-                    }
+                    "In Gemini's MCP / Custom App integration dialog, choose Streamable HTTP / Remote MCP.",
+                    "Paste the https://.../mcp URL below (schemas are automatically cleaned for Gemini).",
+                    authStepNote
                 ),
-                snippetLabel = when {
-                    !hasPublicHttps -> "HTTPS Required — Start HTTPS Tunnel First"
-                    config.authMode == AuthMode.OPEN_LAN -> "Claude.ai HTTPS No-Key Connector URL (/mcp)"
-                    else -> "Claude.ai HTTPS Connector URL (/mcp)"
-                },
-                snippetContent = httpsClaudeUrl
-                    ?: "# HTTPS required by Claude. Tap 'Enable HTTPS URL for Claude' above to start your https://.../mcp endpoint."
+                snippetLabel = if (hasPublicHttps) "Gemini HTTPS MCP URL (/mcp)" else "HTTPS Required — Start HTTPS Tunnel First",
+                snippetContent = httpsClaudeUrl ?: universalUrl
+            ),
+            ClientGuideSnippet(
+                id = "gemini_cli",
+                clientName = "Gemini CLI & Code Assist",
+                subtitle = "Streamable HTTP MCP server in ~/.gemini/settings.json",
+                steps = listOf(
+                    "Paste the JSON below into ~/.gemini/settings.json (or run: gemini mcp add --transport http android-remote \"$universalUrl\").",
+                    "Run `gemini` in terminal and type `/mcp` to confirm Android Remote tools are connected."
+                ),
+                snippetLabel = "Gemini CLI settings.json",
+                snippetContent = """
+                    {
+                      "mcpServers": {
+                        "android-remote": {
+                          "httpUrl": "$universalUrl"
+                        }
+                      }
+                    }
+                """.trimIndent()
+            ),
+            ClientGuideSnippet(
+                id = "chatgpt",
+                clientName = "ChatGPT (Apps & Connectors / Developer Mode)",
+                subtitle = "Remote MCP connector for OpenAI ChatGPT",
+                steps = listOf(
+                    httpsHint,
+                    "In ChatGPT → Settings → Apps & Connectors (or Security / Developer Mode) → Create.",
+                    "Paste the https://.../mcp URL below as the MCP Server URL.",
+                    authStepNote
+                ),
+                snippetLabel = if (hasPublicHttps) "ChatGPT HTTPS Connector URL (/mcp)" else "HTTPS Required — Start HTTPS Tunnel First",
+                snippetContent = httpsClaudeUrl ?: universalUrl
+            ),
+            ClientGuideSnippet(
+                id = "cursor",
+                clientName = "Cursor IDE",
+                subtitle = "Streamable HTTP MCP server in ~/.cursor/mcp.json",
+                steps = listOf(
+                    "In Cursor, open Settings → Tools & Integrations → MCP → New MCP Server (or edit ~/.cursor/mcp.json).",
+                    "Paste the JSON snippet below and save.",
+                    "Reload Cursor MCP status to see the Android tools turn green."
+                ),
+                snippetLabel = "Cursor mcp.json",
+                snippetContent = """
+                    {
+                      "mcpServers": {
+                        "android-remote": {
+                          "url": "$universalUrl"
+                        }
+                      }
+                    }
+                """.trimIndent()
+            ),
+            ClientGuideSnippet(
+                id = "vscode",
+                clientName = "VS Code (GitHub Copilot MCP)",
+                subtitle = "Add to .vscode/mcp.json or User Settings",
+                steps = listOf(
+                    "Open Command Palette → \"MCP: Open User Configuration\" (or create .vscode/mcp.json).",
+                    "Paste the JSON block below and save.",
+                    "Click Start above the server entry inside VS Code to connect."
+                ),
+                snippetLabel = "VS Code .vscode/mcp.json",
+                snippetContent = """
+                    {
+                      "servers": {
+                        "android-remote": {
+                          "type": "http",
+                          "url": "$universalUrl"
+                        }
+                      }
+                    }
+                """.trimIndent()
+            ),
+            ClientGuideSnippet(
+                id = "windsurf",
+                clientName = "Windsurf (Cascade MCP)",
+                subtitle = "Paste into ~/.codeium/windsurf/mcp_config.json",
+                steps = listOf(
+                    "Open Windsurf → Settings → Cascade → View raw config.",
+                    "Paste the JSON block below and save, then hit Refresh in Cascade MCP."
+                ),
+                snippetLabel = "Windsurf mcp_config.json",
+                snippetContent = """
+                    {
+                      "mcpServers": {
+                        "android-remote": {
+                          "serverUrl": "$universalUrl"
+                        }
+                      }
+                    }
+                """.trimIndent()
             ),
             ClientGuideSnippet(
                 id = "adb_usb_reverse",
@@ -210,45 +319,14 @@ object ClientConfigGenerator {
             ),
             ClientGuideSnippet(
                 id = "direct_auth_url",
-                clientName = "Direct Authenticated URL (Single Field)",
-                subtitle = "Includes embedded token if auth is active to prevent HTTP 401 Unauthorized errors",
+                clientName = "Direct Authenticated URL / SSE",
+                subtitle = "Single-field MCP URL & legacy SSE endpoint",
                 steps = listOf(
-                    "Copy the URL below and paste it into any MCP client that only has a single URL input field.",
-                    "Works across both Wi-Fi LAN and HTTPS tunnels."
+                    "Copy the MCP URL below for Streamable HTTP clients, or use the /sse endpoint ($sseUrl) for legacy SSE-only clients.",
+                    authStepNote
                 ),
                 snippetLabel = "Direct MCP Endpoint",
                 snippetContent = universalUrl
-            ),
-            ClientGuideSnippet(
-                id = "chatgpt",
-                clientName = "ChatGPT (Developer Mode Connector)",
-                subtitle = "Remote MCP connector for OpenAI ChatGPT",
-                steps = listOf(
-                    httpsHint,
-                    "In ChatGPT -> Settings -> Apps & Connectors -> Create, paste this same single MCP URL below.",
-                    "Select No Auth (in Direct mode) or OAuth/Bearer."
-                ),
-                snippetLabel = "ChatGPT Custom Connector URL",
-                snippetContent = universalUrl
-            ),
-            ClientGuideSnippet(
-                id = "gemini_cli",
-                clientName = "Gemini CLI & Code Assist",
-                subtitle = "Streamable HTTP MCP server in ~/.gemini/settings.json",
-                steps = listOf(
-                    "Paste the JSON below into ~/.gemini/settings.json.",
-                    "Run `gemini` in terminal to interact with your phone."
-                ),
-                snippetLabel = "Gemini CLI settings.json",
-                snippetContent = """
-                    {
-                      "mcpServers": {
-                        "android-remote": {
-                          "httpUrl": "$universalUrl"
-                        }
-                      }
-                    }
-                """.trimIndent()
             ),
             ClientGuideSnippet(
                 id = "cursor_curl",
@@ -261,6 +339,7 @@ object ClientConfigGenerator {
                 snippetContent = buildString {
                     append("curl -X POST \"$endpoint\" \\\n")
                     append("  -H \"Content-Type: application/json\" \\\n")
+                    append("  -H \"Accept: application/json, text/event-stream\" \\\n")
                     if (endpoint.contains(".loca.lt", ignoreCase = true)) {
                         append("  -H \"bypass-tunnel-reminder: true\" \\\n")
                     }

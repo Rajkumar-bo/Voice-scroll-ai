@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.AppThemeMode
 import com.example.data.AuthMode
+import com.example.data.DeviceReadiness
 import com.example.data.GlassmorphismStyle
 import com.example.data.MacroRetryDefaults
 import com.example.data.McpToolDescriptor
@@ -114,6 +115,7 @@ import com.example.mcp.McpToolRegistry
 import com.example.mcp.TunnelProbeState
 import com.example.mcp.WebSocketPingState
 import com.example.service.GestureVisualType
+import com.example.ui.components.AiClientConnectorsCard
 import com.example.ui.components.AnimatedContent3D
 import com.example.ui.components.Terminal3DWaveGrid
 import com.example.ui.components.ThemeGlassSwitcherCard
@@ -141,6 +143,9 @@ fun ConnectAndToolsScreen(
     tunnelProbeState: TunnelProbeState = TunnelProbeState(),
     tunnelMetrics: TunnelConnectionMetrics = TunnelConnectionMetrics(),
     wsPingState: WebSocketPingState = WebSocketPingState(),
+    readiness: DeviceReadiness = DeviceReadiness(),
+    onToggleServer: () -> Unit = {},
+    onOpenAccessibilitySettings: () -> Unit = {},
     onPingTunnel: () -> Unit = {},
     onSelectSubTab: (Int) -> Unit,
     onCheckForUpdates: () -> Unit,
@@ -294,6 +299,9 @@ fun ConnectAndToolsScreen(
                         tunnelProbeState = tunnelProbeState,
                         tunnelMetrics = tunnelMetrics,
                         wsPingState = wsPingState,
+                        readiness = readiness,
+                        onToggleServer = onToggleServer,
+                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                         onPingTunnel = onPingTunnel,
                         authorizedClients = authorizedClients,
                         loopbackTest = loopbackTest,
@@ -366,6 +374,9 @@ private fun ClientsAndTunnelTab(
     tunnelProbeState: TunnelProbeState,
     tunnelMetrics: TunnelConnectionMetrics,
     wsPingState: WebSocketPingState,
+    readiness: DeviceReadiness,
+    onToggleServer: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onPingTunnel: () -> Unit,
     authorizedClients: List<OAuthAuthorizedClient>,
     loopbackTest: LoopbackTestResult?,
@@ -450,6 +461,19 @@ private fun ClientsAndTunnelTab(
                 onToggleConnectorLinkHaptics = onToggleConnectorLinkHaptics,
                 onPreviewConnectorLinkCue = onPreviewConnectorLinkCue,
                 onOpenConnectorDiagnostics = onOpenConnectorDiagnostics
+            )
+        }
+
+        // 1b. Android Remote Control MCP-Style AI Client Connectors (Claude, Gemini, ChatGPT, Cursor, VS Code, Windsurf, CLI)
+        item {
+            AiClientConnectorsCard(
+                config = config,
+                stats = stats,
+                readiness = readiness,
+                onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                onToggleServer = onToggleServer,
+                onStartHttpsTunnel = { onOptimizeForClaude(true) },
+                onOpenAuthSettings = onOpenSecurityVault
             )
         }
 

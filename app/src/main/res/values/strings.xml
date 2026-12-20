@@ -1007,4 +1007,35 @@
     <string name="flowchart_audio_preview_toast">Auditioning %1$s</string>
     <string name="flowchart_audio_customize_btn">Sound Pack</string>
     <string name="flowchart_audio_sound_fx_label">Sound FX: %1$s</string>
+
+    <!-- AI Client Connectors Hub (Remote Control MCP style) -->
+    <string name="ai_connectors_title">Connect AI Clients</string>
+    <string name="ai_connectors_subtitle">One-tap setup for Claude, Gemini, ChatGPT, Cursor, VS Code, Windsurf &amp; any MCP client</string>
+    <string name="ai_connectors_step_a11y">Accessibility</string>
+    <string name="ai_connectors_step_server">MCP Server</string>
+    <string name="ai_connectors_step_https">HTTPS Tunnel</string>
+    <string name="ai_connectors_status_ready">READY</string>
+    <string name="ai_connectors_status_live">LIVE</string>
+    <string name="ai_connectors_status_on">ON</string>
+    <string name="ai_connectors_status_off">OFF</string>
+    <string name="ai_connectors_status_enable">Enable</string>
+    <string name="ai_connectors_status_start">Start</string>
+    <string name="ai_connectors_status_local">LOCAL</string>
+    <string name="ai_connectors_status_connecting">WAIT</string>
+    <string name="ai_connectors_status_error">ERROR</string>
+    <string name="ai_connectors_auth_nokey">No Auth (Direct) • Leave API key &amp; OAuth fields blank</string>
+    <string name="ai_connectors_auth_bearer">Bearer Token active • Token embedded in URL or copy below</string>
+    <string name="ai_connectors_auth_oauth">OAuth 2.1 active • Approve 2-digit prompt on this phone</string>
+    <string name="ai_connectors_copy_url">Copy MCP URL</string>
+    <string name="ai_connectors_copy_snippet">Copy Config</string>
+    <string name="ai_connectors_copy_token">Copy Token</string>
+    <string name="ai_connectors_open_claude">Open Claude.ai</string>
+    <string name="ai_connectors_open_chatgpt">Open ChatGPT</string>
+    <string name="ai_connectors_open_gemini">Open Gemini</string>
+    <string name="ai_connectors_open_failed">Could not open browser on this device</string>
+    <string name="ai_connectors_copied_snippet">Copied %1$s</string>
+    <string name="ai_connectors_start_https_cta">Start Public HTTPS Tunnel</string>
+    <string name="ai_connectors_https_missing_note">Cloud AI apps (Claude.ai, ChatGPT, Gemini) require a live public https://.../mcp URL. Start the tunnel above before pasting.</string>
+    <string name="ai_connectors_bearer_label">BEARER TOKEN</string>
+    <string name="ai_connectors_sse_label">LEGACY SSE URL</string>
 </resources>

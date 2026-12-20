@@ -5,7 +5,6 @@ import com.example.data.TunnelProxyType
 import com.example.data.TunnelStatus
 import com.example.data.TunnelTransportProfile
 import com.jcraft.jsch.Channel
-import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.KeyPair
@@ -65,19 +64,41 @@ class UniversalSshTunnelClient {
         const val DEFAULT_RELAY_HOST = "https://a.pinggy.io"
         const val ALT_HTTPS_RELAY_HOST = "https://free.pinggy.io"
         const val LOCALHOST_RUN_HOST = "https://localhost.run"
+        const val SERVEO_HOST = "https://serveo.net"
 
         private const val KEEPALIVE_INTERVAL_MS = 15_000
         private const val KEEPALIVE_MAX_MISSED = 3
         private const val PINGGY_PROACTIVE_RENEW_MS = 52 * 60_000L
-        private const val SSH_CONNECT_TIMEOUT_MS = 9_000
-        private const val SSH_CHANNEL_TIMEOUT_MS = 7_000
-        private const val URL_WAIT_TIMEOUT_MS = 12_000L
+        private const val SSH_CONNECT_TIMEOUT_MS = 7_500
+        private const val SSH_CHANNEL_TIMEOUT_MS = 6_000
+        private const val URL_WAIT_TIMEOUT_MS = 9_500L
 
         private val ANSI_ESCAPE_REGEX = Regex("\\u001B\\[[;\\d]*[A-Za-z]")
         private val PUBLIC_HTTPS_URL_REGEX = Regex(
-            """https://[a-zA-Z0-9.-]+\.(?:a\.free\.pinggy\.link|run\.pinggy-free\.link|pinggy\.link|pinggy-free\.link|pinggy\.io|lhr\.life|localhost\.run)(?::\d+)?""",
+            """https://[a-zA-Z0-9.-]+\.(?:a\.free\.pinggy\.link|run\.pinggy-free\.link|pinggy\.link|pinggy-free\.link|pinggy\.online|pinggy\.io|lhr\.life|localhost\.run|serveousercontent\.com|serveo\.net)(?::\d+)?""",
             RegexOption.IGNORE_CASE
         )
+
+        private val lastJschLog = AtomicReference<String?>(null)
+        private val jschLoggerInstalled = AtomicBoolean(false)
+
+        private fun ensureJschLoggerInstalled() {
+            if (!jschLoggerInstalled.compareAndSet(false, true)) return
+            runCatching {
+                JSch.setLogger(object : com.jcraft.jsch.Logger {
+                    override fun isEnabled(level: Int): Boolean =
+                        level >= com.jcraft.jsch.Logger.WARN
+
+                    override fun log(level: Int, message: String?) {
+                        val clean = message?.trim().orEmpty()
+                        if (clean.isNotEmpty()) {
+                            lastJschLog.set(clean.take(140))
+                            Log.d(TAG, "JSch[$level]: $clean")
+                        }
+                    }
+                })
+            }
+        }
 
         fun sanitizeSubdomain(raw: String): String {
             return raw.trim()
@@ -152,7 +173,7 @@ class UniversalSshTunnelClient {
         }
     }
 
-    private enum class ProviderKind { PINGGY, LOCALHOST_RUN }
+    private enum class ProviderKind { PINGGY, LOCALHOST_RUN, SERVEO }
 
     private data class SshTunnelRoute(
         val id: String,
@@ -254,8 +275,9 @@ class UniversalSshTunnelClient {
                     )
                 )
                 val previousErr = if (attempt > 0) lastFailureMsg else null
+                val cycleInitialStatus = if (attempt >= 1) TunnelStatus.ERROR else TunnelStatus.CONNECTING
                 onStateChanged(
-                    TunnelStatus.CONNECTING,
+                    cycleInitialStatus,
                     "",
                     0,
                     previousErr ?: "Connecting via ${primaryRoute.label}…"
@@ -277,6 +299,7 @@ class UniversalSshTunnelClient {
                         0,
                         routeProgressMsg
                     )
+                    lastJschLog.set(null)
                     try {
                         val sessionResult = openSshRouteAndMonitor(
                             localPort = localPort,
@@ -302,11 +325,15 @@ class UniversalSshTunnelClient {
                             cycleError = sessionResult.errorMessage
                             lastFailureMsg = cycleError
                         }
-                    } catch (e: Exception) {
-                        val msg = e.localizedMessage ?: e.javaClass.simpleName
-                        cycleError = "${route.label}: $msg"
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        val rawMsg = t.localizedMessage ?: t.javaClass.simpleName
+                        val jschDetail = lastJschLog.get()?.takeIf { it.isNotBlank() && !rawMsg.contains(it, ignoreCase = true) }
+                        val fullMsg = if (jschDetail != null) "$rawMsg [$jschDetail]" else rawMsg
+                        cycleError = "${route.label}: $fullMsg"
                         lastFailureMsg = cycleError
-                        Log.w(TAG, "Route ${route.id} failed: $msg")
+                        Log.w(TAG, "Route ${route.id} failed: $fullMsg")
                     } finally {
                         closeActiveSession()
                     }
@@ -389,22 +416,37 @@ class UniversalSshTunnelClient {
         onHealthyConnected: () -> Unit
     ): RouteSessionOutcome {
         val connectStartMs = System.currentTimeMillis()
-        val resolvedIp = resolveHostIp(route.host, preferredIp, route.useDohIpv4)
+        ensureJschLoggerInstalled()
+        val shouldPinIpv4 = !proxyConfig.isConfigured && (!preferredIp.isNullOrBlank() || route.useDohIpv4)
+        val resolvedIp = if (shouldPinIpv4) {
+            resolveHostIp(route.host, preferredIp, route.useDohIpv4)
+        } else {
+            null
+        }
 
         val jsch = JSch()
-        val authOrder = if (route.kind == ProviderKind.LOCALHOST_RUN && route.username.equals("nokey", ignoreCase = true)) {
-            "none,keyboard-interactive,password"
-        } else {
-            addCachedEphemeralIdentity(jsch)
-            "none,password,keyboard-interactive,publickey"
+        val authOrder = when (route.kind) {
+            ProviderKind.LOCALHOST_RUN, ProviderKind.SERVEO -> "none,keyboard-interactive,password"
+            ProviderKind.PINGGY -> {
+                addCachedEphemeralIdentity(jsch)
+                "none,password,keyboard-interactive,publickey"
+            }
         }
 
         val session = jsch.getSession(route.username, route.host, route.port).apply {
-            setPassword("")
+            setPassword(ByteArray(0))
             setConfig("StrictHostKeyChecking", "no")
             setConfig("UseDNS", "no")
             setConfig("MaxAuthTries", "3")
             setConfig("PreferredAuthentications", authOrder)
+            setConfig(
+                "server_host_key",
+                "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256,ssh-rsa"
+            )
+            setConfig(
+                "PubkeyAcceptedAlgorithms",
+                "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256,ssh-rsa"
+            )
             timeout = SSH_CONNECT_TIMEOUT_MS
             userInfo = object : UserInfo, UIKeyboardInteractive {
                 override fun getPassphrase(): String = ""
@@ -430,7 +472,7 @@ class UniversalSshTunnelClient {
                 TunnelProxyType.HTTP_CONNECT -> session.setProxy(ProxyHTTP(proxyConfig.cleanHost, proxyConfig.port))
                 TunnelProxyType.SOCKS5 -> session.setProxy(ProxySOCKS5(proxyConfig.cleanHost, proxyConfig.port))
             }
-        } else if (resolvedIp != null && (!preferredIp.isNullOrBlank() || route.useDohIpv4)) {
+        } else if (resolvedIp != null) {
             // Only pin to a single IPv4 when explicitly requested (preferred relay IP or DoH profile).
             // Otherwise let OS dual-stack DNS handle IPv4/IPv6/NAT64 networks cleanly.
             session.setSocketFactory(DirectIpSocketFactory(resolvedIp))
@@ -455,17 +497,12 @@ class UniversalSshTunnelClient {
         }
 
         val channel: Channel = when (route.kind) {
-            ProviderKind.PINGGY -> {
+            ProviderKind.PINGGY, ProviderKind.LOCALHOST_RUN, ProviderKind.SERVEO -> {
                 (session.openChannel("shell") as ChannelShell).apply {
                     setPty(true)
                     setPtyType("xterm")
-                    // Wide PTY prevents Pinggy from wrapping long https://*.pinggy-free.link URLs across two lines.
+                    // Wide PTY prevents SSH relays from wrapping long https:// URLs across two lines.
                     setPtySize(180, 40, 180 * 8, 40 * 16)
-                }
-            }
-            ProviderKind.LOCALHOST_RUN -> {
-                (session.openChannel("exec") as ChannelExec).apply {
-                    setCommand("-- --output json")
                 }
             }
         }
@@ -495,7 +532,7 @@ class UniversalSshTunnelClient {
                         val line = rolling.substring(0, nlIdx)
                         rolling.delete(0, nlIdx + 1)
                         val extracted = when (route.kind) {
-                            ProviderKind.PINGGY -> extractPublicHttpsUrlFromText(line)
+                            ProviderKind.PINGGY, ProviderKind.SERVEO -> extractPublicHttpsUrlFromText(line)
                             ProviderKind.LOCALHOST_RUN -> extractLocalhostRunUrlFromLine(line)
                         }
                         if (!extracted.isNullOrBlank() && !urlDeferred.isCompleted) {
@@ -528,7 +565,7 @@ class UniversalSshTunnelClient {
                                 Log.d(TAG, "${route.label} stderr: ${lastStderrSnippet.get()}")
                                 if (!urlDeferred.isCompleted) {
                                     val found = when (route.kind) {
-                                        ProviderKind.PINGGY -> extractPublicHttpsUrlFromText(clean)
+                                        ProviderKind.PINGGY, ProviderKind.SERVEO -> extractPublicHttpsUrlFromText(clean)
                                         ProviderKind.LOCALHOST_RUN -> extractLocalhostRunUrlFromLine(clean)
                                     }
                                     if (!found.isNullOrBlank()) {
@@ -728,9 +765,12 @@ class UniversalSshTunnelClient {
         val host = runCatching { URI(url).host }.getOrNull()?.lowercase(Locale.US).orEmpty()
         return host.endsWith(".pinggy.link") ||
             host.endsWith(".pinggy-free.link") ||
+            host.endsWith(".pinggy.online") ||
             host.endsWith(".pinggy.io") ||
             host.endsWith(".lhr.life") ||
-            host.endsWith(".localhost.run")
+            host.endsWith(".localhost.run") ||
+            host.endsWith(".serveousercontent.com") ||
+            host.endsWith(".serveo.net")
     }
 
     private fun buildRouteCascade(
@@ -770,30 +810,32 @@ class UniversalSshTunnelClient {
             protocolTag = "SSH-22 HTTPS",
             useDohIpv4 = useDoh
         )
-        val lhr443 = SshTunnelRoute(
-            id = "localhost_run_443",
-            kind = ProviderKind.LOCALHOST_RUN,
-            host = "localhost.run",
-            port = 443,
-            username = "nokey",
-            label = "localhost.run HTTPS (443)",
-            protocolTag = "SSH-443 HTTPS",
+        val serveo22 = SshTunnelRoute(
+            id = "serveo_22",
+            kind = ProviderKind.SERVEO,
+            host = "serveo.net",
+            port = 22,
+            username = "anonymous",
+            label = "Serveo HTTPS (22)",
+            protocolTag = "SSH-22 HTTPS",
             useDohIpv4 = useDoh
         )
 
         val preferredHost = runCatching { URI(relayHost.trim()).host }.getOrNull()?.lowercase(Locale.US).orEmpty()
-        val ordered = when {
+        return when {
             preferredHost.contains("localhost.run") || transportProfile == TunnelTransportProfile.TLS_1_2_STRICT -> {
-                listOf(lhr22, pinggyPrimary, pinggyFree, lhr443)
+                listOf(lhr22, serveo22, pinggyPrimary, pinggyFree)
+            }
+            preferredHost.contains("serveo") -> {
+                listOf(serveo22, lhr22, pinggyPrimary, pinggyFree)
             }
             preferredHost.contains("free.pinggy.io") || transportProfile == TunnelTransportProfile.ALT_SNI_LOCA_LT -> {
-                listOf(pinggyFree, lhr22, pinggyPrimary, lhr443)
+                listOf(pinggyFree, lhr22, serveo22, pinggyPrimary)
             }
             else -> {
-                listOf(pinggyPrimary, lhr22, pinggyFree, lhr443)
+                listOf(pinggyPrimary, lhr22, serveo22, pinggyFree)
             }
         }
-        return ordered
     }
 
     @Volatile

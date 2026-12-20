@@ -333,11 +333,13 @@ internal fun ConnectDestinationBranch(
     updateState: UpdateCheckState
 ) {
     val selectedSubTab by vm.selectedConnectSubTab.collectAsStateWithLifecycle()
+    val readiness by vm.readiness.collectAsStateWithLifecycle()
     val tunnelMetrics by vm.tunnelMetrics.collectAsStateWithLifecycle()
     val wsPingState by vm.wsPingState.collectAsStateWithLifecycle()
     val loopbackTest by vm.loopbackTest.collectAsStateWithLifecycle()
     val isRunningSelfTest by vm.isRunningSelfTest.collectAsStateWithLifecycle()
     val toolTestOutput by vm.toolTestOutput.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     ConnectAndToolsScreen(
         config = config,
@@ -351,6 +353,16 @@ internal fun ConnectDestinationBranch(
         tunnelProbeState = tunnelProbeState,
         tunnelMetrics = tunnelMetrics,
         wsPingState = wsPingState,
+        readiness = readiness,
+        onToggleServer = vm::toggleServer,
+        onOpenAccessibilitySettings = {
+            runCatching {
+                context.startActivity(
+                    android.content.Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        },
         onPingTunnel = vm::pingConfiguredTunnel,
         onSelectSubTab = vm::selectConnectSubTab,
         onCheckForUpdates = { vm.checkForAppUpdates() },
