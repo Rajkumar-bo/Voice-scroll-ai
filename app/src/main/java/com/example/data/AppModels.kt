@@ -1,5 +1,8 @@
 package com.example.data
 
+import com.example.playbook.FlowchartAudioConfig
+import com.example.playbook.FlowchartAudioDefaults
+import com.example.playbook.FlowchartAudioSoundPack
 import java.util.UUID
 
 enum class AuthMode(val label: String, val description: String) {
@@ -781,8 +784,22 @@ data class ServerConfig(
     val tunnelBackoffMaxMs: Long = TunnelReconnectDefaults.DEFAULT_MAX_MS,
     val tunnelBackoffJitterPct: Int = TunnelReconnectDefaults.DEFAULT_JITTER_PCT,
     val themeMode: AppThemeMode = ThemeGlassDefaults.DEFAULT_THEME_MODE,
-    val glassStyle: GlassmorphismStyle = ThemeGlassDefaults.DEFAULT_GLASS_STYLE
+    val glassStyle: GlassmorphismStyle = ThemeGlassDefaults.DEFAULT_GLASS_STYLE,
+    val flowchartSoundPack: FlowchartAudioSoundPack = FlowchartAudioSoundPack.CYBER_SYNTH,
+    val flowchartAudioEnabled: Boolean = true,
+    val flowchartAudioVolume: Float = FlowchartAudioDefaults.DEFAULT_VOLUME,
+    val flowchartAudioPitchMultiplier: Float = FlowchartAudioDefaults.DEFAULT_PITCH_MULTIPLIER,
+    val flowchartNodeHapticsEnabled: Boolean = true,
+    val flowchartMelodicProgressionEnabled: Boolean = true
 ) {
+    fun toFlowchartAudioConfig(): FlowchartAudioConfig = FlowchartAudioConfig(
+        soundPack = flowchartSoundPack,
+        enabled = flowchartAudioEnabled,
+        volume = FlowchartAudioDefaults.normalizeVolume(flowchartAudioVolume),
+        pitchMultiplier = FlowchartAudioDefaults.normalizePitchMultiplier(flowchartAudioPitchMultiplier),
+        hapticsEnabled = flowchartNodeHapticsEnabled,
+        melodicProgressionEnabled = flowchartMelodicProgressionEnabled
+    )
     fun toMacroRetryPolicy(): MacroRetryPolicyConfig {
         val safeRetries = MacroRetryDefaults.normalizeRetries(macroMaxLatencyRetries)
         val safeBase = MacroRetryDefaults.normalizeBackoffMs(macroInitialBackoffMs)

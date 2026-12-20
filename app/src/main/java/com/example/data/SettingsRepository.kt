@@ -12,6 +12,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.BuildConfig
+import com.example.playbook.FlowchartAudioDefaults
+import com.example.playbook.FlowchartAudioSoundPack
 import com.example.security.EncryptedTokenVault
 import com.example.security.TokenVaultStatus
 import com.example.service.ServerPersistenceHelper
@@ -141,6 +143,12 @@ class SettingsRepository(private val context: Context) {
         val PERSISTENT_RELAY_SECRET = stringPreferencesKey("persistent_relay_secret")
         val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
         val GLASSMORPHISM_STYLE = stringPreferencesKey("glassmorphism_style")
+        val FLOWCHART_SOUND_PACK = stringPreferencesKey("flowchart_sound_pack")
+        val FLOWCHART_AUDIO_ENABLED = booleanPreferencesKey("flowchart_audio_enabled")
+        val FLOWCHART_AUDIO_VOLUME = floatPreferencesKey("flowchart_audio_volume")
+        val FLOWCHART_AUDIO_PITCH_MULT = floatPreferencesKey("flowchart_audio_pitch_mult")
+        val FLOWCHART_NODE_HAPTICS_ENABLED = booleanPreferencesKey("flowchart_node_haptics_enabled")
+        val FLOWCHART_MELODIC_PROGRESSION_ENABLED = booleanPreferencesKey("flowchart_melodic_progression_enabled")
     }
 
     private fun generateTermuxToken(): String {
@@ -341,7 +349,19 @@ class SettingsRepository(private val context: Context) {
             } ?: ThemeGlassDefaults.DEFAULT_THEME_MODE,
             glassStyle = prefs[Keys.GLASSMORPHISM_STYLE]?.let { raw ->
                 runCatching { GlassmorphismStyle.valueOf(raw) }.getOrNull()
-            } ?: ThemeGlassDefaults.DEFAULT_GLASS_STYLE
+            } ?: ThemeGlassDefaults.DEFAULT_GLASS_STYLE,
+            flowchartSoundPack = prefs[Keys.FLOWCHART_SOUND_PACK]?.let { raw ->
+                runCatching { FlowchartAudioSoundPack.valueOf(raw) }.getOrNull()
+            } ?: FlowchartAudioSoundPack.CYBER_SYNTH,
+            flowchartAudioEnabled = prefs[Keys.FLOWCHART_AUDIO_ENABLED] ?: true,
+            flowchartAudioVolume = FlowchartAudioDefaults.normalizeVolume(
+                prefs[Keys.FLOWCHART_AUDIO_VOLUME] ?: FlowchartAudioDefaults.DEFAULT_VOLUME
+            ),
+            flowchartAudioPitchMultiplier = FlowchartAudioDefaults.normalizePitchMultiplier(
+                prefs[Keys.FLOWCHART_AUDIO_PITCH_MULT] ?: FlowchartAudioDefaults.DEFAULT_PITCH_MULTIPLIER
+            ),
+            flowchartNodeHapticsEnabled = prefs[Keys.FLOWCHART_NODE_HAPTICS_ENABLED] ?: true,
+            flowchartMelodicProgressionEnabled = prefs[Keys.FLOWCHART_MELODIC_PROGRESSION_ENABLED] ?: true
         )
     }
 
@@ -510,6 +530,12 @@ class SettingsRepository(private val context: Context) {
                 .ifBlank { generateRelaySecret() }
             prefs[Keys.APP_THEME_MODE] = updated.themeMode.name
             prefs[Keys.GLASSMORPHISM_STYLE] = updated.glassStyle.name
+            prefs[Keys.FLOWCHART_SOUND_PACK] = updated.flowchartSoundPack.name
+            prefs[Keys.FLOWCHART_AUDIO_ENABLED] = updated.flowchartAudioEnabled
+            prefs[Keys.FLOWCHART_AUDIO_VOLUME] = FlowchartAudioDefaults.normalizeVolume(updated.flowchartAudioVolume)
+            prefs[Keys.FLOWCHART_AUDIO_PITCH_MULT] = FlowchartAudioDefaults.normalizePitchMultiplier(updated.flowchartAudioPitchMultiplier)
+            prefs[Keys.FLOWCHART_NODE_HAPTICS_ENABLED] = updated.flowchartNodeHapticsEnabled
+            prefs[Keys.FLOWCHART_MELODIC_PROGRESSION_ENABLED] = updated.flowchartMelodicProgressionEnabled
         }
         ServerPersistenceHelper.syncPreferences(
             context = context,
@@ -988,6 +1014,26 @@ class SettingsRepository(private val context: Context) {
         }
         context.remoteMcpDataStore.edit { prefs ->
             prefs[Keys.TELEMETRY_EVENT_LOGS_JSON] = arr.toString()
+        }
+    }
+
+    suspend fun saveFlowchartAudioSettings(
+        soundPack: FlowchartAudioSoundPack,
+        enabled: Boolean,
+        volume: Float,
+        pitchMultiplier: Float,
+        hapticsEnabled: Boolean,
+        melodicProgressionEnabled: Boolean
+    ) {
+        saveConfig { current ->
+            current.copy(
+                flowchartSoundPack = soundPack,
+                flowchartAudioEnabled = enabled,
+                flowchartAudioVolume = FlowchartAudioDefaults.normalizeVolume(volume),
+                flowchartAudioPitchMultiplier = FlowchartAudioDefaults.normalizePitchMultiplier(pitchMultiplier),
+                flowchartNodeHapticsEnabled = hapticsEnabled,
+                flowchartMelodicProgressionEnabled = melodicProgressionEnabled
+            )
         }
     }
 }

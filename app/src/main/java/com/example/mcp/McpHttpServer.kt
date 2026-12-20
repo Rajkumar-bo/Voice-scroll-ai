@@ -347,8 +347,15 @@ class McpHttpServer(
                     headers.containsKey("ngrok-trace-id") ||
                     headers.containsKey("forwarded") ||
                     headers.containsKey("via") ||
+                    headers.containsKey("x-pinggy-no-screen") ||
+                    headers.containsKey("x-real-ip") ||
                     hostHeader.contains(".loca.lt") ||
                     hostHeader.contains(".trycloudflare.com") ||
+                    hostHeader.contains(".pinggy.link") ||
+                    hostHeader.contains(".pinggy-free.link") ||
+                    hostHeader.contains(".pinggy.io") ||
+                    hostHeader.contains(".lhr.life") ||
+                    hostHeader.contains(".localhost.run") ||
                     hostHeader.contains(".ngrok") ||
                     hostHeader.contains(".ts.net") ||
                     hostHeader.contains(".workers.dev")
@@ -482,9 +489,16 @@ class McpHttpServer(
 
         val baseUrl = resolveBaseUrl(headers)
 
+        val acceptHeader = headers["accept"].orEmpty().lowercase()
+        // Streamable HTTP clients (including Google Gemini) send `Accept: application/json, text/event-stream`
+        // on GET /mcp probes. Only hold open a long-lived SSE stream when the client explicitly asks for
+        // `text/event-stream` alone; otherwise return the immediate 200 OK JSON descriptor below.
+        val wantsSseOnly = acceptHeader.contains("text/event-stream") &&
+            !acceptHeader.contains("application/json") &&
+            !acceptHeader.contains("*/*")
+
         when {
-                (path == "/" || path == "/mcp") && method == "GET" &&
-                    headers["accept"]?.contains("text/event-stream", ignoreCase = true) == true -> {
+                (path == "/" || path == "/mcp") && method == "GET" && wantsSseOnly -> {
                     val auth = authorizeRequest(headers, queryParams)
                     if (auth == null) {
                         writeUnauthorized(output, baseUrl)
@@ -497,7 +511,8 @@ class McpHttpServer(
                     socket.soTimeout = 0
                     val tokenParam = queryParams["token"] ?: queryParams["access_token"] ?: queryParams["api_key"] ?: queryParams["key"]
                     val tokenSuffix = if (!tokenParam.isNullOrBlank()) "&token=$tokenParam" else ""
-                    val emitLegacyEndpoint = incomingSession == null && headers["last-event-id"].isNullOrBlank()
+                    // Only emit legacy `event: endpoint` on `/` (not Streamable HTTP `/mcp`).
+                    val emitLegacyEndpoint = path != "/mcp" && incomingSession == null && headers["last-event-id"].isNullOrBlank()
                     val endpointPath = "/messages?sessionId=$sessionId$tokenSuffix"
                     val headerStr = buildString {
                         append(buildSseHeaders(sessionId = sessionId, corsOrigin = corsOrigin, includeConnectedComment = !emitLegacyEndpoint))
@@ -1733,7 +1748,7 @@ class McpHttpServer(
             append("Access-Control-Allow-Credentials: true\r\n")
             append("Vary: Origin\r\n")
         }
-        append("Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-MCP-Token, X-Auth-Token, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID, Accept, Accept-Encoding, bypass-tunnel-reminder, User-Agent\r\n")
+        append("Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-MCP-Token, X-Auth-Token, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID, Accept, Accept-Encoding, bypass-tunnel-reminder, X-Pinggy-No-Screen, User-Agent\r\n")
         append("Access-Control-Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version, WWW-Authenticate\r\n\r\n")
         if (includeConnectedComment) {
             append(": connected\n\n")
@@ -1745,9 +1760,13 @@ class McpHttpServer(
         val stats = AppStateRegistry.runtimeStats.value
         val fwdHost = headers["x-forwarded-host"]?.trim().orEmpty()
         val rawHost = headers["host"]?.trim().orEmpty()
+        val hasProxyHeaders = headers.containsKey("x-forwarded-for") ||
+            headers.containsKey("forwarded") ||
+            headers.containsKey("x-real-ip") ||
+            headers.containsKey("x-pinggy-no-screen")
         // If the client connected directly over ADB localhost or local Wi-Fi LAN without a proxy,
         // keep the local origin so OAuth/SSE callbacks stay on LAN/localhost.
-        if (fwdHost.isEmpty() && rawHost.isNotEmpty() && isLocalOrLanHost(rawHost)) {
+        if (!hasProxyHeaders && fwdHost.isEmpty() && rawHost.isNotEmpty() && isLocalOrLanHost(rawHost)) {
             val proto = headers["x-forwarded-proto"]?.trim().orEmpty().ifBlank { "http" }
             return "$proto://$rawHost"
         }
@@ -1858,7 +1877,7 @@ class McpHttpServer(
                 append("Access-Control-Allow-Origin: ").append(corsOrigin).append("\r\n")
                 append("Access-Control-Allow-Credentials: true\r\n")
             }
-            append("Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-MCP-Token, X-Auth-Token, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID, Accept, Accept-Encoding, bypass-tunnel-reminder, User-Agent\r\n")
+            append("Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-MCP-Token, X-Auth-Token, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID, Accept, Accept-Encoding, bypass-tunnel-reminder, X-Pinggy-No-Screen, User-Agent\r\n")
             append("Access-Control-Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version, WWW-Authenticate, X-MCP-Server-Ms\r\n")
             append("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS, HEAD\r\n")
             append("Access-Control-Max-Age: 86400\r\n")

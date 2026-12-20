@@ -31,6 +31,12 @@ import com.example.data.AuditLogEntry
 import com.example.data.AuthMode
 import com.example.data.GlassmorphismStyle
 import com.example.data.ThemeGlassDefaults
+import com.example.playbook.FlowchartAudioConfig
+import com.example.playbook.FlowchartAudioDefaults
+import com.example.playbook.FlowchartAudioEngine
+import com.example.playbook.FlowchartAudioPlaybackEvent
+import com.example.playbook.FlowchartAudioSoundPack
+import com.example.playbook.PlaybookNodeType
 import com.example.data.AutomationMacroDoc
 import com.example.data.ChatMessage
 import com.example.data.CloudAuditLogDoc
@@ -382,6 +388,9 @@ class MainViewModel(
 
     private val _tokenVaultStatus = MutableStateFlow(TokenVaultStatus())
     val tokenVaultStatus: StateFlow<TokenVaultStatus> = _tokenVaultStatus.asStateFlow()
+
+    private val _lastOAuthAutoRefreshAtMs = MutableStateFlow<Long?>(null)
+    val lastOAuthAutoRefreshAtMs: StateFlow<Long?> = _lastOAuthAutoRefreshAtMs.asStateFlow()
 
     private val _uiToastEvents = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
     val uiToastEvents: kotlinx.coroutines.flow.SharedFlow<String> = _uiToastEvents
@@ -2121,6 +2130,74 @@ class MainViewModel(
         viewModelScope.launch {
             settingsRepo.saveConfig { it.copy(screenGestureOverlayEnabled = enabled) }
         }
+    }
+
+    val flowchartAudioPlaybackEvent: StateFlow<FlowchartAudioPlaybackEvent?> = FlowchartAudioEngine.lastPlaybackEvent
+
+    fun updateFlowchartSoundPack(pack: FlowchartAudioSoundPack) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(flowchartSoundPack = pack) }
+        }
+    }
+
+    fun toggleFlowchartAudio(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(flowchartAudioEnabled = enabled) }
+        }
+    }
+
+    fun updateFlowchartAudioVolume(volume: Float) {
+        val safeVolume = FlowchartAudioDefaults.normalizeVolume(volume)
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(flowchartAudioVolume = safeVolume) }
+        }
+    }
+
+    fun updateFlowchartAudioPitchMultiplier(multiplier: Float) {
+        val safePitch = FlowchartAudioDefaults.normalizePitchMultiplier(multiplier)
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(flowchartAudioPitchMultiplier = safePitch) }
+        }
+    }
+
+    fun toggleFlowchartNodeHaptics(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(flowchartNodeHapticsEnabled = enabled) }
+        }
+    }
+
+    fun toggleFlowchartMelodicProgression(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { it.copy(flowchartMelodicProgressionEnabled = enabled) }
+        }
+    }
+
+    fun resetFlowchartAudioDefaults() {
+        viewModelScope.launch {
+            settingsRepo.saveConfig {
+                it.copy(
+                    flowchartSoundPack = FlowchartAudioSoundPack.CYBER_SYNTH,
+                    flowchartAudioEnabled = true,
+                    flowchartAudioVolume = FlowchartAudioDefaults.DEFAULT_VOLUME,
+                    flowchartAudioPitchMultiplier = FlowchartAudioDefaults.DEFAULT_PITCH_MULTIPLIER,
+                    flowchartNodeHapticsEnabled = true,
+                    flowchartMelodicProgressionEnabled = true
+                )
+            }
+        }
+    }
+
+    fun auditionFlowchartSoundPack(
+        pack: FlowchartAudioSoundPack,
+        nodeType: PlaybookNodeType = PlaybookNodeType.TAP_ELEMENT
+    ) {
+        val currentCfg = config.value.toFlowchartAudioConfig().copy(soundPack = pack)
+        FlowchartAudioEngine.auditionSoundPack(
+            context = appContext,
+            pack = pack,
+            nodeType = nodeType,
+            config = currentCfg
+        )
     }
 
     fun dispatchLiveScroll(direction: String) {
@@ -4106,9 +4183,61 @@ class MainViewModel(
         OAuthManager.simulateDemoApprovalRequest()
     }
 
+    fun toggleOAuthAutoRefresh(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.saveConfig { current ->
+                current.copy(
+                    oauthSecurity = current.oauthSecurity.copy(autoRotateExpiringTokens = enabled)
+                )
+            }
+            val updatedConfig = config.value.let { current ->
+                current.copy(oauthSecurity = current.oauthSecurity.copy(autoRotateExpiringTokens = enabled))
+            }
+            AppStateRegistry.updateConfig(updatedConfig)
+
+            val rotatedNow = if (enabled) {
+                OAuthManager.autoRotateExpiringSessions()
+            } else {
+                0
+            }
+            if (rotatedNow > 0) {
+                val now = System.currentTimeMillis()
+                _lastOAuthAutoRefreshAtMs.value = now
+                withContext(Dispatchers.IO) {
+                    settingsRepo.markTokenRotatedNow()
+                    _tokenVaultStatus.value = settingsRepo.readVaultStatus(OAuthManager.getActiveSessions().size)
+                }
+                _securityFeedback.value = "Auto-refresh enabled and rotated $rotatedNow expiring OAuth 2.1 token(s)."
+            } else {
+                withContext(Dispatchers.IO) {
+                    _tokenVaultStatus.value = settingsRepo.saveEncryptedOAuthSessions(OAuthManager.getActiveSessions())
+                }
+                _securityFeedback.value = if (enabled) {
+                    "OAuth 2.1 auto-refresh enabled (${updatedConfig.oauthSecurity.rotationLeadMinutes}m lead window)."
+                } else {
+                    "OAuth 2.1 auto-refresh paused — manual refresh required before expiry."
+                }
+            }
+            recomputeOAuthTokenAlerts()
+        }
+    }
+
+    fun updateOAuthRotationLeadMinutes(minutes: Int) {
+        val safeMinutes = minutes.coerceIn(5, 60)
+        updateOAuthSecurityPolicy { policy ->
+            policy.copy(rotationLeadMinutes = safeMinutes)
+        }
+    }
+
     fun refreshOAuthSession(sessionId: String) {
         OAuthManager.refreshSessionById(sessionId).fold(
             onSuccess = { rotated ->
+                viewModelScope.launch {
+                    withContext(Dispatchers.IO) {
+                        settingsRepo.markTokenRotatedNow()
+                        _tokenVaultStatus.value = settingsRepo.readVaultStatus(OAuthManager.getActiveSessions().size)
+                    }
+                }
                 dismissedOAuthAlertKeys.update { keys ->
                     keys.filterNot { it.startsWith("session_${sessionId}:") || it.startsWith("reauth_${rotated.clientId}:") }.toSet()
                 }
@@ -4185,6 +4314,7 @@ class MainViewModel(
                     if (hasTrackedTokens) {
                         val rotatedCount = OAuthManager.autoRotateExpiringSessions()
                         if (rotatedCount > 0) {
+                            _lastOAuthAutoRefreshAtMs.value = System.currentTimeMillis()
                             withContext(Dispatchers.IO) {
                                 settingsRepo.markTokenRotatedNow()
                                 _tokenVaultStatus.value = settingsRepo.readVaultStatus(OAuthManager.getActiveSessions().size)

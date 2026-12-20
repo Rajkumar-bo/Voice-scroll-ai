@@ -457,7 +457,10 @@ object OAuthManager {
      * Refreshes an active OAuth 2.1 session directly by sessionId (used by the visual
      * expiration banner and Sessions tab). Enforces refresh-token presence & lifetime policy.
      */
-    fun refreshSessionById(sessionId: String): Result<OAuthAuthorizedClient> {
+    fun refreshSessionById(
+        sessionId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Result<OAuthAuthorizedClient> {
         val existing = activeTokens.values.firstOrNull { it.sessionId == sessionId }
             ?: return Result.failure(IllegalArgumentException("OAuth session is no longer active."))
         val refreshToken = existing.refreshToken
@@ -469,7 +472,7 @@ object OAuthManager {
             return Result.failure(SecurityException("OAuth client is disabled."))
         }
         val refreshMaxAgeMs = policy.refreshTokenTtlDays.toLong() * 24L * 60L * 60_000L
-        if (System.currentTimeMillis() - existing.grantedAtMs > refreshMaxAgeMs) {
+        if (nowMs - existing.grantedAtMs > refreshMaxAgeMs) {
             activeTokens.remove(existing.accessToken)
             syncAuthorizedToUi()
             recordReauthNotice(
@@ -483,15 +486,14 @@ object OAuthManager {
         }
 
         activeTokens.remove(existing.accessToken)
-        val now = System.currentTimeMillis()
         val newAccess = "arc_at_${randomHex(24)}"
         val newRefresh = if (policy.rotateRefreshTokens) "arc_rt_${randomHex(24)}" else refreshToken
         val rotated = existing.copy(
             accessToken = newAccess,
             refreshToken = newRefresh,
             tokenFingerprint = "arc_at_••••${newAccess.takeLast(6)}",
-            grantedAtMs = now,
-            expiresAtMs = now + policy.accessTokenTtlMinutes.toLong() * 60_000L
+            grantedAtMs = nowMs,
+            expiresAtMs = nowMs + policy.accessTokenTtlMinutes.toLong() * 60_000L
         )
         activeTokens[rotated.accessToken] = rotated
         clearReauthNotice(rotated.clientId)
@@ -554,7 +556,7 @@ object OAuthManager {
                 (nowMs - session.grantedAtMs) <= refreshMaxAgeMs
             val remainingMs = session.expiresAtMs - nowMs
             if (hasValidRefresh && remainingMs in 1L..leadMs) {
-                if (refreshSessionById(session.sessionId).isSuccess) {
+                if (refreshSessionById(session.sessionId, nowMs).isSuccess) {
                     rotatedCount++
                 }
             }

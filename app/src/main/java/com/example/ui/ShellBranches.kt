@@ -83,6 +83,8 @@ internal fun ControlDestinationBranch(
     val wsPingState by vm.wsPingState.collectAsStateWithLifecycle()
     val turboTunnelState by vm.turboTunnelState.collectAsStateWithLifecycle()
     val tunnelMetrics by vm.tunnelMetrics.collectAsStateWithLifecycle()
+    val authorizedClients by vm.authorizedClients.collectAsStateWithLifecycle()
+    val lastOAuthAutoRefreshAtMs by vm.lastOAuthAutoRefreshAtMs.collectAsStateWithLifecycle()
 
     ControlDashboardScreen(
         config = config,
@@ -246,7 +248,15 @@ internal fun ControlDestinationBranch(
         onOpenSpatial3DDashboard = vm::openSpatial3DDashboard,
         onSelectThemeMode = vm::updateThemeMode,
         onSelectGlassStyle = vm::updateGlassStyle,
-        onResetThemeAndGlass = vm::resetThemeAndGlassDefaults
+        onResetThemeAndGlass = vm::resetThemeAndGlassDefaults,
+        authorizedClients = authorizedClients,
+        lastOAuthAutoRefreshAtMs = lastOAuthAutoRefreshAtMs,
+        onToggleOAuthAutoRefresh = vm::toggleOAuthAutoRefresh,
+        onSelectOAuthLeadMinutes = vm::updateOAuthRotationLeadMinutes,
+        onRefreshOAuthSession = vm::refreshOAuthSession,
+        onRotateOAuthSession = vm::rotateOAuthSessionToken,
+        onTriggerExpiringTokenPreview = vm::triggerExpiringTokenPreview,
+        onOpenSecuritySessions = vm::openSecuritySessionsTab
     )
 }
 
@@ -471,6 +481,7 @@ internal fun SecurityDestinationBranch(
     val feedbackMessage by vm.securityFeedback.collectAsStateWithLifecycle()
     val vaultStatus by vm.tokenVaultStatus.collectAsStateWithLifecycle()
     val selectedSubTab by vm.selectedSecuritySubTab.collectAsStateWithLifecycle()
+    val lastOAuthAutoRefreshAtMs by vm.lastOAuthAutoRefreshAtMs.collectAsStateWithLifecycle()
 
     SecurityAndTokensScreen(
         config = config,
@@ -502,6 +513,9 @@ internal fun SecurityDestinationBranch(
         onRevokeAllSessions = vm::revokeAllSessions,
         onToggleDefaultScope = vm::toggleDefaultOAuthScope,
         onUpdatePolicy = vm::updateOAuthSecurityPolicy,
+        onToggleAutoRefresh = vm::toggleOAuthAutoRefresh,
+        onSelectLeadMinutes = vm::updateOAuthRotationLeadMinutes,
+        lastAutoRefreshAtMs = lastOAuthAutoRefreshAtMs,
         onRotateVaultKey = vm::rotateVaultMasterKey,
         onRotateAllTokens = vm::rotateAllOAuthTokens,
         onDismissOneTimeSecret = vm::dismissOneTimeClientSecret,

@@ -117,6 +117,18 @@ object PlaybookExecutionEngine {
                     )
                 }
 
+                // Play acoustic sound pack feedback for successful node completion
+                if (success) {
+                    val currentConfig = AppStateRegistry.config.value
+                    FlowchartAudioEngine.playNodeSuccessAudio(
+                        context = context,
+                        node = node,
+                        stepIndex = index,
+                        totalSteps = nodes.size,
+                        config = currentConfig.toFlowchartAudioConfig()
+                    )
+                }
+
                 onStepCompleted?.invoke(node)
             }
 

@@ -37,11 +37,20 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import com.example.R
+import com.example.playbook.FlowchartAudioEngine
+import com.example.ui.theme.MonoFontFamily
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -246,6 +255,79 @@ fun PlaybookQuickLauncherCard(
                             selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                     )
+                }
+            }
+
+            // Flowchart Sound Pack Status & Quick Audition Row
+            val config by AppStateRegistry.config.collectAsState()
+            val pack = config.flowchartSoundPack
+            val packColor = Color(pack.accentColorHex)
+
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = if (config.flowchartAudioEnabled && pack.isAudible) {
+                                Icons.AutoMirrored.Rounded.VolumeUp
+                            } else {
+                                Icons.AutoMirrored.Rounded.VolumeOff
+                            },
+                            contentDescription = null,
+                            tint = if (config.flowchartAudioEnabled && pack.isAudible) packColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Column {
+                            Text(
+                                text = stringResource(R.string.flowchart_audio_title),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${pack.emoji} ${pack.displayName} (${pack.shortBadge})",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 11.sp,
+                                color = if (config.flowchartAudioEnabled && pack.isAudible) packColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (config.flowchartAudioEnabled && pack.isAudible) {
+                        IconButton(
+                            onClick = {
+                                FlowchartAudioEngine.auditionSoundPack(
+                                    context = context,
+                                    pack = pack,
+                                    config = config.toFlowchartAudioConfig()
+                                )
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("quick_launcher_audition_pack_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Audition Sound Pack",
+                                tint = packColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
 

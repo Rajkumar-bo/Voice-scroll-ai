@@ -68,8 +68,10 @@ import com.example.data.OAuthAuthorizedClient
 import com.example.data.OAuthClientCredential
 import com.example.data.OAuthClientType
 import com.example.data.OAuthScope
+import com.example.data.OAuthSecurityPolicy
 import com.example.security.OAuthManager
-import com.example.ui.components.formatTokenCountdown
+import com.example.security.OAuthTokenLifecycleHelper
+import com.example.ui.components.AnimatedTokenTtlProgressBar
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.glassBorderStroke
 import com.example.ui.theme.glassCardColors
@@ -455,6 +457,7 @@ internal fun OAuthClientCredentialCard(
 @Composable
 internal fun ActiveOAuthSessionCard(
     session: OAuthAuthorizedClient,
+    policy: OAuthSecurityPolicy = OAuthSecurityPolicy(),
     onRefreshSession: () -> Unit,
     onRotateSession: () -> Unit = onRefreshSession,
     onRevokeSession: () -> Unit
@@ -471,11 +474,16 @@ internal fun ActiveOAuthSessionCard(
         }
     }
 
-    val totalTtlMs = (session.expiresAtMs - session.grantedAtMs).coerceAtLeast(60_000L)
-    val remainingMs = (session.expiresAtMs - nowMs).coerceAtLeast(0L)
-    val warningWindowMs = minOf(10L * 60_000L, maxOf(2L * 60_000L, (totalTtlMs * 20L) / 100L))
-    val isExpired = remainingMs <= 0L
-    val isExpiringSoon = !isExpired && remainingMs <= warningWindowMs
+    val snapshot = remember(session, policy, nowMs) {
+        OAuthTokenLifecycleHelper.computeSnapshot(
+            session = session,
+            policy = policy,
+            nowMs = nowMs
+        )
+    }
+    val remainingMs = snapshot.remainingMs
+    val isExpired = snapshot.isExpired
+    val isExpiringSoon = snapshot.isInWarningWindow
 
     val statusAccent = when {
         isExpired -> MaterialTheme.colorScheme.error
@@ -543,24 +551,61 @@ internal fun ActiveOAuthSessionCard(
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = statusContainer
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Text(
-                        text = if (isExpired) {
-                            stringResource(R.string.oauth_banner_status_expired)
-                        } else {
-                            stringResource(R.string.oauth_banner_countdown_left, formatTokenCountdown(remainingMs))
-                        },
-                        fontFamily = MonoFontFamily,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = onStatusContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = statusContainer
+                    ) {
+                        Text(
+                            text = if (isExpired) {
+                                stringResource(R.string.oauth_banner_status_expired)
+                            } else {
+                                stringResource(
+                                    R.string.oauth_banner_countdown_left,
+                                    OAuthTokenLifecycleHelper.formatDetailedCountdown(remainingMs)
+                                )
+                            },
+                            fontFamily = MonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = onStatusContainer,
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .testTag("oauth_session_countdown_${session.sessionId}")
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Text(
+                            text = when {
+                                snapshot.autoRefreshArmed -> "AUTO @ ${policy.rotationLeadMinutes}m"
+                                snapshot.hasValidRefresh -> "MANUAL"
+                                else -> "NO REFRESH"
+                            },
+                            fontFamily = MonoFontFamily,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (snapshot.autoRefreshArmed) statusAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
+
+            AnimatedTokenTtlProgressBar(
+                progressFraction = snapshot.progressFraction,
+                leadThresholdFraction = snapshot.leadThresholdFraction,
+                showLeadMarker = snapshot.autoRefreshArmed,
+                accentColor = statusAccent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("oauth_session_progress_${session.sessionId}")
+            )
 
             // Session Scopes
             FlowRow(
@@ -587,7 +632,9 @@ internal fun ActiveOAuthSessionCard(
                 text = buildString {
                     append("Issued ${timeFmt.format(Date(session.grantedAtMs))}")
                     append(" • ${session.requestCount} calls")
-                    if (session.refreshToken != null) append(" • Refreshable")
+                    if (session.refreshToken != null) {
+                        append(if (policy.autoRotateExpiringTokens) " • Auto-Refresh ON" else " • Refreshable")
+                    }
                     session.lastUsedAtMs?.let { append(" • Last used ${timeFmt.format(Date(it))}") }
                 },
                 fontFamily = MonoFontFamily,

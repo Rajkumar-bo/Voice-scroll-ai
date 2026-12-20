@@ -43,6 +43,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Zero-config, splash-free Universal HTTPS Tunnel client built on pure-Java SSH2 (JSch).
@@ -363,14 +364,16 @@ class UniversalSshTunnelClient {
         val resolvedIp = resolveHostIp(route.host, preferredIp, route.useDohIpv4)
 
         val jsch = JSch()
-        addEphemeralIdentity(jsch)
+        val authOrder = if (route.kind == ProviderKind.LOCALHOST_RUN && route.username.equals("nokey", ignoreCase = true)) {
+            "none,keyboard-interactive,password"
+        } else {
+            addCachedEphemeralIdentity(jsch)
+            "none,password,keyboard-interactive,publickey"
+        }
 
         val session = jsch.getSession(route.username, route.host, route.port).apply {
             setConfig("StrictHostKeyChecking", "no")
-            setConfig(
-                "PreferredAuthentications",
-                "publickey,keyboard-interactive,password,none"
-            )
+            setConfig("PreferredAuthentications", authOrder)
             userInfo = object : UserInfo, UIKeyboardInteractive {
                 override fun getPassphrase(): String = ""
                 override fun getPassword(): String = ""
@@ -395,7 +398,9 @@ class UniversalSshTunnelClient {
                 TunnelProxyType.HTTP_CONNECT -> session.setProxy(ProxyHTTP(proxyConfig.cleanHost, proxyConfig.port))
                 TunnelProxyType.SOCKS5 -> session.setProxy(ProxySOCKS5(proxyConfig.cleanHost, proxyConfig.port))
             }
-        } else if (resolvedIp != null) {
+        } else if (resolvedIp != null && (!preferredIp.isNullOrBlank() || route.useDohIpv4)) {
+            // Only pin to a single IPv4 when explicitly requested (preferred relay IP or DoH profile).
+            // Otherwise let OS dual-stack DNS handle IPv4/IPv6/NAT64 networks cleanly.
             session.setSocketFactory(DirectIpSocketFactory(resolvedIp))
         }
 
@@ -434,14 +439,26 @@ class UniversalSshTunnelClient {
 
         val urlDeferred = CompletableDeferred<String>()
         val channelInput = channel.inputStream
+        val channelErr = runCatching { channel.extInputStream }.getOrNull()
+        val lastStderrSnippet = AtomicReference<String?>(null)
         channel.connect(12_000)
 
         val readerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val ptyReaderJob = readerScope.launch {
             runCatching {
-                BufferedReader(InputStreamReader(channelInput)).use { reader ->
-                    while (running.get() && session.isConnected && channel.isConnected) {
-                        val line = reader.readLine() ?: break
+                val buf = ByteArray(2048)
+                val rolling = StringBuilder(4096)
+                while (running.get() && session.isConnected && channel.isConnected) {
+                    val read = channelInput.read(buf)
+                    if (read <= 0) break
+                    val chunk = String(buf, 0, read, Charsets.UTF_8)
+                    rolling.append(chunk)
+                    // Inspect complete lines (and also raw buffer in case a PTY banner omits trailing newline).
+                    while (true) {
+                        val nlIdx = rolling.indexOfAny(charArrayOf('\n', '\r'))
+                        if (nlIdx < 0) break
+                        val line = rolling.substring(0, nlIdx)
+                        rolling.delete(0, nlIdx + 1)
                         val extracted = when (route.kind) {
                             ProviderKind.PINGGY -> extractPublicHttpsUrlFromText(line)
                             ProviderKind.LOCALHOST_RUN -> extractLocalhostRunUrlFromLine(line)
@@ -450,9 +467,45 @@ class UniversalSshTunnelClient {
                             urlDeferred.complete(extracted)
                         }
                     }
+                    if (!urlDeferred.isCompleted && rolling.isNotEmpty()) {
+                        val extracted = extractPublicHttpsUrlFromText(rolling.toString())
+                        if (!extracted.isNullOrBlank()) {
+                            urlDeferred.complete(extracted)
+                        }
+                    }
+                    if (rolling.length > 4096) {
+                        rolling.delete(0, rolling.length - 1024)
+                    }
                 }
             }
         }
+
+        // Drain SSH channel stderr continuously so remote warnings never stall the flow-control window.
+        val stderrReaderJob = if (channelErr != null) {
+            readerScope.launch {
+                runCatching {
+                    BufferedReader(InputStreamReader(channelErr)).use { errReader ->
+                        while (running.get() && session.isConnected && channel.isConnected) {
+                            val line = errReader.readLine() ?: break
+                            val clean = ANSI_ESCAPE_REGEX.replace(line, "").trim()
+                            if (clean.isNotBlank()) {
+                                lastStderrSnippet.set(clean.take(120))
+                                Log.d(TAG, "${route.label} stderr: ${lastStderrSnippet.get()}")
+                                if (!urlDeferred.isCompleted) {
+                                    val found = when (route.kind) {
+                                        ProviderKind.PINGGY -> extractPublicHttpsUrlFromText(clean)
+                                        ProviderKind.LOCALHOST_RUN -> extractLocalhostRunUrlFromLine(clean)
+                                    }
+                                    if (!found.isNullOrBlank()) {
+                                        urlDeferred.complete(found)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else null
 
         val dbgPollerJob = if (localDebuggerPort != null) {
             readerScope.launch {
@@ -474,7 +527,7 @@ class UniversalSshTunnelClient {
             }
         } else null
 
-        val assignedUrl = withTimeoutOrNull(14_000L) {
+        val assignedUrl = withTimeoutOrNull(20_000L) {
             urlDeferred.await()
         }?.trim()?.trimEnd('/')
 
@@ -482,13 +535,16 @@ class UniversalSshTunnelClient {
 
         if (assignedUrl.isNullOrBlank() || !assignedUrl.startsWith("https://")) {
             ptyReaderJob.cancel()
+            stderrReaderJob?.cancel()
             readerScope.cancel()
-            return RouteSessionOutcome(errorMessage = "${route.label}: timed out waiting for https:// URL")
+            val extra = lastStderrSnippet.get()?.let { " ($it)" }.orEmpty()
+            return RouteSessionOutcome(errorMessage = "${route.label}: timed out waiting for https:// URL$extra")
         }
 
         val splashFreeCheck = verifySplashFreeHealth(assignedUrl)
         if (!splashFreeCheck.ok) {
             ptyReaderJob.cancel()
+            stderrReaderJob?.cancel()
             readerScope.cancel()
             return RouteSessionOutcome(
                 errorMessage = "${route.label}: ${splashFreeCheck.detail}"
@@ -546,6 +602,7 @@ class UniversalSshTunnelClient {
         }
 
         ptyReaderJob.cancel()
+        stderrReaderJob?.cancel()
         readerScope.cancel()
 
         return RouteSessionOutcome(
@@ -558,12 +615,13 @@ class UniversalSshTunnelClient {
 
     private suspend fun verifySplashFreeHealth(publicHttpsBase: String): SplashProbeResult {
         var lastError = "Unable to reach $publicHttpsBase/health"
-        repeat(3) { attemptIdx ->
+        repeat(5) { attemptIdx ->
             val result = runCatching {
                 val req = Request.Builder()
                     .url("$publicHttpsBase/health")
                     .header("Accept", "application/json")
                     .header("User-Agent", "RemoteMCP-ConnectorProbe/1.0")
+                    .header("X-Pinggy-No-Screen", "true")
                     .get()
                     .build()
                 verifyHttpClient.newCall(req).execute().use { resp ->
@@ -572,13 +630,20 @@ class UniversalSshTunnelClient {
                     val looksLikeSplashWall = (resp.code in setOf(401, 403, 511)) ||
                         contentType.contains("text/html") &&
                         (body.contains("Tunnel Password", ignoreCase = true) ||
-                            body.contains("Bypass-Tunnel-Reminder", ignoreCase = true))
+                            body.contains("Bypass-Tunnel-Reminder", ignoreCase = true) ||
+                            body.contains("pinggy", ignoreCase = true))
+                    val looksLikeHealthJson = body.contains("\"status\"") && body.contains("\"ok\"")
                     when {
                         looksLikeSplashWall -> SplashProbeResult(
                             ok = false,
                             detail = "Relay returned HTML splash wall (HTTP ${resp.code})"
                         )
-                        resp.isSuccessful -> SplashProbeResult(ok = true, detail = "HTTP ${resp.code} JSON OK")
+                        resp.isSuccessful && looksLikeHealthJson ->
+                            SplashProbeResult(ok = true, detail = "HTTP ${resp.code} JSON OK")
+                        resp.isSuccessful && contentType.contains("text/html") ->
+                            SplashProbeResult(ok = false, detail = "Relay returned unexpected HTML instead of MCP JSON")
+                        resp.isSuccessful ->
+                            SplashProbeResult(ok = true, detail = "HTTP ${resp.code} OK")
                         else -> SplashProbeResult(ok = false, detail = "HTTP ${resp.code}")
                     }
                 }
@@ -587,7 +652,7 @@ class UniversalSshTunnelClient {
             }
             if (result.ok) return result
             lastError = result.detail
-            if (attemptIdx < 2) delay(450L)
+            if (attemptIdx < 4) delay(600L)
         }
         return SplashProbeResult(ok = false, detail = lastError)
     }
@@ -655,15 +720,29 @@ class UniversalSshTunnelClient {
         return ordered
     }
 
-    private fun addEphemeralIdentity(jsch: JSch) {
+    @Volatile
+    private var cachedPrivateKey: ByteArray? = null
+
+    @Volatile
+    private var cachedPublicKey: ByteArray? = null
+
+    private fun addCachedEphemeralIdentity(jsch: JSch) {
         runCatching {
-            val pair = KeyPair.genKeyPair(jsch, KeyPair.RSA, 2048)
-            val prv = ByteArrayOutputStream()
-            val pub = ByteArrayOutputStream()
-            pair.writePrivateKey(prv)
-            pair.writePublicKey(pub, "remotemcp@android")
-            pair.dispose()
-            jsch.addIdentity("remotemcp-ephemeral", prv.toByteArray(), pub.toByteArray(), null)
+            var prvBytes = cachedPrivateKey
+            var pubBytes = cachedPublicKey
+            if (prvBytes == null || pubBytes == null) {
+                val pair = KeyPair.genKeyPair(jsch, KeyPair.RSA, 2048)
+                val prv = ByteArrayOutputStream()
+                val pub = ByteArrayOutputStream()
+                pair.writePrivateKey(prv)
+                pair.writePublicKey(pub, "remotemcp@android")
+                pair.dispose()
+                prvBytes = prv.toByteArray()
+                pubBytes = pub.toByteArray()
+                cachedPrivateKey = prvBytes
+                cachedPublicKey = pubBytes
+            }
+            jsch.addIdentity("remotemcp-ephemeral", prvBytes, pubBytes, null)
         }
     }
 

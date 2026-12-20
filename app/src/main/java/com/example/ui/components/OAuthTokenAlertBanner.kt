@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -75,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.OAuthTokenAlert
 import com.example.data.OAuthTokenAlertSeverity
+import com.example.security.OAuthTokenLifecycleHelper
 import com.example.ui.theme.MonoFontFamily
 
 /**
@@ -87,6 +89,8 @@ import com.example.ui.theme.MonoFontFamily
 @Composable
 fun OAuthTokenAlertBannerStack(
     alerts: List<OAuthTokenAlert>,
+    autoRefreshEnabled: Boolean = true,
+    onToggleAutoRefresh: ((Boolean) -> Unit)? = null,
     onRefreshSession: (String) -> Unit,
     onReauthenticateClient: (clientId: String, clientName: String) -> Unit,
     onOpenSecuritySessions: () -> Unit,
@@ -125,6 +129,8 @@ fun OAuthTokenAlertBannerStack(
             visibleAlerts.forEachIndexed { index, alert ->
                 OAuthTokenAlertBannerCard(
                     alert = alert,
+                    autoRefreshEnabled = autoRefreshEnabled,
+                    onToggleAutoRefresh = onToggleAutoRefresh,
                     extraAlertsCount = if (index == 0) hiddenCount else 0,
                     isStackExpanded = expandedAll,
                     showCollapseToggle = index == 0 && alerts.size > 1,
@@ -142,6 +148,8 @@ fun OAuthTokenAlertBannerStack(
 @Composable
 private fun OAuthTokenAlertBannerCard(
     alert: OAuthTokenAlert,
+    autoRefreshEnabled: Boolean,
+    onToggleAutoRefresh: ((Boolean) -> Unit)?,
     extraAlertsCount: Int,
     isStackExpanded: Boolean,
     showCollapseToggle: Boolean,
@@ -187,7 +195,7 @@ private fun OAuthTokenAlertBannerCard(
         label = "oauth_ttl_progress"
     )
 
-    val countdownText = formatTokenCountdown(alert.remainingMs)
+    val countdownText = OAuthTokenLifecycleHelper.formatDetailedCountdown(alert.remainingMs)
     val badgeTitle = if (isCritical) {
         stringResource(R.string.oauth_banner_badge_reauth)
     } else {
@@ -414,6 +422,50 @@ private fun OAuthTokenAlertBannerCard(
                             color = onContainer,
                             maxLines = 1
                         )
+                    }
+
+                    if (alert.canRefresh && onToggleAutoRefresh != null) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (autoRefreshEnabled) {
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                            } else {
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                            },
+                            border = BorderStroke(
+                                0.9.dp,
+                                if (autoRefreshEnabled) MaterialTheme.colorScheme.secondary else accent.copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onToggleAutoRefresh(!autoRefreshEnabled) }
+                                .testTag("oauth_banner_auto_refresh_${alert.alertId}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Autorenew,
+                                    contentDescription = stringResource(R.string.oauth_banner_auto_refresh_desc),
+                                    tint = if (autoRefreshEnabled) MaterialTheme.colorScheme.secondary else onContainer,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = stringResource(
+                                        if (autoRefreshEnabled) R.string.oauth_banner_auto_refresh_on
+                                        else R.string.oauth_banner_auto_refresh_off
+                                    ),
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (autoRefreshEnabled) MaterialTheme.colorScheme.secondary else onContainer,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
 
                     Spacer(Modifier.weight(1f))

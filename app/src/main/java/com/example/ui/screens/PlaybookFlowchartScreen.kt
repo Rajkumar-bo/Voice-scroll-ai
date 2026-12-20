@@ -74,8 +74,14 @@ import com.example.playbook.PlaybookTemplateGalleryStrip
 import com.example.playbook.PlaybookTemplatesBottomSheet
 import com.example.playbook.SamplePlaybooks
 import com.example.service.FloatingHolographicHudService
+import com.example.playbook.FlowchartAudioDefaults
+import com.example.playbook.FlowchartAudioEngine
+import com.example.playbook.FlowchartAudioSoundPack
+import com.example.playbook.PlaybookNodeType
+import com.example.ui.MainViewModel
 import com.example.ui.components.Emoji3DAnimated
 import com.example.ui.components.Floating3DDepthCard
+import com.example.ui.components.FlowchartAudioCustomizerCard
 import com.example.ui.components.SignalBeacon3D
 import com.example.ui.components.Text3DAnimated
 import com.example.ui.components.press3D
@@ -91,6 +97,7 @@ import java.util.Locale
 @Composable
 fun PlaybookFlowchartScreen(
     onBack: () -> Unit,
+    vm: MainViewModel? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -368,6 +375,89 @@ fun PlaybookFlowchartScreen(
                         )
                     }
                 }
+            }
+
+            // Flowchart Node Audio Sound Pack Customizer
+            item(key = "flowchart_audio_customizer") {
+                val config by AppStateRegistry.config.collectAsState()
+                FlowchartAudioCustomizerCard(
+                    currentSoundPack = config.flowchartSoundPack,
+                    audioEnabled = config.flowchartAudioEnabled,
+                    volume = config.flowchartAudioVolume,
+                    pitchMultiplier = config.flowchartAudioPitchMultiplier,
+                    nodeHapticsEnabled = config.flowchartNodeHapticsEnabled,
+                    melodicProgressionEnabled = config.flowchartMelodicProgressionEnabled,
+                    onSelectSoundPack = { pack ->
+                        if (vm != null) {
+                            vm.updateFlowchartSoundPack(pack)
+                        } else {
+                            AppStateRegistry.updateConfig(config.copy(flowchartSoundPack = pack))
+                        }
+                    },
+                    onToggleAudio = { enabled ->
+                        if (vm != null) {
+                            vm.toggleFlowchartAudio(enabled)
+                        } else {
+                            AppStateRegistry.updateConfig(config.copy(flowchartAudioEnabled = enabled))
+                        }
+                    },
+                    onUpdateVolume = { vol ->
+                        if (vm != null) {
+                            vm.updateFlowchartAudioVolume(vol)
+                        } else {
+                            AppStateRegistry.updateConfig(config.copy(flowchartAudioVolume = vol))
+                        }
+                    },
+                    onUpdatePitchMultiplier = { mult ->
+                        if (vm != null) {
+                            vm.updateFlowchartAudioPitchMultiplier(mult)
+                        } else {
+                            AppStateRegistry.updateConfig(config.copy(flowchartAudioPitchMultiplier = mult))
+                        }
+                    },
+                    onToggleNodeHaptics = { hap ->
+                        if (vm != null) {
+                            vm.toggleFlowchartNodeHaptics(hap)
+                        } else {
+                            AppStateRegistry.updateConfig(config.copy(flowchartNodeHapticsEnabled = hap))
+                        }
+                    },
+                    onToggleMelodicProgression = { mel ->
+                        if (vm != null) {
+                            vm.toggleFlowchartMelodicProgression(mel)
+                        } else {
+                            AppStateRegistry.updateConfig(config.copy(flowchartMelodicProgressionEnabled = mel))
+                        }
+                    },
+                    onResetDefaults = {
+                        if (vm != null) {
+                            vm.resetFlowchartAudioDefaults()
+                        } else {
+                            AppStateRegistry.updateConfig(
+                                config.copy(
+                                    flowchartSoundPack = FlowchartAudioSoundPack.CYBER_SYNTH,
+                                    flowchartAudioEnabled = true,
+                                    flowchartAudioVolume = FlowchartAudioDefaults.DEFAULT_VOLUME,
+                                    flowchartAudioPitchMultiplier = FlowchartAudioDefaults.DEFAULT_PITCH_MULTIPLIER,
+                                    flowchartNodeHapticsEnabled = true,
+                                    flowchartMelodicProgressionEnabled = true
+                                )
+                            )
+                        }
+                    },
+                    onAuditionPack = { pack ->
+                        if (vm != null) {
+                            vm.auditionFlowchartSoundPack(pack, selectedNode?.type ?: PlaybookNodeType.TAP_ELEMENT)
+                        } else {
+                            FlowchartAudioEngine.auditionSoundPack(
+                                context = context,
+                                pack = pack,
+                                nodeType = selectedNode?.type ?: PlaybookNodeType.TAP_ELEMENT,
+                                config = config.toFlowchartAudioConfig().copy(soundPack = pack)
+                            )
+                        }
+                    }
+                )
             }
             // Selected node details card
             selectedNode?.let { node ->

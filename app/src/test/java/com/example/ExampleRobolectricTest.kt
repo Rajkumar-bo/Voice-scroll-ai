@@ -1386,4 +1386,571 @@ class ExampleRobolectricTest {
     assertEquals(2, state.stepStatuses.first().resolvedStrokes().size)
     assertEquals(1, com.example.data.AppStateRegistry.gestureMacroRunHistory.value.size)
   }
+
+  @Test
+  fun `verify OAuth 2_1 token lifecycle snapshot countdown timer formatting and lead window detection`() {
+    val now = 1_700_000_000_000L
+    val session = com.example.data.OAuthAuthorizedClient(
+      sessionId = "session_countdown_test",
+      clientId = "claude_desktop",
+      clientName = "Claude Desktop",
+      accessToken = "arc_at_test_abcdef123456",
+      refreshToken = "arc_rt_test_refresh123456",
+      tokenFingerprint = "arc_at_••••123456",
+      grantedAtMs = now - 50 * 60_000L,
+      expiresAtMs = now + 10 * 60_000L, // 10 minutes left
+      grantedScopes = setOf(com.example.data.OAuthScope.TOOLS_READ, com.example.data.OAuthScope.OFFLINE_ACCESS)
+    )
+    val policy = com.example.data.OAuthSecurityPolicy(
+      accessTokenTtlMinutes = 60,
+      autoRotateExpiringTokens = true,
+      rotationLeadMinutes = 15 // 15m lead window > 10m remaining -> inside lead window
+    )
+
+    val snapshot = com.example.security.OAuthTokenLifecycleHelper.computeSnapshot(
+      session = session,
+      policy = policy,
+      nowMs = now
+    )
+
+    assertEquals(60 * 60_000L, snapshot.totalTtlMs)
+    assertEquals(10 * 60_000L, snapshot.remainingMs)
+    assertEquals(15 * 60_000L, snapshot.leadWindowMs)
+    org.junit.Assert.assertTrue("Should be inside lead window", snapshot.isInsideLeadWindow)
+    org.junit.Assert.assertTrue("Auto-refresh should be armed", snapshot.autoRefreshArmed)
+    org.junit.Assert.assertTrue("Should be in warning window", snapshot.isInWarningWindow)
+    org.junit.Assert.assertFalse("Should not be expired", snapshot.isExpired)
+
+    // Verify detailed timer formatting down to seconds
+    assertEquals("00:00", com.example.security.OAuthTokenLifecycleHelper.formatDetailedCountdown(0L))
+    assertEquals("01:30", com.example.security.OAuthTokenLifecycleHelper.formatDetailedCountdown(90_000L))
+    assertEquals("10:00", com.example.security.OAuthTokenLifecycleHelper.formatDetailedCountdown(10 * 60_000L))
+    assertEquals("01:05:42", com.example.security.OAuthTokenLifecycleHelper.formatDetailedCountdown(3_942_000L))
+
+    // Tracked session selection picks earliest expiration
+    val laterSession = session.copy(
+      sessionId = "session_later",
+      expiresAtMs = now + 45 * 60_000L
+    )
+    val picked = com.example.security.OAuthTokenLifecycleHelper.selectTrackedSession(
+      listOf(laterSession, session)
+    )
+    assertEquals("session_countdown_test", picked?.sessionId)
+  }
+
+  @Test
+  fun `verify OAuthManager autoRotateExpiringSessions respects policy toggle and rotates within lead window`() {
+    val now = 1_700_000_000_000L
+    com.example.security.OAuthManager.revokeAllSessions()
+
+    val shortSession = com.example.data.OAuthAuthorizedClient(
+      sessionId = "session_auto_rot_check",
+      clientId = "claude_connector",
+      clientName = "Claude.ai Connector",
+      accessToken = "arc_at_existing_token_xyz123",
+      refreshToken = "arc_rt_existing_refresh_xyz123",
+      tokenFingerprint = "arc_at_••••xyz123",
+      grantedAtMs = now - 52 * 60_000L,
+      expiresAtMs = now + 8 * 60_000L, // 8 minutes remaining
+      grantedScopes = setOf(com.example.data.OAuthScope.TOOLS_READ, com.example.data.OAuthScope.OFFLINE_ACCESS)
+    )
+
+    // Load active session into OAuthManager
+    com.example.security.OAuthManager.loadPersistedSessions(listOf(shortSession))
+    org.junit.Assert.assertTrue(com.example.security.OAuthManager.getActiveSessions().isNotEmpty())
+
+    // 1. When auto-refresh is disabled in policy -> does NOT rotate
+    com.example.data.AppStateRegistry.updateConfig(
+      com.example.data.AppStateRegistry.config.value.let { cfg ->
+        cfg.copy(oauthSecurity = cfg.oauthSecurity.copy(autoRotateExpiringTokens = false, rotationLeadMinutes = 15))
+      }
+    )
+    val rotatedWhenOff = com.example.security.OAuthManager.autoRotateExpiringSessions(nowMs = now)
+    assertEquals(0, rotatedWhenOff)
+
+    // 2. When auto-refresh is enabled and remaining time is inside lead window -> rotates immediately
+    com.example.data.AppStateRegistry.updateConfig(
+      com.example.data.AppStateRegistry.config.value.let { cfg ->
+        cfg.copy(oauthSecurity = cfg.oauthSecurity.copy(autoRotateExpiringTokens = true, rotationLeadMinutes = 15))
+      }
+    )
+    val rotatedWhenOn = com.example.security.OAuthManager.autoRotateExpiringSessions(nowMs = now)
+    assertEquals(1, rotatedWhenOn)
+
+    val activeSessions = com.example.security.OAuthManager.getActiveSessions()
+    assertEquals(1, activeSessions.size)
+    val refreshed = activeSessions.first()
+    assertEquals("session_auto_rot_check", refreshed.sessionId)
+    assertEquals(now, refreshed.grantedAtMs)
+    assertEquals(now + 60 * 60_000L, refreshed.expiresAtMs)
+    org.junit.Assert.assertNotEquals("arc_at_existing_token_xyz123", refreshed.accessToken)
+
+    // Cleanup
+    com.example.security.OAuthManager.revokeAllSessions()
+  }
+
+  @Test
+  fun `verify OAuthTokenCountdownCard renders live timer progress bar and auto-refresh controls`() {
+    val now = 1_700_000_000_000L
+    val session = com.example.data.OAuthAuthorizedClient(
+      sessionId = "session_ui_countdown",
+      clientId = "claude_ui_client",
+      clientName = "Claude AI UI",
+      accessToken = "arc_at_ui_test_123456",
+      refreshToken = "arc_rt_ui_test_123456",
+      tokenFingerprint = "arc_at_••••123456",
+      grantedAtMs = now - 45 * 60_000L,
+      expiresAtMs = now + 15 * 60_000L,
+      grantedScopes = setOf(com.example.data.OAuthScope.TOOLS_READ, com.example.data.OAuthScope.OFFLINE_ACCESS)
+    )
+    var autoRefreshToggled: Boolean? = null
+    var leadMinutesUpdated: Int? = null
+    var refreshedSessionId: String? = null
+    var demoExpiryTriggered = false
+
+    composeTestRule.setContent {
+      com.example.ui.theme.RemoteMcpTheme {
+        Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
+          com.example.ui.components.OAuthTokenCountdownCard(
+            activeSessions = listOf(session),
+            policy = com.example.data.OAuthSecurityPolicy(
+              autoRotateExpiringTokens = true,
+              rotationLeadMinutes = 15
+            ),
+            onToggleAutoRefresh = { autoRefreshToggled = it },
+            onSelectLeadMinutes = { leadMinutesUpdated = it },
+            onRefreshSession = { refreshedSessionId = it },
+            onTriggerDemoExpiry = { demoExpiryTriggered = true },
+            nowMsOverride = now
+          )
+        }
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("oauth_token_countdown_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("oauth_countdown_timer_text").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("oauth_countdown_status_badge").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("oauth_countdown_progress_bar").assertIsDisplayed()
+
+    // Test Toggling Auto-Refresh Switch
+    composeTestRule.onNodeWithTag("oauth_auto_refresh_toggle")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(false, autoRefreshToggled)
+
+    // Test Selecting Lead Window Chip (30m)
+    composeTestRule.onNodeWithTag("oauth_countdown_lead_30")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(30, leadMinutesUpdated)
+
+    // Test Refresh Now Button
+    composeTestRule.onNodeWithTag("oauth_countdown_refresh_now")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+    assertEquals("session_ui_countdown", refreshedSessionId)
+
+    // Test Demo 90s TTL Button
+    composeTestRule.onNodeWithTag("oauth_countdown_demo_ttl")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+    org.junit.Assert.assertTrue(demoExpiryTriggered)
+  }
+
+  @Test
+  fun `verify OAuthTokenAlertBannerStack renders detailed countdown and quick auto-refresh toggle`() {
+    val alert = com.example.data.OAuthTokenAlert(
+      alertId = "session_alert_test",
+      sessionId = "session_alert_test",
+      clientId = "claude_alert_client",
+      clientName = "Claude Alert Client",
+      tokenFingerprint = "arc_at_••••789012",
+      severity = com.example.data.OAuthTokenAlertSeverity.EXPIRING_SOON,
+      reason = "OAuth 2.1 access token nearing expiration. Refresh now to keep AI clients connected.",
+      expiresAtMs = System.currentTimeMillis() + 90_000L,
+      remainingMs = 90_000L,
+      totalTtlMs = 600_000L,
+      canRefresh = true,
+      canReissueLocally = true
+    )
+    var autoRefreshToggled: Boolean? = null
+    var refreshClickedSessionId: String? = null
+
+    composeTestRule.setContent {
+      com.example.ui.theme.RemoteMcpTheme {
+        Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
+          com.example.ui.components.OAuthTokenAlertBannerStack(
+            alerts = listOf(alert),
+            autoRefreshEnabled = true,
+            onToggleAutoRefresh = { autoRefreshToggled = it },
+            onRefreshSession = { refreshClickedSessionId = it },
+            onReauthenticateClient = { _, _ -> },
+            onOpenSecuritySessions = {},
+            onDismissAlert = {}
+          )
+        }
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("oauth_token_alert_banner_stack").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("oauth_token_banner_session_alert_test").assertIsDisplayed()
+
+    // Quick auto-refresh toggle pill on the alert banner
+    composeTestRule.onNodeWithTag("oauth_banner_auto_refresh_session_alert_test")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(false, autoRefreshToggled)
+
+    // Refresh action button
+    composeTestRule.onNodeWithTag("oauth_banner_refresh_session_alert_test")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+    assertEquals("session_alert_test", refreshClickedSessionId)
+  }
+
+  @Test
+  fun `verify all flowchart sound packs synthesize non-empty audio within 16-bit PCM bounds and handle muted`() {
+    val nodeTypes = com.example.playbook.PlaybookNodeType.entries
+
+    for (pack in com.example.playbook.FlowchartAudioSoundPack.entries) {
+      for (nodeType in nodeTypes) {
+        val pcm = com.example.playbook.FlowchartAudioEngine.synthesizeNodeSound(
+          pack = pack,
+          nodeType = nodeType,
+          stepIndex = 1,
+          totalSteps = 4,
+          volume = 0.85f,
+          pitchMultiplier = 1.0f,
+          melodicProgression = true
+        )
+
+        if (pack == com.example.playbook.FlowchartAudioSoundPack.MUTED) {
+          assertEquals("MUTED sound pack must produce 0 samples", 0, pcm.size)
+        } else {
+          org.junit.Assert.assertTrue(
+            "Pack ${pack.name} on ${nodeType.name} must produce non-empty PCM samples",
+            pcm.isNotEmpty()
+          )
+
+          // Verify all samples are valid 16-bit PCM amplitudes
+          var maxAmp = 0
+          for (sample in pcm) {
+            val absAmp = kotlin.math.abs(sample.toInt())
+            if (absAmp > maxAmp) maxAmp = absAmp
+          }
+          org.junit.Assert.assertTrue(
+            "Pack ${pack.name} peak amplitude must be audible (>100)",
+            maxAmp > 100
+          )
+        }
+      }
+    }
+
+    // Verify volume scaling: lower volume produces smaller peak amplitude
+    val pcmLow = com.example.playbook.FlowchartAudioEngine.synthesizeNodeSound(
+      pack = com.example.playbook.FlowchartAudioSoundPack.CYBER_SYNTH,
+      nodeType = com.example.playbook.PlaybookNodeType.TAP_ELEMENT,
+      volume = 0.15f
+    )
+    val pcmHigh = com.example.playbook.FlowchartAudioEngine.synthesizeNodeSound(
+      pack = com.example.playbook.FlowchartAudioSoundPack.CYBER_SYNTH,
+      nodeType = com.example.playbook.PlaybookNodeType.TAP_ELEMENT,
+      volume = 1.00f
+    )
+    val maxLow = pcmLow.maxOfOrNull { kotlin.math.abs(it.toInt()) } ?: 0
+    val maxHigh = pcmHigh.maxOfOrNull { kotlin.math.abs(it.toInt()) } ?: 0
+    org.junit.Assert.assertTrue("High volume ($maxHigh) must exceed low volume ($maxLow)", maxHigh > maxLow)
+  }
+
+  @Test
+  fun `verify flowchart audio settings persistence in SettingsRepository and ServerConfig`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = com.example.data.SettingsRepository(context)
+
+    // Save customized flowchart audio settings
+    repo.saveFlowchartAudioSettings(
+      soundPack = com.example.playbook.FlowchartAudioSoundPack.ORGANIC_MARIMBA,
+      enabled = true,
+      volume = 0.72f,
+      pitchMultiplier = 1.25f,
+      hapticsEnabled = false,
+      melodicProgressionEnabled = false
+    )
+
+    val updatedConfig = repo.configFlow.first()
+    assertEquals(com.example.playbook.FlowchartAudioSoundPack.ORGANIC_MARIMBA, updatedConfig.flowchartSoundPack)
+    assertEquals(true, updatedConfig.flowchartAudioEnabled)
+    assertEquals(0.72f, updatedConfig.flowchartAudioVolume, 0.01f)
+    assertEquals(1.25f, updatedConfig.flowchartAudioPitchMultiplier, 0.01f)
+    assertEquals(false, updatedConfig.flowchartNodeHapticsEnabled)
+    assertEquals(false, updatedConfig.flowchartMelodicProgressionEnabled)
+
+    // Verify toFlowchartAudioConfig converter
+    val audioCfg = updatedConfig.toFlowchartAudioConfig()
+    assertEquals(com.example.playbook.FlowchartAudioSoundPack.ORGANIC_MARIMBA, audioCfg.soundPack)
+    org.junit.Assert.assertTrue(audioCfg.isEffectivelyAudible)
+    assertEquals(false, audioCfg.hapticsEnabled)
+    assertEquals(false, audioCfg.melodicProgressionEnabled)
+  }
+
+  @Test
+  fun `verify FlowchartAudioCustomizerCard UI interaction and sound pack selection`() {
+    var selectedPack by mutableStateOf(com.example.playbook.FlowchartAudioSoundPack.CYBER_SYNTH)
+    var audioToggled: Boolean? = null
+    var auditionedPack: com.example.playbook.FlowchartAudioSoundPack? = null
+    var volumeUpdated: Float? = null
+    var pitchUpdated: Float? = null
+
+    composeTestRule.setContent {
+      com.example.ui.theme.RemoteMcpTheme {
+        Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
+          com.example.ui.components.FlowchartAudioCustomizerCard(
+            currentSoundPack = selectedPack,
+            audioEnabled = true,
+            volume = 0.85f,
+            pitchMultiplier = 1.00f,
+            nodeHapticsEnabled = true,
+            melodicProgressionEnabled = true,
+            onSelectSoundPack = { selectedPack = it },
+            onToggleAudio = { audioToggled = it },
+            onUpdateVolume = { volumeUpdated = it },
+            onUpdatePitchMultiplier = { pitchUpdated = it },
+            onToggleNodeHaptics = {},
+            onToggleMelodicProgression = {},
+            onResetDefaults = {},
+            onAuditionPack = { auditionedPack = it }
+          )
+        }
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("flowchart_audio_customizer_card").assertIsDisplayed()
+
+    // Test Selecting Arcade 8-Bit pack chip
+    composeTestRule.onNodeWithTag("sound_pack_arcade_8bit")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(com.example.playbook.FlowchartAudioSoundPack.ARCADE_8BIT, selectedPack)
+
+    // Test Audition Active Sound Pack Button
+    composeTestRule.onNodeWithTag("audition_active_sound_pack_btn")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(com.example.playbook.FlowchartAudioSoundPack.ARCADE_8BIT, auditionedPack)
+
+    // Test Master Audio Switch
+    composeTestRule.onNodeWithTag("flowchart_audio_master_switch")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(false, audioToggled)
+
+    // Test Expand Tuning Controls & Preset Clicking
+    composeTestRule.onNodeWithTag("toggle_audio_tuning_btn")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("volume_preset_60%")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(0.60f, volumeUpdated ?: 0f, 0.05f)
+
+    composeTestRule.onNodeWithTag("pitch_preset_Bright")
+      .performScrollTo()
+      .performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(1.25f, pitchUpdated ?: 0f, 0.05f)
+  }
+
+  private fun sendRawHttpRequest(port: Int, rawRequest: String, readFullUntilClose: Boolean = false): String {
+    java.net.Socket().use { socket ->
+      socket.soTimeout = 2_500
+      socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 2_000)
+      socket.getOutputStream().apply {
+        write(rawRequest.toByteArray(Charsets.UTF_8))
+        flush()
+      }
+      val input = socket.getInputStream()
+      if (readFullUntilClose) {
+        return input.bufferedReader(Charsets.UTF_8).readText()
+      }
+      val buf = ByteArray(16 * 1024)
+      val out = java.io.ByteArrayOutputStream()
+      val firstRead = input.read(buf)
+      if (firstRead > 0) {
+        out.write(buf, 0, firstRead)
+      }
+      // Also drain any immediately buffered bytes (e.g., headers + JSON split across packets).
+      while (input.available() > 0) {
+        val n = input.read(buf)
+        if (n <= 0) break
+        out.write(buf, 0, n)
+      }
+      return out.toString("UTF-8")
+    }
+  }
+
+  @Test
+  fun `verify McpHttpServer handles Gemini Streamable HTTP probes and reverse proxy headers without hanging`() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+    val prevConfig = com.example.data.AppStateRegistry.config.value
+    val prevStats = com.example.data.AppStateRegistry.runtimeStats.value
+
+    val testTunnelUrl = "https://demo-gem.a.free.pinggy.link"
+    com.example.data.AppStateRegistry.updateConfig(
+      prevConfig.copy(
+        authMode = com.example.data.AuthMode.OPEN_LAN,
+        tunnelMode = com.example.data.TunnelMode.BUILT_IN_HTTPS
+      )
+    )
+    com.example.data.AppStateRegistry.updateRuntimeStats {
+      it.copy(liveTunnelUrl = testTunnelUrl, tunnelStatus = com.example.data.TunnelStatus.CONNECTED)
+    }
+
+    val server = com.example.mcp.McpHttpServer(
+      rpcHandler = com.example.mcp.McpJsonRpcHandler(com.example.mcp.McpToolExecutor(context)),
+      appContext = context
+    )
+    try {
+      val bound = server.start(port = 0, bindAllInterfaces = false).getOrThrow()
+      val port = bound.port
+
+      // 1. GET /mcp with Accept: application/json, text/event-stream MUST return 200 JSON immediately (no SSE hang!)
+      val getMixedResp = sendRawHttpRequest(
+        port = port,
+        rawRequest = "GET /mcp HTTP/1.1\r\n" +
+          "Host: demo-gem.a.free.pinggy.link\r\n" +
+          "Accept: application/json, text/event-stream\r\n" +
+          "User-Agent: Gemini-MCP-Client/1.0\r\n\r\n",
+        readFullUntilClose = true
+      )
+      org.junit.Assert.assertTrue(
+        "Expected HTTP 200 OK for GET /mcp mixed Accept, got: $getMixedResp",
+        getMixedResp.startsWith("HTTP/1.1 200 OK")
+      )
+      org.junit.Assert.assertTrue(
+        "Expected JSON Content-Type for GET /mcp mixed Accept, got: $getMixedResp",
+        getMixedResp.contains("Content-Type: application/json", ignoreCase = true)
+      )
+      org.junit.Assert.assertTrue(
+        "Expected Connection: close for Pinggy host, got: $getMixedResp",
+        getMixedResp.contains("Connection: close", ignoreCase = true)
+      )
+      val mixedBody = getMixedResp.substringAfter("\r\n\r\n")
+      assertEquals(
+        "$testTunnelUrl/mcp",
+        org.json.JSONObject(mixedBody).getString("endpoint")
+      )
+
+      // 2. localhost.run host MUST also return Connection: close and honor X-Forwarded-For proxy guard
+      val lhrResp = sendRawHttpRequest(
+        port = port,
+        rawRequest = "GET /mcp HTTP/1.1\r\n" +
+          "Host: 127.0.0.1:$port\r\n" +
+          "X-Forwarded-For: 203.0.113.42\r\n" +
+          "Accept: */*\r\n\r\n",
+        readFullUntilClose = true
+      )
+      org.junit.Assert.assertTrue(lhrResp.startsWith("HTTP/1.1 200 OK"))
+      org.junit.Assert.assertTrue(lhrResp.contains("Connection: close", ignoreCase = true))
+      val lhrBody = lhrResp.substringAfter("\r\n\r\n")
+      assertEquals(
+        "$testTunnelUrl/mcp",
+        org.json.JSONObject(lhrBody).getString("endpoint")
+      )
+
+      // 3. OPTIONS /mcp MUST allow X-Pinggy-No-Screen header for browser-based probes
+      val optResp = sendRawHttpRequest(
+        port = port,
+        rawRequest = "OPTIONS /mcp HTTP/1.1\r\n" +
+          "Host: abcd1234.lhr.life\r\n" +
+          "Origin: https://gemini.google.com\r\n\r\n",
+        readFullUntilClose = true
+      )
+      org.junit.Assert.assertTrue(optResp.startsWith("HTTP/1.1 204 No Content"))
+      org.junit.Assert.assertTrue(optResp.contains("X-Pinggy-No-Screen", ignoreCase = true))
+      org.junit.Assert.assertTrue(optResp.contains("Connection: close", ignoreCase = true))
+
+      // 4. POST /mcp initialize -> 200 JSON, notifications/initialized -> 202 empty, tools/list -> Gemini-clean schemas
+      val initBody = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"gemini","version":"1.0"}}}"""
+      val initResp = sendRawHttpRequest(
+        port = port,
+        rawRequest = "POST /mcp HTTP/1.1\r\n" +
+          "Host: demo-gem.a.free.pinggy.link\r\n" +
+          "Content-Type: application/json\r\n" +
+          "Accept: application/json, text/event-stream\r\n" +
+          "Content-Length: ${initBody.toByteArray(Charsets.UTF_8).size}\r\n\r\n" +
+          initBody,
+        readFullUntilClose = true
+      )
+      org.junit.Assert.assertTrue(initResp.startsWith("HTTP/1.1 200 OK"))
+      org.junit.Assert.assertTrue(initResp.contains("\"serverInfo\""))
+
+      val notifBody = """{"jsonrpc":"2.0","method":"notifications/initialized"}"""
+      val notifResp = sendRawHttpRequest(
+        port = port,
+        rawRequest = "POST /mcp HTTP/1.1\r\n" +
+          "Host: demo-gem.a.free.pinggy.link\r\n" +
+          "Content-Type: application/json\r\n" +
+          "Content-Length: ${notifBody.toByteArray(Charsets.UTF_8).size}\r\n\r\n" +
+          notifBody,
+        readFullUntilClose = true
+      )
+      org.junit.Assert.assertTrue(notifResp.startsWith("HTTP/1.1 202 Accepted"))
+
+      val listBody = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}"""
+      val listResp = sendRawHttpRequest(
+        port = port,
+        rawRequest = "POST /mcp HTTP/1.1\r\n" +
+          "Host: demo-gem.a.free.pinggy.link\r\n" +
+          "Content-Type: application/json\r\n" +
+          "Accept: application/json, text/event-stream\r\n" +
+          "Content-Length: ${listBody.toByteArray(Charsets.UTF_8).size}\r\n\r\n" +
+          listBody,
+        readFullUntilClose = true
+      )
+      org.junit.Assert.assertTrue(listResp.startsWith("HTTP/1.1 200 OK"))
+      org.junit.Assert.assertFalse(
+        "Gemini rejects additionalProperties in tool schemas",
+        listResp.contains("\"additionalProperties\"")
+      )
+      org.junit.Assert.assertFalse(
+        "Gemini rejects \$schema in tool schemas",
+        listResp.contains("\"\$schema\"")
+      )
+
+      // 5. GET /mcp with Accept: text/event-stream ONLY opens Streamable HTTP SSE with ': connected' (no legacy event: endpoint)
+      val sseResp = sendRawHttpRequest(
+        port = port,
+        rawRequest = "GET /mcp HTTP/1.1\r\n" +
+          "Host: demo-gem.a.free.pinggy.link\r\n" +
+          "Accept: text/event-stream\r\n\r\n",
+        readFullUntilClose = false
+      )
+      org.junit.Assert.assertTrue(sseResp.startsWith("HTTP/1.1 200 OK"))
+      org.junit.Assert.assertTrue(sseResp.contains("Content-Type: text/event-stream", ignoreCase = true))
+      org.junit.Assert.assertTrue(sseResp.contains(": connected"))
+      org.junit.Assert.assertFalse(
+        "Streamable HTTP GET /mcp must not emit legacy event: endpoint",
+        sseResp.contains("event: endpoint")
+      )
+    } finally {
+      server.stop()
+      com.example.data.AppStateRegistry.updateConfig(prevConfig)
+      com.example.data.AppStateRegistry.updateRuntimeStats { prevStats }
+    }
+  }
 }

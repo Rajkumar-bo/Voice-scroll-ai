@@ -689,6 +689,8 @@ private fun RemoteMcpAppShell(
                 Column(modifier = Modifier.weight(1f).fillMaxSize()) {
                     OAuthTokenAlertBannerStack(
                         alerts = oauthTokenAlerts,
+                        autoRefreshEnabled = config.oauthSecurity.autoRotateExpiringTokens,
+                        onToggleAutoRefresh = vm::toggleOAuthAutoRefresh,
                         onRefreshSession = vm::refreshOAuthSession,
                         onReauthenticateClient = vm::reauthenticateOAuthClient,
                         onOpenSecuritySessions = vm::openSecuritySessionsTab,
@@ -791,7 +793,8 @@ private fun RemoteMcpAppShell(
                                 )
 
                                 AppDestination.PLAYBOOK_FLOWCHART -> PlaybookFlowchartScreen(
-                                    onBack = { vm.selectDestination(AppDestination.CONTROL) }
+                                    onBack = { vm.selectDestination(AppDestination.CONTROL) },
+                                    vm = vm
                                 )
 
                                 AppDestination.SPATIAL_3D_DASHBOARD -> Spatial3DDashboardDestinationBranch(

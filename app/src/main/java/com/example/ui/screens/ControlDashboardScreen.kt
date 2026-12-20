@@ -103,6 +103,7 @@ import com.example.data.GestureMacro
 import com.example.data.GestureMacroPlaybackState
 import com.example.data.GestureMacroRunRecord
 import com.example.data.GlassmorphismStyle
+import com.example.data.OAuthAuthorizedClient
 import com.example.data.OAuthPendingApproval
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
@@ -124,6 +125,7 @@ import com.example.service.IndexedUiNode
 import com.example.service.ScreenSnapshot
 import com.example.service.FloatingHolographicHudService
 import com.example.service.VoiceMacroUiState
+import com.example.security.OAuthTokenLifecycleHelper
 import com.example.shizuku.ShizukuBridgeState
 import com.example.ui.components.Accessibility3DActionGrid
 import com.example.ui.components.AutonomousWorkflowCard
@@ -136,6 +138,7 @@ import com.example.ui.components.Icon3DAnimated
 import com.example.ui.components.LiveTunnelStatusCard
 import com.example.ui.components.MacroStatisticsDashboardCard
 import com.example.ui.components.McpCore3DOrb
+import com.example.ui.components.OAuthTokenCountdownCard
 import com.example.ui.components.PhoneSearchAccessCard
 import com.example.ui.components.PlaybookQuickLauncherCard
 import com.example.ui.components.ShizukuAdbBridgeCard
@@ -322,6 +325,14 @@ fun ControlDashboardScreen(
     onSelectThemeMode: (AppThemeMode) -> Unit = {},
     onSelectGlassStyle: (GlassmorphismStyle) -> Unit = {},
     onResetThemeAndGlass: () -> Unit = {},
+    authorizedClients: List<OAuthAuthorizedClient> = emptyList(),
+    lastOAuthAutoRefreshAtMs: Long? = null,
+    onToggleOAuthAutoRefresh: (Boolean) -> Unit = {},
+    onSelectOAuthLeadMinutes: (Int) -> Unit = {},
+    onRefreshOAuthSession: (String) -> Unit = {},
+    onRotateOAuthSession: (String) -> Unit = {},
+    onTriggerExpiringTokenPreview: () -> Unit = {},
+    onOpenSecuritySessions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -330,6 +341,7 @@ fun ControlDashboardScreen(
     val allCollapsibleKeys = remember {
         listOf(
             "server_power_hero",
+            "oauth_token_countdown",
             "live_tunnel_status",
             "shizuku_adb_bridge",
             "ws_turbo_monitor",
@@ -349,7 +361,7 @@ fun ControlDashboardScreen(
         )
     }
     var expandedKeysCsv by rememberSaveable {
-        mutableStateOf("server_power_hero,live_tunnel_status,accessibility_3d_grid,playbook_flowcharts")
+        mutableStateOf("server_power_hero,oauth_token_countdown,live_tunnel_status,accessibility_3d_grid,playbook_flowcharts")
     }
     val expandedCardKeys = remember(expandedKeysCsv) {
         expandedKeysCsv.split(",").filter { it.isNotBlank() }.toSet()
@@ -375,7 +387,14 @@ fun ControlDashboardScreen(
             allExpanded = allExpanded,
             onCopyUrl = {
                 copyText(context, "Universal MCP URL", universalUrl)
-                Toast.makeText(context, context.getString(R.string.universal_mcp_copied_toast), Toast.LENGTH_SHORT).show()
+                val isLiveHttps = config.hasPublicHttpsUrl(stats.liveTunnelUrl)
+                val toastRes = if (isLiveHttps) R.string.universal_mcp_copied_toast
+                    else R.string.universal_mcp_copied_local_warning_toast
+                Toast.makeText(
+                    context,
+                    context.getString(toastRes),
+                    if (isLiveHttps) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                ).show()
             },
             onToggleServer = onToggleServer,
             onToggleExpandAll = {
@@ -501,6 +520,45 @@ fun ControlDashboardScreen(
 
             item(key = "metrics_strip") {
                 MetricsStrip(stats = stats, config = config)
+            }
+
+            item(key = "oauth_token_countdown") {
+                val trackedSession = remember(authorizedClients) {
+                    OAuthTokenLifecycleHelper.selectTrackedSession(authorizedClients)
+                }
+                val countdownBadge = when {
+                    trackedSession != null -> {
+                        val rem = (trackedSession.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                        OAuthTokenLifecycleHelper.formatDetailedCountdown(rem)
+                    }
+                    config.oauthSecurity.autoRotateExpiringTokens -> "AUTO ON"
+                    else -> "MANUAL"
+                }
+                val badgeColor = when {
+                    trackedSession != null -> MaterialTheme.colorScheme.secondary
+                    config.oauthSecurity.autoRotateExpiringTokens -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                CollapsibleDashboardCard(
+                    cardKey = "oauth_token_countdown",
+                    title = stringResource(R.string.oauth_countdown_title),
+                    badgeText = countdownBadge,
+                    badgeColor = badgeColor,
+                    isExpanded = "oauth_token_countdown" in expandedCardKeys,
+                    onToggle = { toggleCard("oauth_token_countdown") }
+                ) {
+                    OAuthTokenCountdownCard(
+                        activeSessions = authorizedClients,
+                        policy = config.oauthSecurity,
+                        onToggleAutoRefresh = onToggleOAuthAutoRefresh,
+                        onSelectLeadMinutes = onSelectOAuthLeadMinutes,
+                        onRefreshSession = onRefreshOAuthSession,
+                        onRotateSession = onRotateOAuthSession,
+                        onTriggerDemoExpiry = onTriggerExpiringTokenPreview,
+                        onOpenSecuritySessions = onOpenSecuritySessions,
+                        lastAutoRefreshAtMs = lastOAuthAutoRefreshAtMs
+                    )
+                }
             }
 
             item(key = "live_tunnel_status") {
@@ -1011,7 +1069,14 @@ private fun PinnedHeroStatusBar(
                 verticalArrangement = Arrangement.Center
             ) {
                 Text(
-                    text = if (isHttps) "LIVE HTTPS • TAP TO COPY MCP URL" else if (stats.isRunning) "SERVER LIVE • TAP TO COPY URL" else "STANDBY • TAP TO COPY URL",
+                    text = when {
+                        isHttps -> "LIVE HTTPS • TAP TO COPY MCP URL"
+                        stats.tunnelStatus == TunnelStatus.CONNECTING ->
+                            stringResource(R.string.dashboard_pinned_connecting_label)
+                        stats.isRunning ->
+                            stringResource(R.string.dashboard_pinned_local_only_label)
+                        else -> "STANDBY • TAP TO COPY URL"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 9.5.sp,
                     color = dotColor,

@@ -84,6 +84,7 @@ import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
 import com.example.security.TokenVaultStatus
 import com.example.ui.components.AnimatedContent3D
+import com.example.ui.components.OAuthTokenCountdownCard
 import com.example.ui.components.SecurityShield3DPrism
 import com.example.ui.components.floating3D
 import com.example.ui.components.press3D
@@ -130,6 +131,13 @@ fun SecurityAndTokensScreen(
     onRevokeAllSessions: () -> Unit,
     onToggleDefaultScope: (OAuthScope) -> Unit,
     onUpdatePolicy: ((OAuthSecurityPolicy) -> OAuthSecurityPolicy) -> Unit,
+    onToggleAutoRefresh: (Boolean) -> Unit = { checked ->
+        onUpdatePolicy { it.copy(autoRotateExpiringTokens = checked) }
+    },
+    onSelectLeadMinutes: (Int) -> Unit = { mins ->
+        onUpdatePolicy { it.copy(rotationLeadMinutes = mins.coerceIn(5, 60)) }
+    },
+    lastAutoRefreshAtMs: Long? = null,
     onDismissOneTimeSecret: () -> Unit,
     onDismissFeedback: () -> Unit,
     onOpenConnectorDiagnostics: () -> Unit = {},
@@ -260,12 +268,16 @@ fun SecurityAndTokensScreen(
                     else -> ActiveSessionsTab(
                         activeSessions = activeSessions,
                         pendingApprovals = pendingApprovals,
+                        policy = config.oauthSecurity,
+                        lastAutoRefreshAtMs = lastAutoRefreshAtMs,
                         onApproveOAuth = onApproveOAuth,
                         onDenyOAuth = onDenyOAuth,
                         onTriggerDemoApproval = onTriggerDemoApproval,
                         onTriggerExpiringTokenPreview = onTriggerExpiringTokenPreview,
                         onRefreshSession = onRefreshSession,
                         onRotateSessionToken = onRotateSessionToken,
+                        onToggleAutoRefresh = onToggleAutoRefresh,
+                        onSelectLeadMinutes = onSelectLeadMinutes,
                         onRevokeSession = onRevokeSession,
                         onRequestRevokeAll = { showRevokeAllConfirm = true }
                     )
@@ -1042,12 +1054,16 @@ private fun ScopesAndPolicyTab(
 private fun ActiveSessionsTab(
     activeSessions: List<OAuthAuthorizedClient>,
     pendingApprovals: List<OAuthPendingApproval>,
+    policy: OAuthSecurityPolicy,
+    lastAutoRefreshAtMs: Long?,
     onApproveOAuth: (String) -> Unit,
     onDenyOAuth: (String) -> Unit,
     onTriggerDemoApproval: () -> Unit,
     onTriggerExpiringTokenPreview: () -> Unit,
     onRefreshSession: (String) -> Unit,
     onRotateSessionToken: (String) -> Unit,
+    onToggleAutoRefresh: (Boolean) -> Unit,
+    onSelectLeadMinutes: (Int) -> Unit,
     onRevokeSession: (String) -> Unit,
     onRequestRevokeAll: () -> Unit
 ) {
@@ -1056,6 +1072,19 @@ private fun ActiveSessionsTab(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item(key = "oauth_token_countdown_panel") {
+            OAuthTokenCountdownCard(
+                activeSessions = activeSessions,
+                policy = policy,
+                onToggleAutoRefresh = onToggleAutoRefresh,
+                onSelectLeadMinutes = onSelectLeadMinutes,
+                onRefreshSession = onRefreshSession,
+                onRotateSession = onRotateSessionToken,
+                onTriggerDemoExpiry = onTriggerExpiringTokenPreview,
+                lastAutoRefreshAtMs = lastAutoRefreshAtMs
+            )
+        }
+
         // Pending 2-Digit On-Device Approvals
         if (pendingApprovals.isNotEmpty()) {
             items(pendingApprovals, key = { "pending_${it.requestId}" }) { req ->
@@ -1228,6 +1257,7 @@ private fun ActiveSessionsTab(
             items(activeSessions, key = { it.sessionId }) { session ->
                 ActiveOAuthSessionCard(
                     session = session,
+                    policy = policy,
                     onRefreshSession = { onRefreshSession(session.sessionId) },
                     onRotateSession = { onRotateSessionToken(session.sessionId) },
                     onRevokeSession = { onRevokeSession(session.sessionId) }

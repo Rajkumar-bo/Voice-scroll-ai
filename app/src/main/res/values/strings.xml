@@ -753,18 +753,22 @@
     <string name="claude_nokey_web_hint">Leave API Key and OAuth Client ID/Secret blank in Claude.ai -&gt; Settings -&gt; Connectors -&gt; Add custom connector.</string>
     <string name="claude_nokey_dashboard_btn">No-Key MCP</string>
 
-    <!-- Claude HTTPS Required Fix -->
-    <string name="claude_https_required_title">HTTPS Required for Claude MCP Server URL</string>
-    <string name="claude_https_required_body">Claude rejects http:// local IP addresses in the MCP Server URL box. Tap below to activate a live https://.../mcp URL with No API Key mode.</string>
-    <string name="claude_https_enable_btn">Enable HTTPS URL for Claude</string>
+    <!-- Claude & Gemini HTTPS Required Fix -->
+    <string name="claude_https_required_title">Public HTTPS Tunnel Required for Gemini &amp; Claude</string>
+    <string name="claude_https_required_body">Gemini and Claude cannot reach local LAN or offline URLs — they report "MCP server couldn\'t be reached". Wait for or activate the live public https://.../mcp tunnel below before pasting.</string>
+    <string name="claude_https_enable_btn">Enable Live HTTPS Tunnel</string>
     <string name="claude_https_connecting_btn">Starting HTTPS URL…</string>
-    <string name="claude_https_ready_label">CLAUDE HTTPS MCP ENDPOINT (VERIFIED)</string>
-    <string name="claude_https_http_only_label">LOCAL HTTP ONLY (CLAUDE REQUIRES HTTPS)</string>
-    <string name="claude_https_starting_toast">Starting HTTPS tunnel for Claude — your https://.../mcp URL will copy automatically once live!</string>
-    <string name="claude_https_autocopied_toast">HTTPS MCP URL is live &amp; copied for Claude!</string>
-    <string name="claude_https_web_placeholder">No live https:// URL yet. Tap Enable HTTPS URL for Claude above — Claude will reject http:// LAN addresses.</string>
+    <string name="claude_https_ready_label">PUBLIC HTTPS MCP ENDPOINT (VERIFIED)</string>
+    <string name="claude_https_http_only_label">LOCAL ONLY — NOT REACHABLE BY GEMINI OR CLAUDE</string>
+    <string name="claude_https_starting_toast">Starting public HTTPS tunnel — your live https://.../mcp URL will copy automatically once verified!</string>
+    <string name="claude_https_autocopied_toast">Verified public HTTPS MCP URL is live &amp; copied!</string>
+    <string name="claude_https_web_placeholder">No live public https:// tunnel yet. Tap Enable Live HTTPS Tunnel above before pasting into Gemini or Claude.</string>
     <string name="claude_https_copy_btn">Copy HTTPS MCP URL</string>
-    <string name="claude_https_start_btn">Start HTTPS for Claude</string>
+    <string name="claude_https_start_btn">Start Live HTTPS</string>
+    <string name="universal_mcp_copied_local_warning_toast">Local-only URL copied — wait for Live HTTPS tunnel before pasting into Gemini or Claude!</string>
+    <string name="universal_mcp_tunnel_error_label">Last tunnel status: %1$s</string>
+    <string name="dashboard_pinned_local_only_label">LOCAL ONLY • START HTTPS FOR GEMINI</string>
+    <string name="dashboard_pinned_connecting_label">CONNECTING PUBLIC HTTPS TUNNEL…</string>
 
     <!-- Encrypted OAuth 2.1 Token Vault & Rotation -->
     <string name="oauth_vault_title">Encrypted Keystore Token Vault</string>
@@ -946,4 +950,61 @@
     <string name="theme_glass_surface_label">Glassmorphism Surface Style</string>
     <string name="theme_glass_done_btn">Done</string>
     <string name="theme_glass_card_title">Theme &amp; Glassmorphism</string>
+
+    <!-- Dynamic OAuth 2.1 Token Expiration Countdown & Auto-Refresh -->
+    <string name="oauth_countdown_title">OAuth 2.1 Token Countdown</string>
+    <string name="oauth_countdown_subtitle">Live expiration timer, animated TTL progress &amp; proactive refresh</string>
+    <string name="oauth_countdown_auto_refresh_title">Auto-Refresh Tokens</string>
+    <string name="oauth_countdown_auto_refresh_on">Armed • Refreshes automatically when &lt; %1$dm remain</string>
+    <string name="oauth_countdown_auto_refresh_off">Paused • Manual refresh required before expiration</string>
+    <string name="oauth_countdown_lead_window_title">Trigger Lead Window</string>
+    <string name="oauth_countdown_lead_chip">%1$dm</string>
+    <string name="oauth_countdown_refresh_now">Refresh Now</string>
+    <string name="oauth_countdown_rotate_now">Rotate Now</string>
+    <string name="oauth_countdown_demo_ttl">Demo 90s TTL</string>
+    <string name="oauth_countdown_open_sessions">Sessions Vault</string>
+    <string name="oauth_countdown_empty_title">No Active OAuth 2.1 Sessions</string>
+    <string name="oauth_countdown_empty_body">Connect an AI client or mint a 90s demo token to watch the live countdown and auto-refresh cycle.</string>
+    <string name="oauth_countdown_status_armed">AUTO-REFRESH ARMED</string>
+    <string name="oauth_countdown_status_lead">ROTATING IN WINDOW</string>
+    <string name="oauth_countdown_status_manual">MANUAL REFRESH</string>
+    <string name="oauth_countdown_status_reauth">NO REFRESH TOKEN</string>
+    <string name="oauth_countdown_status_expired">EXPIRED</string>
+    <string name="oauth_countdown_triggers_in">Auto-refreshes in %1$s</string>
+    <string name="oauth_countdown_last_auto">Last auto-refresh: %1$s</string>
+    <string name="oauth_countdown_ttl_percent">%1$d%% TTL</string>
+    <string name="oauth_countdown_icon_desc">OAuth 2.1 token countdown ring</string>
+    <string name="oauth_countdown_auto_icon_desc">Auto-refresh status icon</string>
+    <string name="oauth_banner_auto_refresh_on">Auto-Refresh ON</string>
+    <string name="oauth_banner_auto_refresh_off">Auto-Refresh OFF</string>
+    <string name="oauth_banner_auto_refresh_desc">Toggle OAuth 2.1 automatic token refresh</string>
+
+    <!-- Flowchart Node Execution Audio Sound Packs -->
+    <string name="flowchart_audio_title">Flowchart Audio Sound Packs</string>
+    <string name="flowchart_audio_subtitle">Distinct acoustic feedback for multi-app node execution</string>
+    <string name="flowchart_audio_pack_cyber_synth">Cyber Synth</string>
+    <string name="flowchart_audio_pack_crystal_chime">Crystal Chime</string>
+    <string name="flowchart_audio_pack_arcade_8bit">Arcade 8-Bit</string>
+    <string name="flowchart_audio_pack_organic_marimba">Organic Marimba</string>
+    <string name="flowchart_audio_pack_quantum_pulse">Quantum Warp</string>
+    <string name="flowchart_audio_pack_minimal_tick">Minimal Click</string>
+    <string name="flowchart_audio_pack_muted">Muted</string>
+    <string name="flowchart_audio_pack_desc_cyber_synth">FM synthesis arpeggios &amp; high-tech resonance</string>
+    <string name="flowchart_audio_pack_desc_crystal_chime">Luminous glass bell harmonics &amp; shimmer</string>
+    <string name="flowchart_audio_pack_desc_arcade_8bit">Retro chiptune square-waves &amp; blips</string>
+    <string name="flowchart_audio_pack_desc_organic_marimba">Warm wooden mallet strikes with natural resonance</string>
+    <string name="flowchart_audio_pack_desc_quantum_pulse">Futuristic frequency warp &amp; sub-pulse</string>
+    <string name="flowchart_audio_pack_desc_minimal_tick">Clean, understated acoustic click</string>
+    <string name="flowchart_audio_pack_desc_muted">Silent execution without audio feedback</string>
+    <string name="flowchart_audio_toggle_label">Node Completion Audio</string>
+    <string name="flowchart_audio_volume_label">Audio Volume</string>
+    <string name="flowchart_audio_pitch_label">Pitch Tuning</string>
+    <string name="flowchart_audio_progression_label">Melodic Progression</string>
+    <string name="flowchart_audio_progression_desc">Pitch ascends harmonically as nodes complete in sequence</string>
+    <string name="flowchart_audio_haptics_label">Tactile Haptic Pulse</string>
+    <string name="flowchart_audio_haptics_desc">Synchronized micro-haptic click on node success</string>
+    <string name="flowchart_audio_test_btn">Audition</string>
+    <string name="flowchart_audio_preview_toast">Auditioning %1$s</string>
+    <string name="flowchart_audio_customize_btn">Sound Pack</string>
+    <string name="flowchart_audio_sound_fx_label">Sound FX: %1$s</string>
 </resources>

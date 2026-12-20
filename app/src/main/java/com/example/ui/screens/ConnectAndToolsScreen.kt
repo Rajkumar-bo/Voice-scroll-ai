@@ -2260,7 +2260,9 @@ private fun ClaudeQuickConnectCard(
                     .clip(MaterialTheme.shapes.small)
                     .clickable {
                         copyText(context, "Universal MCP URL", universalUrl)
-                        Toast.makeText(context, universalCopiedToast, Toast.LENGTH_SHORT).show()
+                        val msg = if (isTunnelLive) universalCopiedToast
+                            else context.getString(R.string.universal_mcp_copied_local_warning_toast)
+                        Toast.makeText(context, msg, if (isTunnelLive) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
                     }
                     .testTag("universal_single_url_box"),
                 shape = MaterialTheme.shapes.small,
@@ -2302,7 +2304,9 @@ private fun ClaudeQuickConnectCard(
                     IconButton(
                         onClick = {
                             copyText(context, "Universal MCP URL", universalUrl)
-                            Toast.makeText(context, universalCopiedToast, Toast.LENGTH_SHORT).show()
+                            val msg = if (isTunnelLive) universalCopiedToast
+                                else context.getString(R.string.universal_mcp_copied_local_warning_toast)
+                            Toast.makeText(context, msg, if (isTunnelLive) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
                         },
                         modifier = Modifier.testTag("copy_universal_mcp_url_button")
                     ) {
@@ -2398,6 +2402,16 @@ private fun ClaudeQuickConnectCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
+                        val tunnelErr = stats.tunnelError?.trim().orEmpty()
+                        if (tunnelErr.isNotEmpty()) {
+                            Text(
+                                text = stringResource(R.string.universal_mcp_tunnel_error_label, tunnelErr),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Button(
                             onClick = {
                                 pendingAutoCopyHttps = true
