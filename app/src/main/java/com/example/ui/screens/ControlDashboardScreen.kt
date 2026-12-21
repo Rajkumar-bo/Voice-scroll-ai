@@ -2778,12 +2778,26 @@ private fun AccountStatusBar(
                         .fillMaxWidth()
                         .clickable(onClick = onDismissCloudError)
                 ) {
-                    Text(
-                        text = "Cloud Sync: $cloudSyncError (tap to dismiss)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(8.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Cloud Sync: $cloudSyncError (tap to dismiss)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        com.example.ui.components.CopyErrorIconButton(
+                            title = "Cloud Sync Error",
+                            message = cloudSyncError,
+                            source = "CloudSync",
+                            testTag = "dashboard_cloud_sync_copy_error_btn"
+                        )
+                    }
                 }
             }
 
@@ -2795,12 +2809,26 @@ private fun AccountStatusBar(
                         .fillMaxWidth()
                         .clickable(onClick = onDismissAuthError)
                 ) {
-                    Text(
-                        text = "Sign-in: $authError (tap to dismiss)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(8.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Sign-in: $authError (tap to dismiss)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        com.example.ui.components.CopyErrorIconButton(
+                            title = "Dashboard Sign-in Error",
+                            message = authError,
+                            source = "DashboardAuth",
+                            testTag = "dashboard_auth_copy_error_btn"
+                        )
+                    }
                 }
             }
         }

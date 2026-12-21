@@ -2761,8 +2761,17 @@ private fun ClaudeQuickConnectCard(
                         Text(
                             text = res.summary,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (res.success) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onErrorContainer
+                            color = if (res.success) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
                         )
+                        if (!res.success) {
+                            com.example.ui.components.CopyErrorIconButton(
+                                title = "Endpoint Verification Error",
+                                message = res.summary,
+                                source = "LoopbackTest",
+                                testTag = "connect_loopback_copy_error_btn"
+                            )
+                        }
                     }
                 }
             }
