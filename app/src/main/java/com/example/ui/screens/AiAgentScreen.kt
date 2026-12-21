@@ -821,6 +821,15 @@ private fun ChatMessageBubble(msg: ChatMessage) {
                             else -> MaterialTheme.colorScheme.onSurface
                         }
                     )
+                    if (msg.isError && msg.text.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        com.example.ui.components.CopyErrorButton(
+                            title = "AI Agent Error",
+                            message = msg.text,
+                            source = msg.providerLabel.ifBlank { "AiAgentConsole" },
+                            testTag = "agent_bubble_copy_error_btn"
+                        )
+                    }
                 }
             }
         }

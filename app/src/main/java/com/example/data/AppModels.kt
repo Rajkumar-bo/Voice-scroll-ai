@@ -836,7 +836,10 @@ data class ServerConfig(
         }
         val token = persistentRelaySecret.trim()
         return if (token.isNotBlank()) {
-            "$wsBase/_relay/connect?token=$token"
+            val encoded = runCatching {
+                java.net.URLEncoder.encode(token, "UTF-8")
+            }.getOrDefault(token)
+            "$wsBase/_relay/connect?token=$encoded"
         } else {
             "$wsBase/_relay/connect"
         }
@@ -988,16 +991,43 @@ data class ServerConfig(
                 trimmed.startsWith("wss://", ignoreCase = true) -> trimmed.substring(6)
                 trimmed.startsWith("ws://", ignoreCase = true) -> trimmed.substring(5)
                 else -> trimmed
-            }
+            }.substringBefore('#').substringBefore('?').trimEnd('/')
             val authority = rawWithoutScheme.substringBefore('/').trim()
             if (authority.isBlank()) return ""
-            val cleaned = "https://$rawWithoutScheme"
-                .trimEnd('/')
-                .removeSuffix("/_relay/connect")
-                .removeSuffix("/mcp")
-                .removeSuffix("/sse")
-                .trimEnd('/')
+            var cleaned = "https://$rawWithoutScheme".trimEnd('/')
+            val suffixes = listOf("/_relay/connect", "/_relay/status", "/mcp", "/sse", "/health")
+            var stripped = true
+            while (stripped) {
+                stripped = false
+                for (suffix in suffixes) {
+                    if (cleaned.endsWith(suffix, ignoreCase = true)) {
+                        cleaned = cleaned.dropLast(suffix.length).trimEnd('/')
+                        stripped = true
+                    }
+                }
+            }
             return cleaned
+        }
+
+        /**
+         * Returns true when [url] belongs to a temporary quick-tunnel provider that does not
+         * implement the Persistent WSS Relay `/_relay/connect` endpoint.
+         */
+        fun isTemporaryTunnelDomain(url: String): Boolean {
+            val host = runCatching {
+                val normalized = normalizePublicHttpsUrl(url)
+                java.net.URI(normalized).host
+            }.getOrNull().orEmpty().lowercase(java.util.Locale.US)
+            if (host.isBlank()) return false
+            return host.endsWith(".loca.lt") ||
+                host.endsWith(".trycloudflare.com") ||
+                host.endsWith(".pinggy.link") ||
+                host.endsWith(".pinggy-free.link") ||
+                host.endsWith(".pinggy.online") ||
+                host.endsWith(".lhr.life") ||
+                host.endsWith(".localhost.run") ||
+                host.endsWith(".serveousercontent.com") ||
+                host.endsWith(".serveo.net")
         }
     }
 }

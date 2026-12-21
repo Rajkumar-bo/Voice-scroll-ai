@@ -2210,4 +2210,127 @@ class ExampleRobolectricTest {
       com.example.data.AppStateRegistry.updateRuntimeStats { prevStats }
     }
   }
+
+  @Test
+  fun `verify permanent relay diagnosis normalization and redacted error report builder`() {
+    // 1. normalizePublicHttpsUrl strips query/fragment and relay/mcp suffixes cleanly
+    assertEquals(
+      "https://mcp-relay.demo.workers.dev",
+      com.example.data.ServerConfig.normalizePublicHttpsUrl(
+        "wss://mcp-relay.demo.workers.dev/_relay/connect?token=secret123#frag"
+      )
+    )
+    assertEquals(
+      "https://mcp-relay.demo.workers.dev",
+      com.example.data.ServerConfig.normalizePublicHttpsUrl(
+        "https://mcp-relay.demo.workers.dev/_relay/status"
+      )
+    )
+    assertEquals(
+      "https://mcp-relay.demo.workers.dev",
+      com.example.data.ServerConfig.normalizePublicHttpsUrl(
+        "https://mcp-relay.demo.workers.dev/health"
+      )
+    )
+
+    // 2. persistentRelayWebSocketUrl URL-encodes special characters in relay secret
+    val cfgWithSpecialSecret = com.example.data.ServerConfig(
+      tunnelMode = com.example.data.TunnelMode.PERSISTENT_RELAY,
+      persistentRelayUrl = "https://mcp-relay.demo.workers.dev",
+      persistentRelaySecret = "a+b/c=d e"
+    )
+    val wsUrl = cfgWithSpecialSecret.persistentRelayWebSocketUrl()
+    org.junit.Assert.assertTrue(
+      "Expected URL-encoded token in $wsUrl",
+      wsUrl == "wss://mcp-relay.demo.workers.dev/_relay/connect?token=a%2Bb%2Fc%3Dd+e"
+    )
+
+    // 3. Temporary tunnel domain detection
+    org.junit.Assert.assertTrue(
+      com.example.data.ServerConfig.isTemporaryTunnelDomain("https://abc.a.free.pinggy.link")
+    )
+    org.junit.Assert.assertTrue(
+      com.example.data.ServerConfig.isTemporaryTunnelDomain("https://xyz.serveousercontent.com")
+    )
+    org.junit.Assert.assertTrue(
+      com.example.data.ServerConfig.isTemporaryTunnelDomain("https://xyz.lhr.life")
+    )
+    org.junit.Assert.assertFalse(
+      com.example.data.ServerConfig.isTemporaryTunnelDomain("https://mcp-relay.demo.workers.dev")
+    )
+
+    // 4. Permanent relay diagnosis separates fatal config errors from transient network drops
+    val d401 = com.example.mcp.PersistentRelayTunnelClient.diagnoseConnectionFailure(
+      httpCode = 401,
+      httpMessage = "Unauthorized",
+      responseBody = "relay secret mismatch",
+      errorMessage = "Expected HTTP 101",
+      publicBaseUrl = "https://mcp-relay.demo.workers.dev"
+    )
+    org.junit.Assert.assertTrue(d401.isFatalConfigError)
+    org.junit.Assert.assertTrue(d401.userMessage.contains("401"))
+
+    val d404 = com.example.mcp.PersistentRelayTunnelClient.diagnoseConnectionFailure(
+      httpCode = 404,
+      httpMessage = "Not Found",
+      responseBody = null,
+      errorMessage = "Expected HTTP 101",
+      publicBaseUrl = "https://mcp-relay.demo.workers.dev"
+    )
+    org.junit.Assert.assertTrue(d404.isFatalConfigError)
+    org.junit.Assert.assertTrue(d404.userMessage.contains("/_relay/connect"))
+
+    val dTemp = com.example.mcp.PersistentRelayTunnelClient.diagnoseConnectionFailure(
+      httpCode = null,
+      httpMessage = null,
+      responseBody = null,
+      errorMessage = null,
+      publicBaseUrl = "https://demo.serveousercontent.com"
+    )
+    org.junit.Assert.assertTrue(dTemp.isFatalConfigError)
+    org.junit.Assert.assertTrue(dTemp.userMessage.contains("Universal HTTPS"))
+
+    val d502 = com.example.mcp.PersistentRelayTunnelClient.diagnoseConnectionFailure(
+      httpCode = 502,
+      httpMessage = "Bad Gateway",
+      responseBody = null,
+      errorMessage = "Expected HTTP 101",
+      publicBaseUrl = "https://mcp-relay.demo.workers.dev"
+    )
+    org.junit.Assert.assertFalse(d502.isFatalConfigError)
+    org.junit.Assert.assertTrue(d502.userMessage.contains("502"))
+
+    // 5. ErrorReportBuilder includes actionable diagnostics and redacts secrets
+    val prevConfig = com.example.data.AppStateRegistry.config.value
+    try {
+      com.example.data.AppStateRegistry.updateConfig(
+        prevConfig.copy(
+          tunnelMode = com.example.data.TunnelMode.PERSISTENT_RELAY,
+          persistentRelayUrl = "https://mcp-relay.demo.workers.dev",
+          persistentRelaySecret = "SUPER_SECRET_RELAY_999",
+          bearerToken = "SUPER_SECRET_BEARER_888"
+        )
+      )
+      val report = com.example.ui.components.ErrorReportBuilder.buildReport(
+        context = null,
+        title = "Permanent relay error",
+        message = "Failed with token SUPER_SECRET_RELAY_999 and SUPER_SECRET_BEARER_888",
+        source = "PersistentRelayClient"
+      )
+      org.junit.Assert.assertTrue(report.contains("[Remote MCP Error Report]"))
+      org.junit.Assert.assertTrue(report.contains("Permanent relay error"))
+      org.junit.Assert.assertTrue(report.contains("PersistentRelayClient"))
+      org.junit.Assert.assertTrue(report.contains("PERSISTENT_RELAY"))
+      org.junit.Assert.assertFalse(
+        "Report must redact relay secret: $report",
+        report.contains("SUPER_SECRET_RELAY_999")
+      )
+      org.junit.Assert.assertFalse(
+        "Report must redact bearer token: $report",
+        report.contains("SUPER_SECRET_BEARER_888")
+      )
+    } finally {
+      com.example.data.AppStateRegistry.updateConfig(prevConfig)
+    }
+  }
 }

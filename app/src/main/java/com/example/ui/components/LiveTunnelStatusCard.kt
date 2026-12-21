@@ -499,8 +499,19 @@ fun LiveTunnelStatusCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = if (isHardError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f),
-                            maxLines = 2,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis
+                        )
+                        CopyErrorIconButton(
+                            title = if (isHardError) "Live Tunnel Error" else "Tunnel Diagnostic Note",
+                            message = diagnosticNote,
+                            source = "LiveTunnelStatusCard",
+                            tint = if (isHardError) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.tertiary
+                            },
+                            testTag = "live_tunnel_copy_error_btn"
                         )
                     }
                 }

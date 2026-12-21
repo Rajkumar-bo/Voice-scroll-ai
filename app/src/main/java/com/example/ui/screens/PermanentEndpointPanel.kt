@@ -64,6 +64,7 @@ import com.example.data.TunnelStatus
 import com.example.data.TunnelTransportProfile
 import com.example.mcp.PersistentRelayTemplates
 import com.example.service.ServerPersistenceHelper
+import com.example.ui.components.CopyErrorButton
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.glassBorderStroke
 import com.example.ui.theme.glassInnerPanelColor
@@ -252,6 +253,7 @@ internal fun PersistentRelaySetupSection(
     onSaveRelayConfig: (relayUrl: String, relaySecret: String, connectNow: Boolean) -> Unit,
     onRegenerateSecret: () -> Unit,
     onStopTunnel: () -> Unit,
+    onSwitchToUniversalHttps: () -> Unit = {},
     onSaveTransportSettings: (
         profile: TunnelTransportProfile,
         proxyType: TunnelProxyType,
@@ -307,19 +309,31 @@ internal fun PersistentRelaySetupSection(
                 .testTag("persistent_relay_url_input")
         )
 
-        if (relayUrlInput.contains(".loca.lt", ignoreCase = true) ||
-            relayUrlInput.contains(".trycloudflare.com", ignoreCase = true)
-        ) {
+        if (relayUrlInput.isNotBlank() && ServerConfig.isTemporaryTunnelDomain(relayUrlInput)) {
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.errorContainer
             ) {
-                Text(
-                    text = stringResource(R.string.perm_tunnel_temp_url_warning),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(10.dp)
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.perm_relay_temp_url_warning),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    OutlinedButton(
+                        onClick = onSwitchToUniversalHttps,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("perm_relay_temp_switch_universal_btn")
+                    ) {
+                        Text(stringResource(R.string.perm_relay_switch_universal_btn))
+                    }
+                }
             }
         }
 
@@ -364,17 +378,45 @@ internal fun PersistentRelaySetupSection(
             }
         }
 
-        if (stats.tunnelStatus == TunnelStatus.ERROR && !stats.tunnelError.isNullOrBlank()) {
+        val relayErrorNote = stats.tunnelError?.trim().orEmpty()
+        if (stats.tunnelStatus == TunnelStatus.ERROR && relayErrorNote.isNotBlank()) {
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.errorContainer
             ) {
-                Text(
-                    text = "Permanent relay error: ${stats.tunnelError}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(10.dp)
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Permanent relay error: $relayErrorNote",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CopyErrorButton(
+                            title = "Permanent relay error",
+                            message = relayErrorNote,
+                            source = "PermanentRelayClient",
+                            testTag = "perm_relay_copy_error_btn"
+                        )
+                        OutlinedButton(
+                            onClick = onSwitchToUniversalHttps,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("perm_relay_switch_universal_btn")
+                        ) {
+                            Text(stringResource(R.string.perm_relay_switch_universal_btn))
+                        }
+                    }
+                }
             }
         }
 

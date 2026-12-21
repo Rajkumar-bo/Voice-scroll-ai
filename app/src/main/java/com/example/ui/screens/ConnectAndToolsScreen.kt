@@ -640,6 +640,9 @@ private fun ClientsAndTunnelTab(
                             onSaveRelayConfig = onUpdatePersistentRelayConfig,
                             onRegenerateSecret = onRegeneratePersistentRelaySecret,
                             onStopTunnel = onStopTunnel,
+                            onSwitchToUniversalHttps = {
+                                onUpdateTunnel(TunnelMode.BUILT_IN_HTTPS, publicUrlInput, subdomainInput)
+                            },
                             onSaveTransportSettings = onUpdateTunnelTransportSettings
                         )
                     } else if (config.tunnelMode == TunnelMode.BUILT_IN_HTTPS) {
@@ -721,12 +724,26 @@ private fun ClientsAndTunnelTab(
                                 shape = MaterialTheme.shapes.small,
                                 color = MaterialTheme.colorScheme.errorContainer
                             ) {
-                                Text(
-                                    text = "Tunnel relay error: ${stats.tunnelError}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.padding(10.dp)
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Tunnel relay error: ${stats.tunnelError}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    com.example.ui.components.CopyErrorIconButton(
+                                        title = "Tunnel relay error",
+                                        message = stats.tunnelError.orEmpty(),
+                                        source = "UniversalSshTunnelClient",
+                                        testTag = "connect_tunnel_copy_error_btn"
+                                    )
+                                }
                             }
                         }
 

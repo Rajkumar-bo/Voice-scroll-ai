@@ -1110,14 +1110,25 @@ private fun UpdateStatusHeroCard(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
-                            updateState.actionsUrl?.let { url ->
-                                OutlinedButton(
-                                    onClick = { onOpenUrl(url) },
-                                    modifier = Modifier.height(48.dp)
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Open Repository Actions")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                com.example.ui.components.CopyErrorButton(
+                                    title = "App Update Check Error",
+                                    message = updateState.message,
+                                    source = "AppUpdates",
+                                    testTag = "updates_copy_error_btn"
+                                )
+                                updateState.actionsUrl?.let { url ->
+                                    OutlinedButton(
+                                        onClick = { onOpenUrl(url) },
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Open Actions")
+                                    }
                                 }
                             }
                         }

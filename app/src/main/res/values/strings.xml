@@ -1039,4 +1039,12 @@
     <string name="ai_connectors_bearer_label">BEARER TOKEN</string>
     <string name="ai_connectors_sse_label">LEGACY SSE URL</string>
     <string name="ai_connectors_url_lifetime_label">URL lifetime: %1$s</string>
+
+    <!-- Universal Copy Error Diagnostics & Relay Fallback -->
+    <string name="copy_error_btn">Copy Error</string>
+    <string name="copy_error_copied_short">Copied</string>
+    <string name="copy_error_desc">Copy error details and diagnostics report</string>
+    <string name="copy_error_toast">Error details copied — paste to share</string>
+    <string name="perm_relay_switch_universal_btn">Use Universal HTTPS Instead</string>
+    <string name="perm_relay_temp_url_warning">Warning: This URL is a temporary tunnel domain, not a Permanent WSS Relay. Switch to Universal HTTPS or deploy the Cloudflare Worker / Node.js relay script below.</string>
 </resources>

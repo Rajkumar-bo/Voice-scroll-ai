@@ -381,10 +381,19 @@ fun AiClientConnectorsCard(
                             } else {
                                 MaterialTheme.colorScheme.onTertiaryContainer
                             },
-                            maxLines = 2,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        if (isTunnelError) {
+                            CopyErrorIconButton(
+                                title = "AI Connector Tunnel Error",
+                                message = liveTunnelNote,
+                                source = "AiClientConnectorsCard",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                testTag = "ai_connectors_copy_error_btn"
+                            )
+                        }
                     }
                 }
             }

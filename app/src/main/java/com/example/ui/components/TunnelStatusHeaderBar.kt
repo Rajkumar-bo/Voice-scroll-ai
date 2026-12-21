@@ -263,6 +263,20 @@ fun TunnelStatusHeaderBar(
                     )
                 }
 
+                // Quick 1-Tap Copy Error right on the persistent top bar when an error is active
+                if (effectiveHealth == ConnectionHealthState.ERROR) {
+                    val topBarErrorMsg = stats.tunnelError?.takeIf { it.isNotBlank() }
+                        ?: stats.lastError?.takeIf { it.isNotBlank() }
+                        ?: probeState.lastMessage
+                    CopyErrorIconButton(
+                        title = "Active Tunnel/Server Error",
+                        message = topBarErrorMsg,
+                        source = "TunnelStatusHeaderBar",
+                        tint = MaterialTheme.colorScheme.error,
+                        testTag = "header_collapsed_copy_error_btn"
+                    )
+                }
+
                 // Quick Latency Ping Button (48dp touch target)
                 OutlinedButton(
                     onClick = onPingNow,
@@ -485,17 +499,35 @@ fun TunnelStatusHeaderBar(
                                 SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(it))
                             }
                         }
-                        Text(
-                            text = buildString {
-                                if (lastCheckedStr != null) append("[$lastCheckedStr] ")
-                                append(probeState.lastMessage)
-                            },
-                            fontFamily = MonoFontFamily,
-                            fontSize = 10.5.sp,
-                            color = statusColor,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        val headerErrorMessage = stats.tunnelError?.takeIf { it.isNotBlank() }
+                            ?: probeState.lastMessage
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = buildString {
+                                    if (lastCheckedStr != null) append("[$lastCheckedStr] ")
+                                    append(probeState.lastMessage)
+                                },
+                                fontFamily = MonoFontFamily,
+                                fontSize = 10.5.sp,
+                                color = statusColor,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (effectiveHealth == ConnectionHealthState.ERROR || !stats.tunnelError.isNullOrBlank()) {
+                                CopyErrorIconButton(
+                                    title = "Header Tunnel Status Error",
+                                    message = headerErrorMessage,
+                                    source = "TunnelStatusHeaderBar",
+                                    tint = statusColor,
+                                    testTag = "header_copy_error_btn"
+                                )
+                            }
+                        }
 
                         // Action Controls Row
                         Row(

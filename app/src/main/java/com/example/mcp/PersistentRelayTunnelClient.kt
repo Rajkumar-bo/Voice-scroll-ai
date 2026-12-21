@@ -2,6 +2,7 @@ package com.example.mcp
 
 import android.util.Base64
 import android.util.Log
+import com.example.data.ServerConfig
 import com.example.data.TunnelStatus
 import com.example.data.TunnelTransportProfile
 import kotlinx.coroutines.CompletableDeferred
@@ -65,6 +66,82 @@ class PersistentRelayTunnelClient {
             "host",
             "content-length"
         )
+
+        internal data class RelayFailureDiagnosis(
+            val userMessage: String,
+            val isFatalConfigError: Boolean
+        )
+
+        internal fun diagnoseConnectionFailure(
+            httpCode: Int?,
+            httpMessage: String?,
+            responseBody: String?,
+            errorMessage: String?,
+            publicBaseUrl: String
+        ): RelayFailureDiagnosis {
+            val host = runCatching { URI(publicBaseUrl.trim()).host }.getOrNull().orEmpty()
+                .ifBlank { publicBaseUrl.trim() }
+            val bodySnippet = responseBody.orEmpty()
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(120)
+                .takeIf { it.isNotBlank() && !it.startsWith("<!", ignoreCase = true) && !it.startsWith("<html", ignoreCase = true) }
+            val rawErr = errorMessage.orEmpty().trim()
+            val lowerErr = rawErr.lowercase(Locale.US)
+
+            if (ServerConfig.isTemporaryTunnelDomain(publicBaseUrl)) {
+                return RelayFailureDiagnosis(
+                    userMessage = "$host is a temporary tunnel URL, not a Permanent WSS Relay. Switch to Universal HTTPS or deploy the Worker/Node relay script.",
+                    isFatalConfigError = true
+                )
+            }
+
+            return when (httpCode) {
+                401 -> RelayFailureDiagnosis(
+                    userMessage = "HTTP 401 Unauthorized — Relay Auth Secret doesn't match RELAY_SECRET on $host.${bodySnippet?.let { " ($it)" }.orEmpty()}",
+                    isFatalConfigError = true
+                )
+                403 -> RelayFailureDiagnosis(
+                    userMessage = "HTTP 403 Forbidden — $host blocked the /_relay/connect WebSocket request.${bodySnippet?.let { " ($it)" }.orEmpty()}",
+                    isFatalConfigError = true
+                )
+                404 -> RelayFailureDiagnosis(
+                    userMessage = "HTTP 404 Not Found — $host has no /_relay/connect WebSocket relay. Deploy the Worker/Node script below or switch to Universal HTTPS.",
+                    isFatalConfigError = true
+                )
+                400, 405, 426 -> RelayFailureDiagnosis(
+                    userMessage = "HTTP $httpCode — $host rejected WebSocket upgrade at /_relay/connect.${bodySnippet?.let { " ($it)" }.orEmpty()} Deploy the relay script below or switch to Universal HTTPS.",
+                    isFatalConfigError = true
+                )
+                502, 503, 504 -> RelayFailureDiagnosis(
+                    userMessage = "HTTP $httpCode Bad Gateway — relay server $host is down or unreachable.${bodySnippet?.let { " ($it)" }.orEmpty()}",
+                    isFatalConfigError = false
+                )
+                else -> when {
+                    lowerErr.contains("unknownhost") || lowerErr.contains("unable to resolve host") || lowerErr.contains("no address associated") ->
+                        RelayFailureDiagnosis(
+                            userMessage = "DNS failed — cannot resolve $host. Check the Permanent Relay URL spelling or internet connection.",
+                            isFatalConfigError = false
+                        )
+                    lowerErr.contains("ssl") || lowerErr.contains("certificate") || lowerErr.contains("trust anchor") || lowerErr.contains("handshake") ->
+                        RelayFailureDiagnosis(
+                            userMessage = "TLS/SSL error connecting to $host: ${rawErr.ifBlank { "certificate check failed" }}",
+                            isFatalConfigError = true
+                        )
+                    else -> {
+                        val httpPart = httpCode?.let { "HTTP $it ${httpMessage.orEmpty()}".trim() }
+                        val combined = listOfNotNull(httpPart, rawErr.takeIf { it.isNotBlank() }, bodySnippet)
+                            .distinct()
+                            .joinToString(": ")
+                            .ifBlank { "Connection lost" }
+                        RelayFailureDiagnosis(
+                            userMessage = combined,
+                            isFatalConfigError = false
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private val localHttpClient = OkHttpClient.Builder()
@@ -81,10 +158,14 @@ class PersistentRelayTunnelClient {
     @Volatile
     private var currentSocket: WebSocket? = null
     @Volatile
+    private var activeLocalPort: Int = -1
+    @Volatile
     private var lastWakeSignalAtMs: Long = 0L
     private var scope: CoroutineScope? = null
 
     fun isRunning(): Boolean = running.get()
+
+    fun currentLocalPort(): Int = activeLocalPort
 
     fun notifyNetworkOrWakeEvent(reason: String) {
         if (!running.get()) return
@@ -97,6 +178,7 @@ class PersistentRelayTunnelClient {
 
     fun stop() {
         running.set(false)
+        activeLocalPort = -1
         inFlightCalls.values.forEach { (call, job) ->
             runCatching { call.cancel() }
             runCatching { job.cancel() }
@@ -116,6 +198,7 @@ class PersistentRelayTunnelClient {
         relaySecret: String,
         proxyConfig: TunnelProxyConfig = TunnelProxyConfig(),
         backoffPolicy: TunnelBackoffPolicy = TunnelBackoffPolicy(),
+        onLocalServerUnreachable: ((Int) -> Unit)? = null,
         onMetricsEvent: (TunnelClientEvent) -> Unit = {},
         onStateChanged: (status: TunnelStatus, publicUrl: String, activeConnections: Int, error: String?) -> Unit
     ) {
@@ -128,8 +211,21 @@ class PersistentRelayTunnelClient {
             onStateChanged(TunnelStatus.ERROR, "", 0, msg)
             return
         }
+        if (ServerConfig.isTemporaryTunnelDomain(cleanPublicBase)) {
+            val diagnosis = diagnoseConnectionFailure(
+                httpCode = null,
+                httpMessage = null,
+                responseBody = null,
+                errorMessage = null,
+                publicBaseUrl = cleanPublicBase
+            )
+            onMetricsEvent(TunnelClientEvent.Failed(diagnosis.userMessage, attempt = 1))
+            onStateChanged(TunnelStatus.ERROR, "", 0, diagnosis.userMessage)
+            return
+        }
 
         running.set(true)
+        activeLocalPort = localPort
         val tunnelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope = tunnelScope
 
@@ -147,9 +243,14 @@ class PersistentRelayTunnelClient {
                 backoffJitterPercent = backoffPolicy.jitterPercent
             )
         )
-        onStateChanged(TunnelStatus.CONNECTING, cleanPublicBase, 0, null)
+        // Do NOT publish cleanPublicBase as liveTunnelUrl until onOpen() succeeds.
+        onStateChanged(TunnelStatus.CONNECTING, "", 0, "Connecting to permanent relay $relayHostLabel…")
 
         tunnelScope.launch {
+            if (!UniversalSshTunnelClient.isLocalPortReachable(localPort)) {
+                Log.w(TAG, "Local MCP server port $localPort unreachable while connecting permanent relay")
+                onLocalServerUnreachable?.invoke(localPort)
+            }
             val wsClientBuilder = OkHttpClient.Builder()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -168,7 +269,7 @@ class PersistentRelayTunnelClient {
 
             while (running.get() && isActive) {
                 val t0 = System.nanoTime()
-                val sessionClosed = CompletableDeferred<String>()
+                val sessionClosed = CompletableDeferred<RelayFailureDiagnosis>()
                 var connectedAtMs = 0L
 
                 val reqBuilder = Request.Builder()
@@ -233,19 +334,36 @@ class PersistentRelayTunnelClient {
 
                     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                         runCatching { webSocket.close(1000, null) }
-                        sessionClosed.complete("Relay closed ($code ${reason.ifBlank { "normal" }})")
+                        sessionClosed.complete(
+                            RelayFailureDiagnosis(
+                                userMessage = "Relay closed ($code ${reason.ifBlank { "normal" }})",
+                                isFatalConfigError = false
+                            )
+                        )
                     }
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        sessionClosed.complete("Relay disconnected ($code ${reason.ifBlank { "closed" }})")
+                        sessionClosed.complete(
+                            RelayFailureDiagnosis(
+                                userMessage = "Relay disconnected ($code ${reason.ifBlank { "closed" }})",
+                                isFatalConfigError = false
+                            )
+                        )
                     }
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        val httpInfo = response?.let { "HTTP ${it.code} ${it.message}" }
-                        val errMsg = listOfNotNull(httpInfo, t.localizedMessage)
-                            .joinToString(": ")
-                            .ifBlank { t.javaClass.simpleName }
-                        sessionClosed.complete(errMsg)
+                        val bodyText = runCatching {
+                            response?.body?.string()?.take(240)
+                        }.getOrNull()
+                        val diagnosis = diagnoseConnectionFailure(
+                            httpCode = response?.code,
+                            httpMessage = response?.message,
+                            responseBody = bodyText,
+                            errorMessage = t.localizedMessage ?: t.javaClass.simpleName,
+                            publicBaseUrl = cleanPublicBase
+                        )
+                        runCatching { response?.close() }
+                        sessionClosed.complete(diagnosis)
                     }
                 }
 
@@ -253,10 +371,10 @@ class PersistentRelayTunnelClient {
                 currentSocket = ws
 
                 // Wait for socket drop or wake/network-change health verification
-                var closeReason: String? = null
-                while (running.get() && isActive && closeReason == null) {
-                    closeReason = withTimeoutOrNull(2_000L) { sessionClosed.await() }
-                    if (closeReason != null) break
+                var closeDiagnosis: RelayFailureDiagnosis? = null
+                while (running.get() && isActive && closeDiagnosis == null) {
+                    closeDiagnosis = withTimeoutOrNull(2_000L) { sessionClosed.await() }
+                    if (closeDiagnosis != null) break
 
                     val wake = wakeSignals.tryReceive().getOrNull()
                     if (wake != null && connectedAtMs > 0L) {
@@ -264,7 +382,10 @@ class PersistentRelayTunnelClient {
                             ws.send(JSONObject().put("type", "ping").put("ts", System.currentTimeMillis()).toString())
                         }.getOrDefault(false)
                         if (!sent) {
-                            closeReason = "Socket unresponsive after $wake"
+                            closeDiagnosis = RelayFailureDiagnosis(
+                                userMessage = "Socket unresponsive after $wake",
+                                isFatalConfigError = false
+                            )
                             break
                         }
                     }
@@ -281,16 +402,27 @@ class PersistentRelayTunnelClient {
 
                 if (!running.get() || !isActive) break
 
+                val diagnosis = closeDiagnosis ?: RelayFailureDiagnosis("Connection lost", false)
                 val uptimeMs = if (connectedAtMs > 0L) System.currentTimeMillis() - connectedAtMs else 0L
                 if (uptimeMs >= HEALTHY_SESSION_RESET_MS) {
                     attempt = 0
                 }
-                val waitMs = backoffPolicy.nextLeaseDelayMs(attempt)
                 attempt++
+
+                // Stop hammering every few seconds on fatal configuration errors (401/403/404/426/TLS/temp URL).
+                if (diagnosis.isFatalConfigError) {
+                    Log.e(TAG, "Permanent relay fatal config error (stopping auto-retry): ${diagnosis.userMessage}")
+                    running.set(false)
+                    activeLocalPort = -1
+                    onMetricsEvent(TunnelClientEvent.Failed(diagnosis.userMessage, attempt = attempt))
+                    onStateChanged(TunnelStatus.ERROR, "", 0, diagnosis.userMessage)
+                    break
+                }
+
+                val waitMs = backoffPolicy.nextLeaseDelayMs(attempt - 1)
                 val nextAt = System.currentTimeMillis() + waitMs
                 val formattedSec = "%.1f".format(Locale.US, waitMs / 1000.0)
-                val reason = "${closeReason ?: "Connection dropped"} — reconnecting permanent relay in ${formattedSec}s (attempt #$attempt)"
-                val isError = attempt >= 3
+                val reason = "${diagnosis.userMessage} — retrying in ${formattedSec}s (attempt #$attempt)"
 
                 Log.w(TAG, reason)
                 onMetricsEvent(
@@ -299,12 +431,14 @@ class PersistentRelayTunnelClient {
                         nextRetryAtMs = nextAt,
                         delayMs = waitMs,
                         reason = reason,
-                        isErrorState = isError
+                        isErrorState = true
                     )
                 )
+                // Always surface TunnelStatus.ERROR immediately so the user can see & copy the exact failure
+                // and never sees a fake connected URL when nothing is actually connected.
                 onStateChanged(
-                    if (isError) TunnelStatus.ERROR else TunnelStatus.CONNECTING,
-                    cleanPublicBase,
+                    TunnelStatus.ERROR,
+                    "",
                     0,
                     reason
                 )
@@ -521,9 +655,17 @@ export class McpRelayHub {
 
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === "/_relay/status") {
+      return new Response(JSON.stringify({
+        status: "ok",
+        phone_connected: Boolean(this.phoneWs)
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
     if (url.pathname === "/_relay/connect") {
-      const token = url.searchParams.get("token") || request.headers.get("X-Relay-Token");
-      if (token !== RELAY_SECRET) return new Response("Unauthorized", { status: 401 });
+      const authHeader = request.headers.get("Authorization") || "";
+      const bearer = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
+      const token = url.searchParams.get("token") || request.headers.get("X-Relay-Token") || bearer;
+      if (token !== RELAY_SECRET) return new Response("Unauthorized: relay secret mismatch", { status: 401 });
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       server.accept();
@@ -562,7 +704,8 @@ export class McpRelayHub {
   }
 
   onPhoneFrame(raw) {
-    const msg = JSON.parse(raw);
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return; }
     if (msg.type === "ping") { this.phoneWs?.send(JSON.stringify({ type: "pong" })); return; }
     if (msg.type === "http_response") {
       const slot = this.pending.get(msg.id);

@@ -1667,7 +1667,7 @@ private fun ServerPowerHeroCard(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -1677,10 +1677,16 @@ private fun ServerPowerHeroCard(
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.weight(1f)
                         )
+                        com.example.ui.components.CopyErrorIconButton(
+                            title = "Dashboard Tunnel Error",
+                            message = stats.tunnelError.orEmpty(),
+                            source = "ControlDashboardScreen",
+                            testTag = "dashboard_tunnel_copy_error_btn"
+                        )
                         OutlinedButton(
                             onClick = onStartTunnel,
                             modifier = Modifier
-                                .padding(start = 8.dp)
+                                .padding(start = 4.dp)
                                 .press3D()
                         ) {
                             Text("Retry")
@@ -1694,12 +1700,26 @@ private fun ServerPowerHeroCard(
                     shape = MaterialTheme.shapes.small,
                     color = MaterialTheme.colorScheme.errorContainer
                 ) {
-                    Text(
-                        text = err,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(10.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        com.example.ui.components.CopyErrorIconButton(
+                            title = "MCP Server Error",
+                            message = err,
+                            source = "McpServerService",
+                            testTag = "dashboard_server_copy_error_btn"
+                        )
+                    }
                 }
             }
 

@@ -783,7 +783,36 @@ class McpServerService : Service() {
         if (boundPort !in 1..65535) return false
         return when (config.tunnelMode) {
             TunnelMode.BUILT_IN_HTTPS -> tunnelClient.currentLocalPort() == boundPort
+            TunnelMode.PERSISTENT_RELAY -> persistentRelayClient.currentLocalPort() == boundPort
             else -> true
+        }
+    }
+
+    private fun handleLocalPortUnreachable(deadPort: Int, source: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastLocalSelfHealAtMs < 10_000L) {
+            Log.d(TAG, "Skipping duplicate local self-heal from $source for port $deadPort (cooldown active)")
+            return
+        }
+        lastLocalSelfHealAtMs = now
+        Log.w(TAG, "$source reported local MCP port $deadPort unreachable — restarting HTTP server")
+        val repo = SettingsRepository(applicationContext)
+        serviceScope.launch {
+            serverMutex.withLock {
+                val latestCfg = repo.ensureInitialized()
+                val ip = discoverLocalIpv4()
+                val boundNow = httpServer?.currentBoundPort() ?: -1
+                if (httpServer == null || boundNow != deadPort || !UniversalSshTunnelClient.isLocalPortReachable(boundNow)) {
+                    httpServer?.stop()
+                    httpServer = null
+                    startHttpServerAndOptionalTunnelLocked(
+                        repo = repo,
+                        config = latestCfg,
+                        currentIp = ip,
+                        forceStartTunnel = latestCfg.isManagedOnDeviceTunnel()
+                    )
+                }
+            }
         }
     }
 
@@ -839,6 +868,9 @@ class McpServerService : Service() {
             relaySecret = config.persistentRelaySecret,
             proxyConfig = proxyConfig,
             backoffPolicy = backoffPolicy,
+            onLocalServerUnreachable = { deadPort ->
+                handleLocalPortUnreachable(deadPort, source = "PermanentRelay")
+            },
             onMetricsEvent = { event ->
                 val now = System.currentTimeMillis()
                 when (event) {
@@ -1036,30 +1068,7 @@ class McpServerService : Service() {
             proxyConfig = proxyConfig,
             backoffPolicy = backoffPolicy,
             onLocalServerUnreachable = { deadPort ->
-                val now = System.currentTimeMillis()
-                if (now - lastLocalSelfHealAtMs < 10_000L) {
-                    Log.d(TAG, "Skipping duplicate local self-heal for port $deadPort (cooldown active)")
-                    return@start
-                }
-                lastLocalSelfHealAtMs = now
-                Log.w(TAG, "Tunnel reported local MCP port $deadPort unreachable — restarting HTTP server")
-                serviceScope.launch {
-                    serverMutex.withLock {
-                        val latestCfg = repo.ensureInitialized()
-                        val ip = discoverLocalIpv4()
-                        val boundNow = httpServer?.currentBoundPort() ?: -1
-                        if (httpServer == null || boundNow != deadPort || !UniversalSshTunnelClient.isLocalPortReachable(boundNow)) {
-                            httpServer?.stop()
-                            httpServer = null
-                            startHttpServerAndOptionalTunnelLocked(
-                                repo = repo,
-                                config = latestCfg,
-                                currentIp = ip,
-                                forceStartTunnel = latestCfg.isManagedOnDeviceTunnel()
-                            )
-                        }
-                    }
-                }
+                handleLocalPortUnreachable(deadPort, source = "UniversalSshTunnel")
             },
             onMetricsEvent = { event ->
                 val now = System.currentTimeMillis()
