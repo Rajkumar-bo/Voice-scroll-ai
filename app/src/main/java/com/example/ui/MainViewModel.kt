@@ -701,7 +701,18 @@ class MainViewModel(
                 if (!sustainedBreach && !severeSpike) return@collect
 
                 val now = System.currentTimeMillis()
-                if (now - lastAutoTurboTriggerAtMs < 45_000L) return@collect
+                if (now - lastAutoTurboTriggerAtMs < 300_000L) return@collect
+
+                // Never rotate a working Gemini/Claude HTTPS URL purely for a brief latency spike;
+                // only trigger Auto-Turbo switching if the active public endpoint actually fails health.
+                val liveUrl = st.liveTunnelUrl.trim()
+                if (st.tunnelStatus == TunnelStatus.CONNECTED && liveUrl.startsWith("https://")) {
+                    val health = TunnelLatencyTester.probeEndpoint(liveUrl)
+                    val isGatewayDown = health.httpCode in setOf(502, 503, 504)
+                    if (health.reachable && !isGatewayDown) {
+                        return@collect
+                    }
+                }
                 lastAutoTurboTriggerAtMs = now
 
                 _turboTunnelState.update {
@@ -727,7 +738,8 @@ class MainViewModel(
             }
         }
 
-        // Auto-reconnect Built-in HTTPS tunnel when WebSocket ping monitor detects a dropped connection
+        // Auto-reconnect Built-in HTTPS tunnel only after sustained confirmed public failures so
+        // Gemini/Claude/ChatGPT never suffer unnecessary URL churn on transient mobile hiccups.
         viewModelScope.launch {
             var lastHandledDropCount = 0
             var lastDropTunnelReconnectAtMs = 0L
@@ -750,21 +762,33 @@ class MainViewModel(
                 }
 
                 val now = System.currentTimeMillis()
-                if (now - lastDropTunnelReconnectAtMs < 30_000L) return@collect
+                if (now - lastDropTunnelReconnectAtMs < 180_000L) return@collect
 
-                // Before tearing down an active HTTPS tunnel (which causes 502 Bad Gateway in Claude),
-                // verify whether the public /health endpoint is actually broken.
+                // Before tearing down an active HTTPS tunnel (which changes the URL in Gemini/Claude!),
+                // require 3 consecutive failed /health checks spaced 3s apart.
                 val liveUrl = st.liveTunnelUrl.trim()
                 if (st.tunnelStatus == TunnelStatus.CONNECTED && liveUrl.startsWith("http")) {
-                    val healthCheck = TunnelLatencyTester.probeEndpoint(liveUrl)
-                    val isGatewayError = healthCheck.httpCode in setOf(502, 503, 504)
-                    if (healthCheck.reachable && !isGatewayError) {
+                    var confirmedHealthy = false
+                    var lastProbeDetail = ""
+                    for (probeIdx in 0 until 3) {
+                        val healthCheck = TunnelLatencyTester.probeEndpoint(liveUrl)
+                        val isGatewayError = healthCheck.httpCode in setOf(502, 503, 504)
+                        lastProbeDetail = "HTTP ${healthCheck.httpCode ?: "--"} (${healthCheck.latencyMs ?: 0}ms)"
+                        if (healthCheck.reachable && !isGatewayError) {
+                            confirmedHealthy = true
+                            break
+                        }
+                        if (probeIdx < 2) {
+                            kotlinx.coroutines.delay(3_000L)
+                        }
+                    }
+                    if (confirmedHealthy) {
                         AppStateRegistry.recordTelemetryEvent(
                             TelemetryEventLog(
                                 category = TelemetryLogCategory.WS_RECONNECT,
                                 severity = TelemetryLogSeverity.INFO,
-                                title = "WS drop ignored — HTTPS tunnel healthy",
-                                message = "Kept live HTTPS tunnel open after WebSocket drop #$dropCount (HTTP ${healthCheck.httpCode ?: 200}, ${healthCheck.latencyMs ?: 0}ms) to avoid disrupting Claude.",
+                                title = "WS drop ignored — HTTPS URL kept stable",
+                                message = "Kept the same live HTTPS URL open after WebSocket drop #$dropCount ($lastProbeDetail) so Gemini/Claude stay connected.",
                                 source = "TunnelAutoReconnect",
                                 detail = "Verified $liveUrl/health"
                             )
@@ -780,7 +804,7 @@ class MainViewModel(
                         category = TelemetryLogCategory.WS_RECONNECT,
                         severity = TelemetryLogSeverity.INFO,
                         title = "Tunnel auto-recovery started",
-                        message = "Reconnecting HTTPS tunnel relay after WebSocket drop #$dropCount.",
+                        message = "Reconnecting HTTPS tunnel relay after 3 failed health probes following WS drop #$dropCount.",
                         source = "TunnelAutoReconnect",
                         detail = "Auto-Turbo on high ping: ${cfg.autoTurboOnHighWsPing} • Turbo active: ${cfg.turboTunnelEnabled}"
                     )

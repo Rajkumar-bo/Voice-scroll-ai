@@ -73,6 +73,7 @@ import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
 import com.example.data.TunnelStatus
 import com.example.mcp.ClientConfigGenerator
+import com.example.mcp.UniversalSshTunnelClient
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.glassBorderStroke
 import com.example.ui.theme.glassCardColors
@@ -547,6 +548,49 @@ fun AiClientConnectorsCard(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+                    }
+
+                    // Honest URL lifetime badge so users know how long this HTTPS URL stays valid
+                    if (isHttpsLive) {
+                        val durability = remember(config, stats.liveTunnelUrl) {
+                            config.endpointDurability(stats.liveTunnelUrl)
+                        }
+                        val lifetimeBadge = remember(stats.liveTunnelUrl, durability) {
+                            UniversalSshTunnelClient.estimateSessionLifetimeBadge(
+                                publicUrl = stats.liveTunnelUrl.ifBlank { config.effectiveBaseUrl(stats.localIp, stats.liveTunnelUrl) },
+                                isPermanent = !durability.isTemporary
+                            )
+                        }
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = if (!durability.isTemporary) {
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_connector_url_lifetime_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Public,
+                                    contentDescription = null,
+                                    tint = if (!durability.isTemporary) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.ai_connectors_url_lifetime_label, lifetimeBadge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
 

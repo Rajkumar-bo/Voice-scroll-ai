@@ -66,9 +66,11 @@ class UniversalSshTunnelClient {
         const val LOCALHOST_RUN_HOST = "https://localhost.run"
         const val SERVEO_HOST = "https://serveo.net"
 
-        private const val KEEPALIVE_INTERVAL_MS = 15_000
-        private const val KEEPALIVE_MAX_MISSED = 3
-        private const val PINGGY_PROACTIVE_RENEW_MS = 52 * 60_000L
+        private const val KEEPALIVE_INTERVAL_MS = 25_000
+        private const val KEEPALIVE_MAX_MISSED = 6
+        private const val PINGGY_PROACTIVE_RENEW_MS = 58 * 60_000L
+        private const val KEEP_WARM_INTERVAL_MS = 90_000L
+        private const val WAKE_KEEPALIVE_MAX_STRIKES = 3
         private const val SSH_CONNECT_TIMEOUT_MS = 7_500
         private const val SSH_CHANNEL_TIMEOUT_MS = 6_000
         private const val URL_WAIT_TIMEOUT_MS = 9_500L
@@ -171,6 +173,32 @@ class UniversalSshTunnelClient {
             }
             return extractPublicHttpsUrlFromText(trimmed)
         }
+
+        /**
+         * Returns a concise, honest lifetime badge for the active MCP HTTPS URL so users know
+         * how long Gemini/Claude can keep calling the same pasted URL before renewal.
+         */
+        fun estimateSessionLifetimeBadge(publicUrl: String, isPermanent: Boolean): String {
+            if (isPermanent) return "Never expires"
+            val host = runCatching { URI(publicUrl.trim()).host }.getOrNull().orEmpty().lowercase(Locale.US)
+            return when {
+                host.contains("pinggy") -> "~60 min session (kept warm)"
+                host.contains("lhr.life") || host.contains("localhost.run") -> "Long SSH session (kept warm)"
+                host.contains("serveo") -> "~10 min anonymous (kept warm)"
+                host.isNotBlank() -> "Temporary HTTPS (kept warm)"
+                else -> "Start HTTPS tunnel"
+            }
+        }
+
+        /**
+         * Determines whether a wake/network keepalive check should drop the active SSH session.
+         * Never tears down a live URL on a single transient failure — requires [maxStrikes]
+         * consecutive failed keepalives.
+         */
+        internal fun shouldDropSessionAfterKeepAliveFailures(
+            consecutiveFailures: Int,
+            maxStrikes: Int = WAKE_KEEPALIVE_MAX_STRIKES
+        ): Boolean = consecutiveFailures >= maxStrikes
     }
 
     private enum class ProviderKind { PINGGY, LOCALHOST_RUN, SERVEO }
@@ -193,6 +221,9 @@ class UniversalSshTunnelClient {
 
     @Volatile
     private var lastPublicUrl: String = ""
+
+    @Volatile
+    private var lastHealthyRouteId: String? = null
 
     @Volatile
     private var activeSession: Session? = null
@@ -223,13 +254,16 @@ class UniversalSshTunnelClient {
 
     fun notifyNetworkOrWakeEvent(reason: String) {
         if (!running.get()) return
-        wakeSignal.set(true)
         val session = activeSession
         val channel = activeChannel
         if (session == null || !session.isConnected || channel == null || !channel.isConnected) {
-            Log.i(TAG, "Wake/network event ($reason) triggered immediate tunnel check/reconnect")
+            Log.i(TAG, "Wake/network event ($reason) found disconnected tunnel — triggering reconnect")
+            wakeSignal.set(true)
             runCatching { channel?.disconnect() }
             runCatching { session?.disconnect() }
+        } else {
+            // Softly verify on the monitor loop without tearing down a healthy live URL.
+            wakeSignal.set(true)
         }
     }
 
@@ -645,6 +679,7 @@ class UniversalSshTunnelClient {
 
         val handshakeMs = (System.currentTimeMillis() - connectStartMs).coerceAtLeast(1L)
         lastPublicUrl = assignedUrl
+        lastHealthyRouteId = route.id
         lastActiveUrlRef.set(System.currentTimeMillis())
 
         if (wasReconnect) {
@@ -675,17 +710,54 @@ class UniversalSshTunnelClient {
         onStateChanged(TunnelStatus.CONNECTED, assignedUrl, 1, null)
 
         val connectedAtMs = System.currentTimeMillis()
+        var lastKeepWarmAtMs = connectedAtMs
+        var consecutiveWakeFailures = 0
         var proactiveRenew = false
         while (running.get() && session.isConnected && channel.isConnected) {
+            val nowMs = System.currentTimeMillis()
             if (wakeSignal.getAndSet(false)) {
                 val alive = runCatching {
                     session.sendKeepAliveMsg()
                     true
                 }.getOrDefault(false)
-                if (!alive) break
+                if (alive) {
+                    consecutiveWakeFailures = 0
+                } else {
+                    consecutiveWakeFailures++
+                    Log.w(
+                        TAG,
+                        "Wake keepalive miss $consecutiveWakeFailures/$WAKE_KEEPALIVE_MAX_STRIKES on ${route.label}"
+                    )
+                    if (shouldDropSessionAfterKeepAliveFailures(consecutiveWakeFailures)) {
+                        break
+                    }
+                    delay(1_500L)
+                    // Schedule another soft check on the next loop iteration to confirm before dropping.
+                    wakeSignal.set(true)
+                    continue
+                }
+            }
+            // Gently warm the public HTTPS proxy every 90s so free SSH tunnels never expire from
+            // idle inactivity between Gemini replies. Never tears down the URL on a single miss.
+            if (nowMs - lastKeepWarmAtMs >= KEEP_WARM_INTERVAL_MS) {
+                lastKeepWarmAtMs = nowMs
+                runCatching {
+                    val warmReq = Request.Builder()
+                        .url("$assignedUrl/health")
+                        .header("Accept", "application/json")
+                        .header("User-Agent", "RemoteMCP-KeepWarm/1.0")
+                        .header("X-Pinggy-No-Screen", "true")
+                        .get()
+                        .build()
+                    verifyHttpClient.newCall(warmReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            lastActiveUrlRef.set(System.currentTimeMillis())
+                        }
+                    }
+                }
             }
             if (route.kind == ProviderKind.PINGGY &&
-                System.currentTimeMillis() - connectedAtMs >= PINGGY_PROACTIVE_RENEW_MS
+                nowMs - connectedAtMs >= PINGGY_PROACTIVE_RENEW_MS
             ) {
                 proactiveRenew = true
                 break
@@ -822,19 +894,27 @@ class UniversalSshTunnelClient {
         )
 
         val preferredHost = runCatching { URI(relayHost.trim()).host }.getOrNull()?.lowercase(Locale.US).orEmpty()
-        return when {
+        val baseOrder = when {
             preferredHost.contains("localhost.run") || transportProfile == TunnelTransportProfile.TLS_1_2_STRICT -> {
-                listOf(lhr22, serveo22, pinggyPrimary, pinggyFree)
+                listOf(lhr22, pinggyPrimary, pinggyFree, serveo22)
             }
             preferredHost.contains("serveo") -> {
-                listOf(serveo22, lhr22, pinggyPrimary, pinggyFree)
+                listOf(serveo22, pinggyPrimary, lhr22, pinggyFree)
             }
             preferredHost.contains("free.pinggy.io") || transportProfile == TunnelTransportProfile.ALT_SNI_LOCA_LT -> {
-                listOf(pinggyFree, lhr22, serveo22, pinggyPrimary)
+                listOf(pinggyFree, pinggyPrimary, lhr22, serveo22)
             }
             else -> {
-                listOf(pinggyPrimary, lhr22, serveo22, pinggyFree)
+                // Keep longest-lived splash-free routes first (Pinggy 60m -> localhost.run -> Serveo 10m anon).
+                listOf(pinggyPrimary, lhr22, pinggyFree, serveo22)
             }
+        }
+        val stickyId = lastHealthyRouteId
+        return if (!stickyId.isNullOrBlank() && baseOrder.any { it.id == stickyId } && !stickyId.contains("serveo")) {
+            val sticky = baseOrder.first { it.id == stickyId }
+            listOf(sticky) + baseOrder.filterNot { it.id == stickyId }
+        } else {
+            baseOrder
         }
     }
 

@@ -1038,4 +1038,5 @@
     <string name="ai_connectors_https_missing_note">Cloud AI apps (Claude.ai, ChatGPT, Gemini) require a live public https://.../mcp URL. Start the tunnel above before pasting.</string>
     <string name="ai_connectors_bearer_label">BEARER TOKEN</string>
     <string name="ai_connectors_sse_label">LEGACY SSE URL</string>
+    <string name="ai_connectors_url_lifetime_label">URL lifetime: %1$s</string>
 </resources>

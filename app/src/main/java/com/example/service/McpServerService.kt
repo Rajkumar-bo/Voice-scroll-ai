@@ -212,6 +212,10 @@ class McpServerService : Service() {
     private var networkCallbackArmed: Boolean = false
     @Volatile
     private var lastNetworkRecoveryAtMs: Long = 0L
+    @Volatile
+    private var lastNetworkHandle: Long? = null
+    @Volatile
+    private var lastHasInternet: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -251,8 +255,7 @@ class McpServerService : Service() {
                             AppStateRegistry.updateRuntimeStats { it.copy(localIp = currentIp) }
                             syncWakeLocks(cpuWakeLock = true, lowLatencyWifi = true)
                             if (!isManagedTunnelRunning(config) ||
-                                AppStateRegistry.runtimeStats.value.tunnelStatus == TunnelStatus.IDLE ||
-                                AppStateRegistry.runtimeStats.value.tunnelStatus == TunnelStatus.ERROR
+                                AppStateRegistry.runtimeStats.value.tunnelStatus == TunnelStatus.IDLE
                             ) {
                                 launchManagedTunnel(config, currentIp)
                             } else {
@@ -322,8 +325,15 @@ class McpServerService : Service() {
                                 )
                             )
                         }
-                        if (httpServer == null || !AppStateRegistry.runtimeStats.value.isRunning) {
+                        val curStats = AppStateRegistry.runtimeStats.value
+                        val alreadyLiveHttps = isManagedTunnelRunning(config) &&
+                            curStats.tunnelStatus == TunnelStatus.CONNECTED &&
+                            curStats.liveTunnelUrl.startsWith("https://", ignoreCase = true)
+                        if (httpServer == null || !curStats.isRunning) {
                             startHttpServerAndOptionalTunnelLocked(repo, config, currentIp, forceStartTunnel = true)
+                        } else if (!manualReconnect && alreadyLiveHttps) {
+                            // Never tear down and rotate a working HTTPS URL on a redundant START_TUNNEL intent.
+                            Log.i(TAG, "Keeping existing live HTTPS tunnel URL active: ${curStats.liveTunnelUrl}")
                         } else {
                             launchManagedTunnel(config, currentIp)
                         }
@@ -415,16 +425,26 @@ class McpServerService : Service() {
                 networkCallbackArmed = false
                 val callback = object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
+                        val handle = network.networkHandle
                         if (!networkCallbackArmed) {
                             networkCallbackArmed = true
+                            lastNetworkHandle = handle
                             return
                         }
+                        if (lastNetworkHandle == handle) return
+                        lastNetworkHandle = handle
                         handleNetworkOrSleepWake("Network available")
                     }
 
                     override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                         if (!networkCallbackArmed) return
-                        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                        val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        val handle = network.networkHandle
+                        // Ignore noisy RSSI/bandwidth updates on the same active network so live SSH URLs stay intact.
+                        if (lastNetworkHandle == handle && lastHasInternet == hasInternet) return
+                        lastNetworkHandle = handle
+                        lastHasInternet = hasInternet
+                        if (hasInternet) {
                             handleNetworkOrSleepWake("Network route updated")
                         }
                     }

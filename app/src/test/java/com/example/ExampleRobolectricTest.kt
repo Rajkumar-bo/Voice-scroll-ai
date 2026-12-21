@@ -2077,4 +2077,51 @@ class ExampleRobolectricTest {
       com.example.mcp.ClientConfigGenerator.CHATGPT_CONNECTORS_URL.startsWith("https://chatgpt.com/")
     )
   }
+
+  @Test
+  fun `verify URL stability guards keep live Gemini HTTPS URL from rotating on transient blips`() {
+    // Single or double wake keepalive failures MUST NOT drop the active SSH session/URL
+    org.junit.Assert.assertFalse(
+      com.example.mcp.UniversalSshTunnelClient.shouldDropSessionAfterKeepAliveFailures(0)
+    )
+    org.junit.Assert.assertFalse(
+      com.example.mcp.UniversalSshTunnelClient.shouldDropSessionAfterKeepAliveFailures(1)
+    )
+    org.junit.Assert.assertFalse(
+      com.example.mcp.UniversalSshTunnelClient.shouldDropSessionAfterKeepAliveFailures(2)
+    )
+    org.junit.Assert.assertTrue(
+      com.example.mcp.UniversalSshTunnelClient.shouldDropSessionAfterKeepAliveFailures(3)
+    )
+
+    // Verify honest session lifetime badges for every tunnel provider tier
+    assertEquals(
+      "Never expires",
+      com.example.mcp.UniversalSshTunnelClient.estimateSessionLifetimeBadge(
+        publicUrl = "https://mcp.yourdomain.com",
+        isPermanent = true
+      )
+    )
+    assertEquals(
+      "~60 min session (kept warm)",
+      com.example.mcp.UniversalSshTunnelClient.estimateSessionLifetimeBadge(
+        publicUrl = "https://abc123.a.free.pinggy.link",
+        isPermanent = false
+      )
+    )
+    assertEquals(
+      "Long SSH session (kept warm)",
+      com.example.mcp.UniversalSshTunnelClient.estimateSessionLifetimeBadge(
+        publicUrl = "https://xyz.lhr.life",
+        isPermanent = false
+      )
+    )
+    assertEquals(
+      "~10 min anonymous (kept warm)",
+      com.example.mcp.UniversalSshTunnelClient.estimateSessionLifetimeBadge(
+        publicUrl = "https://demo.serveousercontent.com",
+        isPermanent = false
+      )
+    )
+  }
 }
