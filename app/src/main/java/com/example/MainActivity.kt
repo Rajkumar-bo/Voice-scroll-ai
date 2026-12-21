@@ -102,6 +102,7 @@ import com.example.ui.components.CyberGrid3DBackground
 import com.example.ui.components.GestureMacroExportDialog
 import com.example.ui.components.GestureMacroRecorderDialog
 import com.example.ui.components.GestureMacroTimelineEditorDialog
+import com.example.ui.components.GlobalSearchDialog
 import com.example.ui.components.Icon3DAnimated
 import com.example.ui.components.OAuthTokenAlertBannerStack
 import com.example.ui.components.ProvideTilt3DSensor
@@ -111,6 +112,8 @@ import com.example.ui.components.TunnelStatusHeaderBar
 import com.example.ui.components.UpdatePromptDialog
 import com.example.ui.components.press3D
 import com.example.ui.components.selected3DNavIcon
+import com.example.ui.search.GlobalSearchSnapshot
+import com.example.ui.search.SearchActionTarget
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.PlaybookFlowchartScreen
 import com.example.ui.theme.RemoteMcpTheme
@@ -291,6 +294,7 @@ private fun RemoteMcpAppShell(
     var authError by remember { mutableStateOf<String?>(null) }
     var showSafPermissionGuide by rememberSaveable { mutableStateOf(false) }
     var showThemeSwitcherDialog by rememberSaveable { mutableStateOf(false) }
+    var showGlobalSearch by rememberSaveable { mutableStateOf(false) }
 
     fun triggerGoogleSignIn() {
         if (isSigningIn) return
@@ -547,6 +551,89 @@ private fun RemoteMcpAppShell(
         )
     }
 
+    if (showGlobalSearch) {
+        val telemetryLogs by vm.telemetryEventLogs.collectAsStateWithLifecycle()
+        val auditLogs by vm.auditLogs.collectAsStateWithLifecycle()
+        val deviceDownloads by vm.deviceDownloads.collectAsStateWithLifecycle()
+        val vfsEntries by vm.vfsEntries.collectAsStateWithLifecycle()
+        val termuxHistory by vm.termuxCommandHistory.collectAsStateWithLifecycle()
+        val urlCopiedMsg = stringResource(R.string.global_search_url_copied)
+
+        val searchSnapshot = remember(
+            stats.isRunning,
+            gestureMacros,
+            telemetryLogs,
+            auditLogs,
+            deviceDownloads,
+            vfsEntries,
+            authorizedClients,
+            termuxHistory
+        ) {
+            GlobalSearchSnapshot(
+                isServerRunning = stats.isRunning,
+                gestureMacros = gestureMacros,
+                telemetryLogs = telemetryLogs,
+                auditLogs = auditLogs,
+                deviceDownloads = deviceDownloads,
+                vfsEntries = vfsEntries,
+                authorizedClients = authorizedClients,
+                termuxHistory = termuxHistory
+            )
+        }
+
+        GlobalSearchDialog(
+            snapshot = searchSnapshot,
+            onSelectTarget = { target ->
+                when (target) {
+                    is SearchActionTarget.NavigateDestination -> vm.selectDestination(target.destination)
+                    SearchActionTarget.OpenTunnelConfig -> vm.openTunnelConfigSection()
+                    SearchActionTarget.OpenUpdates -> vm.openUpdatesSection()
+                    SearchActionTarget.OpenSecuritySessions -> vm.openSecuritySessionsTab()
+                    SearchActionTarget.OpenConnectorDiagnostics -> vm.openConnectorDiagnostics()
+                    SearchActionTarget.OpenAccessibilityInspector -> vm.openAccessibilityInspector()
+                    SearchActionTarget.OpenGestureRecorder -> vm.openGestureMacroRecorder()
+                    SearchActionTarget.OpenThemeSwitcher -> showThemeSwitcherDialog = true
+                    is SearchActionTarget.OpenToolPlayground -> vm.openToolInPlayground(target.toolName)
+                    is SearchActionTarget.OpenPlaybook -> vm.openPlaybookScreen()
+                    is SearchActionTarget.PlayGestureMacro -> {
+                        gestureMacros.firstOrNull { it.id == target.macroId }?.let { macro ->
+                            vm.playGestureMacro(macro)
+                        }
+                    }
+                    is SearchActionTarget.OpenTelemetryLogs -> vm.openTelemetryLogsScreen(target.category)
+                    is SearchActionTarget.PreviewDownload -> {
+                        vm.selectDestination(AppDestination.CONTROL)
+                        deviceDownloads.firstOrNull { it.id == target.entryId }?.let { entry ->
+                            vm.previewDeviceDownload(entry)
+                        }
+                    }
+                    is SearchActionTarget.PreviewVfsFile -> {
+                        vm.selectDestination(AppDestination.CONTROL)
+                        vm.previewVfsFile(target.virtualPath)
+                    }
+                    is SearchActionTarget.RunPhoneSearch -> {
+                        vm.selectDestination(AppDestination.CONTROL)
+                        vm.runQuickPhoneSearch(target.query, searchInsideApks = false)
+                    }
+                    SearchActionTarget.ToggleServer -> vm.toggleServer()
+                    SearchActionTarget.PingTunnel -> vm.pingConfiguredTunnel()
+                    SearchActionTarget.ReconnectTunnel -> vm.reconnectBuiltInTunnel()
+                    SearchActionTarget.CheckUpdates -> {
+                        vm.openUpdatesSection()
+                        vm.checkForAppUpdates()
+                    }
+                    SearchActionTarget.CopyEndpointUrl -> {
+                        val endpoint = config.mcpEndpoint(stats.localIp, stats.liveTunnelUrl)
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("MCP Endpoint URL", endpoint))
+                        Toast.makeText(context, urlCopiedMsg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDismiss = { showGlobalSearch = false }
+        )
+    }
+
     if (showGestureMacroRecorder) {
         GestureMacroRecorderDialog(
             latestScreenSnapshot = accessibilitySnapshot ?: latestScreenSnapshot,
@@ -618,6 +705,7 @@ private fun RemoteMcpAppShell(
                             vm.openSecurityScreen()
                         }
                     },
+                    onOpenGlobalSearch = { showGlobalSearch = true },
                     onOpenThemeSwitcher = { showThemeSwitcherDialog = true }
                 )
             },

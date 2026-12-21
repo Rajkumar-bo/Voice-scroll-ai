@@ -265,7 +265,7 @@ class McpServerService : Service() {
                             } else {
                                 notifyManagedTunnelWake(config, "Periodic sleep heartbeat")
                             }
-                            ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 60_000L)
+                            ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 30_000L)
                         } else if (config.continuousServerEnabled) {
                             AppStateRegistry.updateRuntimeStats { it.copy(localIp = currentIp) }
                             syncWakeLocks(cpuWakeLock = true, lowLatencyWifi = true)
@@ -1043,7 +1043,7 @@ class McpServerService : Service() {
 
         ServerPersistenceHelper.setTunnelSessionActive(applicationContext, true)
         syncWakeLocks(cpuWakeLock = true, lowLatencyWifi = true)
-        ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 60_000L)
+        ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 30_000L)
 
         val activeLocalPort = httpServer?.currentBoundPort()?.takeIf { it in 1..65535 } ?: config.port
         val proxyConfig = TunnelProxyConfig(

@@ -2333,4 +2333,118 @@ class ExampleRobolectricTest {
       com.example.data.AppStateRegistry.updateConfig(prevConfig)
     }
   }
+
+  @Test
+  fun `verify cellular SSH keepalive tuning and WebSocket public tunnel pacing backoff`() {
+    // Cellular CGNAT drops idle TCP in 30-60s, so SSH keepalive must stay strictly under 20s
+    org.junit.Assert.assertTrue(
+      "Expected KEEPALIVE_INTERVAL_MS <= 15s for cellular CGNAT stability",
+      com.example.mcp.UniversalSshTunnelClient.KEEPALIVE_INTERVAL_MS in 5_000..15_000
+    )
+
+    // Repeated silent keep-warm timeouts should drop a dead tunnel after 3 strikes
+    org.junit.Assert.assertFalse(com.example.mcp.UniversalSshTunnelClient.shouldDropAfterWarmTimeouts(0))
+    org.junit.Assert.assertFalse(com.example.mcp.UniversalSshTunnelClient.shouldDropAfterWarmTimeouts(2))
+    org.junit.Assert.assertTrue(com.example.mcp.UniversalSshTunnelClient.shouldDropAfterWarmTimeouts(3))
+
+    // Public wss:// tunnels get gentler ping pacing & wider stale timeout than localhost ws://
+    assertEquals(12_000L, com.example.mcp.WebSocketPingMonitor.pingIntervalMsFor(isPublicWss = true))
+    assertEquals(2_000L, com.example.mcp.WebSocketPingMonitor.pingIntervalMsFor(isPublicWss = false))
+    assertEquals(28_000_000_000L, com.example.mcp.WebSocketPingMonitor.staleTimeoutNsFor(isPublicWss = true))
+    assertEquals(8_000_000_000L, com.example.mcp.WebSocketPingMonitor.staleTimeoutNsFor(isPublicWss = false))
+
+    // Exponential reconnect backoff prevents rapid drop #23 storms on Serveo/Pinggy
+    assertEquals(3_000L, com.example.mcp.WebSocketPingMonitor.reconnectDelayMsFor(attempt = 1, isPublicWss = true))
+    assertEquals(6_000L, com.example.mcp.WebSocketPingMonitor.reconnectDelayMsFor(attempt = 2, isPublicWss = true))
+    assertEquals(12_000L, com.example.mcp.WebSocketPingMonitor.reconnectDelayMsFor(attempt = 3, isPublicWss = true))
+    assertEquals(24_000L, com.example.mcp.WebSocketPingMonitor.reconnectDelayMsFor(attempt = 4, isPublicWss = true))
+    assertEquals(30_000L, com.example.mcp.WebSocketPingMonitor.reconnectDelayMsFor(attempt = 8, isPublicWss = true))
+    assertEquals(2_000L, com.example.mcp.WebSocketPingMonitor.reconnectDelayMsFor(attempt = 1, isPublicWss = false))
+    assertEquals(10_000L, com.example.mcp.WebSocketPingMonitor.reconnectDelayMsFor(attempt = 9, isPublicWss = false))
+  }
+
+  @Test
+  fun `verify GlobalAppSearchEngine indexing ranking and GlobalSearchDialog interaction`() {
+    val snapshot = com.example.ui.search.GlobalSearchSnapshot(
+      isServerRunning = true,
+      gestureMacros = listOf(
+        com.example.data.GestureMacro(
+          id = "m_1",
+          name = "Scroll Feed Fast",
+          description = "Swipe down twice",
+          targetPackage = "com.example.feed",
+          tags = listOf("social", "swipe"),
+          steps = emptyList()
+        )
+      ),
+      telemetryLogs = listOf(
+        com.example.data.TelemetryEventLog(
+          id = "tel_502",
+          category = com.example.data.TelemetryLogCategory.WS_RECONNECT,
+          severity = com.example.data.TelemetryLogSeverity.ERROR,
+          title = "Serveo HTTP 502 Bad Gateway",
+          message = "Upstream tunnel failed on serveousercontent.com",
+          source = "UniversalSshTunnelClient"
+        )
+      ),
+      deviceDownloads = listOf(
+        com.example.data.DeviceDownloadEntry(
+          id = "dl_1",
+          uri = "content://downloads/1",
+          displayName = "diagnostic_report.json",
+          relativePath = "Download",
+          mimeType = "application/json"
+        )
+      ),
+      termuxHistory = listOf(
+        com.example.data.TermuxCommandHistoryItem(
+          id = "tx_1",
+          command = "curl -i https://example.com/health",
+          exitCode = 0,
+          success = true,
+          outputPreview = "HTTP/2 200"
+        )
+      )
+    )
+
+    val index = com.example.ui.search.GlobalAppSearchEngine.buildIndex(snapshot)
+    org.junit.Assert.assertTrue(index.any { it.category == com.example.ui.search.SearchCategory.SCREENS })
+    org.junit.Assert.assertTrue(index.any { it.category == com.example.ui.search.SearchCategory.TOOLS })
+    org.junit.Assert.assertTrue(index.any { it.category == com.example.ui.search.SearchCategory.PLAYBOOKS })
+    org.junit.Assert.assertTrue(index.any { it.id == "macro_m_1" })
+    org.junit.Assert.assertTrue(index.any { it.id == "telemetry_tel_502" && it.isErrorEntry })
+    org.junit.Assert.assertTrue(index.any { it.id == "download_dl_1" })
+    org.junit.Assert.assertTrue(index.any { it.id == "termux_tx_1" })
+
+    val logHits = com.example.ui.search.GlobalAppSearchEngine.search(
+      query = "502 serveo",
+      categoryFilter = com.example.ui.search.SearchCategory.ALL,
+      index = index
+    )
+    org.junit.Assert.assertTrue(logHits.any { it.id == "telemetry_tel_502" })
+
+    val counts = com.example.ui.search.GlobalAppSearchEngine.countByCategory(index, "diagnostic_report")
+    assertEquals(1, counts[com.example.ui.search.SearchCategory.FILES])
+
+    var selectedTarget: com.example.ui.search.SearchActionTarget? = null
+    var dismissed = false
+    composeTestRule.setContent {
+      com.example.ui.theme.RemoteMcpTheme {
+        com.example.ui.components.GlobalSearchDialog(
+          snapshot = snapshot,
+          onSelectTarget = { selectedTarget = it },
+          onDismiss = { dismissed = true }
+        )
+      }
+    }
+
+    composeTestRule.onNodeWithTag("global_search_dialog").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("global_search_input").performTextInput("Scroll Feed Fast")
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("global_search_result_macro_m_1").performClick()
+    composeTestRule.waitForIdle()
+
+    org.junit.Assert.assertTrue(dismissed)
+    assertEquals(com.example.ui.search.SearchActionTarget.PlayGestureMacro("m_1"), selectedTarget)
+  }
 }

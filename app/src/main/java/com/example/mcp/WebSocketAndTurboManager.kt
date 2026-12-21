@@ -85,12 +85,28 @@ data class WebSocketPingState(
  * public tunneled `wss://`, measuring true round-trip latency, jitter, and frame delivery.
  */
 class WebSocketPingMonitor {
+    companion object {
+        internal fun pingIntervalMsFor(isPublicWss: Boolean): Long =
+            if (isPublicWss) 12_000L else 2_000L
+
+        internal fun staleTimeoutNsFor(isPublicWss: Boolean): Long =
+            if (isPublicWss) 28_000_000_000L else 8_000_000_000L
+
+        internal fun reconnectDelayMsFor(attempt: Int, isPublicWss: Boolean): Long {
+            val safeAttempt = attempt.coerceAtLeast(1)
+            val base = if (isPublicWss) 3_000L else 2_000L
+            val max = if (isPublicWss) 30_000L else 10_000L
+            val factor = 1L shl (safeAttempt - 1).coerceAtMost(4)
+            return (base * factor).coerceAtMost(max)
+        }
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val client = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
         .writeTimeout(6, TimeUnit.SECONDS)
-        .pingInterval(10, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
         .build()
@@ -100,6 +116,7 @@ class WebSocketPingMonitor {
 
     private val seqGenerator = AtomicLong(1L)
     private val consecutiveTimeouts = AtomicInteger(0)
+    private val consecutiveReconnectAttempts = AtomicInteger(0)
     private val pendingTimestamps = ConcurrentHashMap<Long, Pair<Long, Long>>() // seq -> (elapsedRealtimeNanos, wallMs)
 
     @Volatile
@@ -279,6 +296,7 @@ class WebSocketPingMonitor {
                     return
                 }
                 consecutiveTimeouts.set(0)
+                consecutiveReconnectAttempts.set(0)
                 pendingTimestamps.clear()
                 val wasRecovered = hadDropSinceConnect || _state.value.reconnectCount > 0
                 hadDropSinceConnect = false
@@ -396,7 +414,7 @@ class WebSocketPingMonitor {
         pingLoopJob = scope.launch {
             sendPingFrame(webSocket)
             while (isActive && activeSocket === webSocket && _state.value.monitoringEnabled) {
-                delay(2_000L)
+                delay(pingIntervalMsFor(currentIsPublic))
                 if (activeSocket === webSocket && _state.value.monitoringEnabled) {
                     pruneTimedOutPings()
                     sendPingFrame(webSocket)
@@ -424,7 +442,7 @@ class WebSocketPingMonitor {
     }
 
     private fun pruneTimedOutPings() {
-        val cutoffNs = SystemClock.elapsedRealtimeNanos() - 8_000_000_000L
+        val cutoffNs = SystemClock.elapsedRealtimeNanos() - staleTimeoutNsFor(currentIsPublic)
         val expired = pendingTimestamps.entries.filter { it.value.first < cutoffNs }.map { it.key }
         if (expired.isNotEmpty()) {
             expired.forEach { seq ->
@@ -507,8 +525,10 @@ class WebSocketPingMonitor {
     private fun scheduleReconnect() {
         reconnectJob?.cancel()
         if (!autoReconnectEnabled || !_state.value.monitoringEnabled || currentTargetUrl.isBlank()) return
+        val attempt = consecutiveReconnectAttempts.incrementAndGet()
+        val delayMs = reconnectDelayMsFor(attempt, currentIsPublic)
         reconnectJob = scope.launch {
-            delay(2_200L)
+            delay(delayMs)
             if (autoReconnectEnabled && _state.value.monitoringEnabled && currentTargetUrl.isNotBlank()) {
                 connectTo(currentTargetUrl, currentBearerHeader, currentTransportLabel, currentIsPublic, forceRestart = true)
             }

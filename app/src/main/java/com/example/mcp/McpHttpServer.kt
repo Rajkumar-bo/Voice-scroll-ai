@@ -1983,6 +1983,7 @@ class McpHttpServer(
         runCatching {
             socket.soTimeout = 0
             socket.tcpNoDelay = true
+            socket.keepAlive = true
         }
 
         val initialHello = JSONObject().apply {

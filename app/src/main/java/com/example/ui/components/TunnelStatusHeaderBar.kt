@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SettingsEthernet
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.VpnKey
@@ -106,6 +107,7 @@ fun TunnelStatusHeaderBar(
     onStartServer: () -> Unit,
     onOpenTunnelConfig: () -> Unit,
     onOpenSecurityVault: () -> Unit,
+    onOpenGlobalSearch: () -> Unit = {},
     onOpenThemeSwitcher: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -180,10 +182,10 @@ fun TunnelStatusHeaderBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { expanded = !expanded }
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
                     .testTag("header_tunnel_status_bar"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 // 3D Rotating Signal Beacon
                 SignalBeacon3D(
@@ -285,7 +287,7 @@ fun TunnelStatusHeaderBar(
                         .height(36.dp)
                         .press3D()
                         .testTag("header_ping_tunnel_button"),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     border = BorderStroke(1.dp, statusColor.copy(alpha = 0.55f))
                 ) {
                     if (probeState.isProbing) {
@@ -302,12 +304,30 @@ fun TunnelStatusHeaderBar(
                             tint = statusColor
                         )
                     }
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(
                         text = if (probeState.isProbing) "..." else "Ping",
                         fontFamily = MonoFontFamily,
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                // 1-Tap Global Search Everything Button
+                IconButton(
+                    onClick = {
+                        expanded = false
+                        onOpenGlobalSearch()
+                    },
+                    modifier = Modifier
+                        .press3D()
+                        .testTag("header_global_search_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = androidx.compose.ui.res.stringResource(com.example.R.string.global_search_open_desc),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
 

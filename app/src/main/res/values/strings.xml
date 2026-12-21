@@ -1047,4 +1047,19 @@
     <string name="copy_error_toast">Error details copied — paste to share</string>
     <string name="perm_relay_switch_universal_btn">Use Universal HTTPS Instead</string>
     <string name="perm_relay_temp_url_warning">Warning: This URL is a temporary tunnel domain, not a Permanent WSS Relay. Switch to Universal HTTPS or deploy the Cloudflare Worker / Node.js relay script below.</string>
+
+    <!-- Global In-App Search -->
+    <string name="global_search_title">Search Everything</string>
+    <string name="global_search_placeholder">Search screens, tools, logs, files, macros…</string>
+    <string name="global_search_open_desc">Search anything in the app</string>
+    <string name="global_search_close_desc">Close search</string>
+    <string name="global_search_clear_desc">Clear search query</string>
+    <string name="global_search_quick_suggestions">Quick searches</string>
+    <string name="global_search_empty_title">No matching results</string>
+    <string name="global_search_empty_tip">Try another keyword, switch category to All, or search phone files directly.</string>
+    <string name="global_search_reset_filter">Show All</string>
+    <string name="global_search_phone_files_btn">Search Phone Files</string>
+    <string name="global_search_deep_file_title">Search phone files for \"%1$s\"</string>
+    <string name="global_search_deep_file_sub">Runs deep search across mounted folders &amp; Downloads</string>
+    <string name="global_search_url_copied">MCP URL copied to clipboard</string>
 </resources>

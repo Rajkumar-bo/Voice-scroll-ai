@@ -67,10 +67,11 @@ class UniversalSshTunnelClient {
         const val LOCALHOST_RUN_HOST = "https://localhost.run"
         const val SERVEO_HOST = "https://serveo.net"
 
-        private const val KEEPALIVE_INTERVAL_MS = 25_000
-        private const val KEEPALIVE_MAX_MISSED = 6
+        internal const val KEEPALIVE_INTERVAL_MS = 12_000
+        private const val KEEPALIVE_MAX_MISSED = 8
         private const val PINGGY_PROACTIVE_RENEW_MS = 58 * 60_000L
-        private const val KEEP_WARM_INTERVAL_MS = 45_000L
+        private const val KEEP_WARM_INTERVAL_MS = 25_000L
+        private const val KEEP_WARM_MAX_TIMEOUTS = 3
         private const val BAD_GATEWAY_CONFIRM_DELAY_MS = 2_000L
         private const val BAD_GATEWAY_MAX_STRIKES = 2
         private const val ROUTE_BAD_GATEWAY_COOLDOWN_MS = 3 * 60_000L
@@ -203,6 +204,15 @@ class UniversalSshTunnelClient {
             consecutiveFailures: Int,
             maxStrikes: Int = WAKE_KEEPALIVE_MAX_STRIKES
         ): Boolean = consecutiveFailures >= maxStrikes
+
+        /**
+         * Returns true when repeated keep-warm HTTP probes time out / fail to reach the
+         * public tunnel endpoint (common when cellular CGNAT silently drops a reverse tunnel).
+         */
+        internal fun shouldDropAfterWarmTimeouts(
+            consecutiveTimeouts: Int,
+            maxTimeouts: Int = KEEP_WARM_MAX_TIMEOUTS
+        ): Boolean = consecutiveTimeouts >= maxTimeouts
 
         /**
          * Returns true when an HTTP response indicates the reverse tunnel proxy cannot reach
@@ -593,6 +603,9 @@ class UniversalSshTunnelClient {
             // Only pin to a single IPv4 when explicitly requested (preferred relay IP or DoH profile).
             // Otherwise let OS dual-stack DNS handle IPv4/IPv6/NAT64 networks cleanly.
             session.setSocketFactory(DirectIpSocketFactory(resolvedIp))
+        } else {
+            // Ensure TCP SO_KEEPALIVE and TCP_NODELAY are enabled on cellular dual-stack sockets.
+            session.setSocketFactory(KeepAliveSocketFactory())
         }
 
         activeSession = session
@@ -812,6 +825,7 @@ class UniversalSshTunnelClient {
         var lastKeepWarmAtMs = connectedAtMs
         var consecutiveWakeFailures = 0
         var consecutiveGatewayErrors = 0
+        var consecutiveWarmTimeouts = 0
         var fatalRouteError: String? = null
         var proactiveRenew = false
         while (running.get() && session.isConnected && channel.isConnected) {
@@ -865,7 +879,22 @@ class UniversalSshTunnelClient {
                         resp.code
                     }
                 }.getOrNull()
-                if (isBadGatewayOrUpstreamDown(warmCode)) {
+                if (warmCode == null) {
+                    consecutiveWarmTimeouts++
+                    Log.w(
+                        TAG,
+                        "Keep-warm probe timed out on $assignedUrl " +
+                            "(strike $consecutiveWarmTimeouts/$KEEP_WARM_MAX_TIMEOUTS)"
+                    )
+                    if (shouldDropAfterWarmTimeouts(consecutiveWarmTimeouts)) {
+                        if (lastHealthyRouteId == route.id) lastHealthyRouteId = null
+                        fatalRouteError = "${route.label}: tunnel stopped responding (keep-warm timeout)"
+                        break
+                    }
+                    // Force an SSH keepalive check on the next loop iteration to catch dead NAT sockets fast.
+                    wakeSignal.set(true)
+                } else if (isBadGatewayOrUpstreamDown(warmCode)) {
+                    consecutiveWarmTimeouts = 0
                     consecutiveGatewayErrors++
                     Log.w(
                         TAG,
@@ -882,8 +911,9 @@ class UniversalSshTunnelClient {
                     delay(BAD_GATEWAY_CONFIRM_DELAY_MS)
                     lastKeepWarmAtMs = nowMs - KEEP_WARM_INTERVAL_MS
                     continue
-                } else if (warmCode != null && warmCode in 200..299) {
+                } else if (warmCode in 200..299) {
                     consecutiveGatewayErrors = 0
+                    consecutiveWarmTimeouts = 0
                 }
             }
             if (route.kind == ProviderKind.PINGGY &&
@@ -1162,10 +1192,25 @@ class UniversalSshTunnelClient {
     ) : com.jcraft.jsch.SocketFactory {
         override fun createSocket(host: String?, port: Int): Socket {
             return Socket().apply {
-                soTimeout = 25_000
+                soTimeout = 30_000
                 tcpNoDelay = true
                 keepAlive = true
                 connect(InetSocketAddress(targetIp, port), 12_000)
+            }
+        }
+
+        override fun getInputStream(socket: Socket): InputStream = socket.getInputStream()
+        override fun getOutputStream(socket: Socket): OutputStream = socket.getOutputStream()
+    }
+
+    private class KeepAliveSocketFactory : com.jcraft.jsch.SocketFactory {
+        override fun createSocket(host: String?, port: Int): Socket {
+            val targetHost = host?.trim().orEmpty()
+            return Socket().apply {
+                soTimeout = 30_000
+                tcpNoDelay = true
+                keepAlive = true
+                connect(InetSocketAddress(targetHost, port), 12_000)
             }
         }
 
