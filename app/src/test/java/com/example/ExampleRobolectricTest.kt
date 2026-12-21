@@ -2124,4 +2124,90 @@ class ExampleRobolectricTest {
       )
     )
   }
+
+  @Test
+  fun `verify 502 Bad Gateway detection cooldown failover and Serveo health handling`() {
+    // 1. Gateway error classification
+    org.junit.Assert.assertTrue(com.example.mcp.UniversalSshTunnelClient.isBadGatewayOrUpstreamDown(502))
+    org.junit.Assert.assertTrue(com.example.mcp.UniversalSshTunnelClient.isBadGatewayOrUpstreamDown(503))
+    org.junit.Assert.assertTrue(com.example.mcp.UniversalSshTunnelClient.isBadGatewayOrUpstreamDown(504))
+    org.junit.Assert.assertFalse(com.example.mcp.UniversalSshTunnelClient.isBadGatewayOrUpstreamDown(200))
+    org.junit.Assert.assertFalse(com.example.mcp.UniversalSshTunnelClient.isBadGatewayOrUpstreamDown(404))
+    org.junit.Assert.assertFalse(com.example.mcp.UniversalSshTunnelClient.isBadGatewayOrUpstreamDown(null))
+
+    // 2. Serveo host classification (including exact user-reported subdomain format)
+    org.junit.Assert.assertTrue(
+      com.example.mcp.UniversalSshTunnelClient.isServeoHost(
+        "https://f14d8caf8f2452e6-152-56-142-112.serveousercontent.com"
+      )
+    )
+    org.junit.Assert.assertTrue(
+      com.example.mcp.UniversalSshTunnelClient.isServeoHost("https://demo.serveo.net")
+    )
+    org.junit.Assert.assertFalse(
+      com.example.mcp.UniversalSshTunnelClient.isServeoHost("https://abc.a.free.pinggy.link")
+    )
+    org.junit.Assert.assertFalse(
+      com.example.mcp.UniversalSshTunnelClient.isServeoHost("https://xyz.lhr.life")
+    )
+
+    // 3. Cooldown pushes broken Serveo route behind healthy Pinggy & localhost.run routes
+    val now = 1_000_000L
+    val reordered = com.example.mcp.UniversalSshTunnelClient.orderRouteIdsWithCooldowns(
+      baseOrderIds = listOf("serveo_22", "pinggy_a_443", "localhost_run_22", "pinggy_free_443"),
+      stickyHealthyId = "serveo_22",
+      cooldownUntilMs = mapOf("serveo_22" to (now + 180_000L)),
+      nowMs = now
+    )
+    assertEquals(
+      listOf("pinggy_a_443", "localhost_run_22", "pinggy_free_443", "serveo_22"),
+      reordered
+    )
+
+    // 4. Local port reachability returns false on closed port and true on live McpHttpServer
+    val closedPort = java.net.ServerSocket(0).use { it.localPort }
+    org.junit.Assert.assertFalse(
+      com.example.mcp.UniversalSshTunnelClient.isLocalPortReachable(closedPort, timeoutMs = 400)
+    )
+
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+    val prevConfig = com.example.data.AppStateRegistry.config.value
+    val prevStats = com.example.data.AppStateRegistry.runtimeStats.value
+    val server = com.example.mcp.McpHttpServer(
+      rpcHandler = com.example.mcp.McpJsonRpcHandler(com.example.mcp.McpToolExecutor(context)),
+      appContext = context
+    )
+    try {
+      com.example.data.AppStateRegistry.updateConfig(
+        prevConfig.copy(authMode = com.example.data.AuthMode.OPEN_LAN)
+      )
+      val bound = server.start(port = 0, bindAllInterfaces = false).getOrThrow()
+      org.junit.Assert.assertTrue(
+        com.example.mcp.UniversalSshTunnelClient.isLocalPortReachable(bound.port, timeoutMs = 500)
+      )
+      val healthResp = sendRawHttpRequest(
+        port = bound.port,
+        rawRequest = "GET /health HTTP/1.1\r\n" +
+          "Host: f14d8caf8f2452e6-152-56-142-112.serveousercontent.com\r\n" +
+          "Accept: application/json\r\n\r\n",
+        readFullUntilClose = true
+      )
+      org.junit.Assert.assertTrue(
+        "Expected 200 OK on /health for Serveo host, got: $healthResp",
+        healthResp.startsWith("HTTP/1.1 200 OK")
+      )
+      org.junit.Assert.assertTrue(
+        "Expected Connection: close on Serveo /health, got: $healthResp",
+        healthResp.contains("Connection: close", ignoreCase = true)
+      )
+      org.junit.Assert.assertTrue(
+        "Expected status ok JSON on /health, got: $healthResp",
+        healthResp.contains("\"status\":\"ok\"")
+      )
+    } finally {
+      server.stop()
+      com.example.data.AppStateRegistry.updateConfig(prevConfig)
+      com.example.data.AppStateRegistry.updateRuntimeStats { prevStats }
+    }
+  }
 }

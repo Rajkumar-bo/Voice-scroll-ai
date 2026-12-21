@@ -216,6 +216,8 @@ class McpServerService : Service() {
     private var lastNetworkHandle: Long? = null
     @Volatile
     private var lastHasInternet: Boolean = false
+    @Volatile
+    private var lastLocalSelfHealAtMs: Long = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -254,7 +256,9 @@ class McpServerService : Service() {
                         } else if (config.isManagedOnDeviceTunnel()) {
                             AppStateRegistry.updateRuntimeStats { it.copy(localIp = currentIp) }
                             syncWakeLocks(cpuWakeLock = true, lowLatencyWifi = true)
+                            val portMatches = isManagedTunnelPortSynced(config)
                             if (!isManagedTunnelRunning(config) ||
+                                !portMatches ||
                                 AppStateRegistry.runtimeStats.value.tunnelStatus == TunnelStatus.IDLE
                             ) {
                                 launchManagedTunnel(config, currentIp)
@@ -327,6 +331,7 @@ class McpServerService : Service() {
                         }
                         val curStats = AppStateRegistry.runtimeStats.value
                         val alreadyLiveHttps = isManagedTunnelRunning(config) &&
+                            isManagedTunnelPortSynced(config) &&
                             curStats.tunnelStatus == TunnelStatus.CONNECTED &&
                             curStats.liveTunnelUrl.startsWith("https://", ignoreCase = true)
                         if (httpServer == null || !curStats.isRunning) {
@@ -672,7 +677,11 @@ class McpServerService : Service() {
             updateNotification(config.mcpEndpoint(currentIp, AppStateRegistry.runtimeStats.value.liveTunnelUrl))
             if (forceStartTunnel) {
                 val tStatus = AppStateRegistry.runtimeStats.value.tunnelStatus
-                if (!isManagedTunnelRunning(config) || tStatus == TunnelStatus.IDLE || tStatus == TunnelStatus.ERROR) {
+                if (!isManagedTunnelRunning(config) ||
+                    !isManagedTunnelPortSynced(config) ||
+                    tStatus == TunnelStatus.IDLE ||
+                    tStatus == TunnelStatus.ERROR
+                ) {
                     launchManagedTunnel(config, currentIp)
                 } else {
                     notifyManagedTunnelWake(config, "Service check")
@@ -767,6 +776,15 @@ class McpServerService : Service() {
         TunnelMode.PERSISTENT_RELAY -> persistentRelayClient.isRunning()
         TunnelMode.BUILT_IN_HTTPS -> tunnelClient.isRunning()
         else -> false
+    }
+
+    private fun isManagedTunnelPortSynced(config: ServerConfig): Boolean {
+        val boundPort = httpServer?.currentBoundPort() ?: -1
+        if (boundPort !in 1..65535) return false
+        return when (config.tunnelMode) {
+            TunnelMode.BUILT_IN_HTTPS -> tunnelClient.currentLocalPort() == boundPort
+            else -> true
+        }
     }
 
     private fun notifyManagedTunnelWake(config: ServerConfig, reason: String) {
@@ -1017,6 +1035,32 @@ class McpServerService : Service() {
             transportProfile = config.tunnelTransportProfile,
             proxyConfig = proxyConfig,
             backoffPolicy = backoffPolicy,
+            onLocalServerUnreachable = { deadPort ->
+                val now = System.currentTimeMillis()
+                if (now - lastLocalSelfHealAtMs < 10_000L) {
+                    Log.d(TAG, "Skipping duplicate local self-heal for port $deadPort (cooldown active)")
+                    return@start
+                }
+                lastLocalSelfHealAtMs = now
+                Log.w(TAG, "Tunnel reported local MCP port $deadPort unreachable — restarting HTTP server")
+                serviceScope.launch {
+                    serverMutex.withLock {
+                        val latestCfg = repo.ensureInitialized()
+                        val ip = discoverLocalIpv4()
+                        val boundNow = httpServer?.currentBoundPort() ?: -1
+                        if (httpServer == null || boundNow != deadPort || !UniversalSshTunnelClient.isLocalPortReachable(boundNow)) {
+                            httpServer?.stop()
+                            httpServer = null
+                            startHttpServerAndOptionalTunnelLocked(
+                                repo = repo,
+                                config = latestCfg,
+                                currentIp = ip,
+                                forceStartTunnel = latestCfg.isManagedOnDeviceTunnel()
+                            )
+                        }
+                    }
+                }
+            },
             onMetricsEvent = { event ->
                 val now = System.currentTimeMillis()
                 when (event) {

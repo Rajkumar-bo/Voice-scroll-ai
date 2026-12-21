@@ -38,6 +38,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -69,7 +70,10 @@ class UniversalSshTunnelClient {
         private const val KEEPALIVE_INTERVAL_MS = 25_000
         private const val KEEPALIVE_MAX_MISSED = 6
         private const val PINGGY_PROACTIVE_RENEW_MS = 58 * 60_000L
-        private const val KEEP_WARM_INTERVAL_MS = 90_000L
+        private const val KEEP_WARM_INTERVAL_MS = 45_000L
+        private const val BAD_GATEWAY_CONFIRM_DELAY_MS = 2_000L
+        private const val BAD_GATEWAY_MAX_STRIKES = 2
+        private const val ROUTE_BAD_GATEWAY_COOLDOWN_MS = 3 * 60_000L
         private const val WAKE_KEEPALIVE_MAX_STRIKES = 3
         private const val SSH_CONNECT_TIMEOUT_MS = 7_500
         private const val SSH_CHANNEL_TIMEOUT_MS = 6_000
@@ -199,6 +203,64 @@ class UniversalSshTunnelClient {
             consecutiveFailures: Int,
             maxStrikes: Int = WAKE_KEEPALIVE_MAX_STRIKES
         ): Boolean = consecutiveFailures >= maxStrikes
+
+        /**
+         * Returns true when an HTTP response indicates the reverse tunnel proxy cannot reach
+         * the on-device MCP server (e.g., Serveo/Pinggy returning 502 Bad Gateway).
+         */
+        internal fun isBadGatewayOrUpstreamDown(httpCode: Int?): Boolean =
+            httpCode != null && httpCode in setOf(502, 503, 504)
+
+        /**
+         * Returns true for Serveo hosts, whose anonymous reverse proxy frequently drops its
+         * forwarding mapping and serves HTTP 502 even while the SSH session remains connected.
+         */
+        internal fun isServeoHost(url: String): Boolean {
+            val host = runCatching { URI(url.trim()).host }.getOrNull().orEmpty().lowercase(Locale.US)
+            return host.endsWith(".serveousercontent.com") || host.endsWith(".serveo.net") || host == "serveo.net"
+        }
+
+        /**
+         * Fast loopback TCP reachability check to verify the local MCP server is actually
+         * listening on `127.0.0.1:$port` before/during SSH reverse port forwarding.
+         */
+        internal fun isLocalPortReachable(port: Int, timeoutMs: Int = 1_500): Boolean {
+            if (port !in 1..65535) return false
+            return runCatching {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress("127.0.0.1", port), timeoutMs)
+                    true
+                }
+            }.getOrDefault(false)
+        }
+
+        /**
+         * Orders tunnel routes so sticky healthy routes run first while any route currently
+         * in a 502/503/504 cooldown window is moved behind healthy alternatives.
+         */
+        internal fun orderRouteIdsWithCooldowns(
+            baseOrderIds: List<String>,
+            stickyHealthyId: String?,
+            cooldownUntilMs: Map<String, Long>,
+            nowMs: Long
+        ): List<String> {
+            val healthy = mutableListOf<String>()
+            val cooledDown = mutableListOf<String>()
+            for (id in baseOrderIds) {
+                val until = cooldownUntilMs[id] ?: 0L
+                if (until > nowMs) cooledDown.add(id) else healthy.add(id)
+            }
+            val prioritized = if (
+                !stickyHealthyId.isNullOrBlank() &&
+                !stickyHealthyId.contains("serveo") &&
+                healthy.contains(stickyHealthyId)
+            ) {
+                listOf(stickyHealthyId) + healthy.filterNot { it == stickyHealthyId }
+            } else {
+                healthy
+            }
+            return prioritized + cooledDown
+        }
     }
 
     private enum class ProviderKind { PINGGY, LOCALHOST_RUN, SERVEO }
@@ -226,10 +288,18 @@ class UniversalSshTunnelClient {
     private var lastHealthyRouteId: String? = null
 
     @Volatile
+    private var activeLocalPort: Int = -1
+
+    @Volatile
+    private var activeRemoteBindPort: Int? = null
+
+    @Volatile
     private var activeSession: Session? = null
 
     @Volatile
     private var activeChannel: Channel? = null
+
+    private val routeCooldowns = ConcurrentHashMap<String, Long>()
 
     private var supervisorJob: Job? = null
     private var tunnelScope: CoroutineScope? = null
@@ -249,6 +319,8 @@ class UniversalSshTunnelClient {
         .build()
 
     fun isRunning(): Boolean = running.get()
+
+    fun currentLocalPort(): Int = activeLocalPort
 
     fun isOnTemporaryFallback(): Boolean = false
 
@@ -276,6 +348,7 @@ class UniversalSshTunnelClient {
         transportProfile: TunnelTransportProfile = TunnelTransportProfile.AUTO_ADAPTIVE,
         proxyConfig: TunnelProxyConfig = TunnelProxyConfig(),
         backoffPolicy: TunnelBackoffPolicy = TunnelBackoffPolicy(),
+        onLocalServerUnreachable: ((Int) -> Unit)? = null,
         onMetricsEvent: (TunnelClientEvent) -> Unit = {},
         onStateChanged: (status: TunnelStatus, publicUrl: String, activeCount: Int, error: String?) -> Unit
     ) {
@@ -283,6 +356,7 @@ class UniversalSshTunnelClient {
         running.set(true)
         wakeSignal.set(false)
         activeConnections.set(0)
+        activeLocalPort = localPort
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         tunnelScope = scope
@@ -342,6 +416,7 @@ class UniversalSshTunnelClient {
                             proxyConfig = proxyConfig,
                             wasReconnect = everConnected,
                             transportProfile = transportProfile,
+                            onLocalServerUnreachable = onLocalServerUnreachable,
                             onMetricsEvent = onMetricsEvent,
                             onStateChanged = onStateChanged,
                             onHealthyConnected = {
@@ -418,6 +493,7 @@ class UniversalSshTunnelClient {
         running.set(false)
         wakeSignal.set(false)
         lastPublicUrl = ""
+        activeLocalPort = -1
         activeConnections.set(0)
         closeActiveSession()
         runCatching { supervisorJob?.cancel() }
@@ -427,9 +503,15 @@ class UniversalSshTunnelClient {
     }
 
     private fun closeActiveSession() {
+        val bindPort = activeRemoteBindPort
+        activeRemoteBindPort = null
+        val session = activeSession
+        if (bindPort != null && session != null) {
+            runCatching { session.delPortForwardingR(bindPort) }
+        }
         runCatching { activeChannel?.disconnect() }
         activeChannel = null
-        runCatching { activeSession?.disconnect() }
+        runCatching { session?.disconnect() }
         activeSession = null
     }
 
@@ -445,6 +527,7 @@ class UniversalSshTunnelClient {
         proxyConfig: TunnelProxyConfig,
         wasReconnect: Boolean,
         transportProfile: TunnelTransportProfile,
+        onLocalServerUnreachable: ((Int) -> Unit)?,
         onMetricsEvent: (TunnelClientEvent) -> Unit,
         onStateChanged: (status: TunnelStatus, publicUrl: String, activeCount: Int, error: String?) -> Unit,
         onHealthyConnected: () -> Unit
@@ -516,7 +599,12 @@ class UniversalSshTunnelClient {
         session.connect(SSH_CONNECT_TIMEOUT_MS)
 
         val remoteBindPort = if (route.kind == ProviderKind.PINGGY) 0 else 80
+        if (!isLocalPortReachable(localPort)) {
+            Log.w(TAG, "Local MCP server port $localPort is not accepting connections before opening ${route.label}")
+            onLocalServerUnreachable?.invoke(localPort)
+        }
         session.setPortForwardingR(remoteBindPort, "127.0.0.1", localPort)
+        activeRemoteBindPort = remoteBindPort
 
         var localDebuggerPort: Int? = null
         if (route.kind == ProviderKind.PINGGY) {
@@ -667,11 +755,22 @@ class UniversalSshTunnelClient {
             return RouteSessionOutcome(errorMessage = "${route.label}: timed out waiting for https:// URL$extra")
         }
 
-        val splashFreeCheck = verifySplashFreeHealth(assignedUrl)
+        val splashFreeCheck = verifySplashFreeHealth(assignedUrl, localPort)
         if (!splashFreeCheck.ok) {
             ptyReaderJob.cancel()
             stderrReaderJob?.cancel()
             readerScope.cancel()
+            if (isBadGatewayOrUpstreamDown(splashFreeCheck.httpCode) || isServeoHost(assignedUrl)) {
+                routeCooldowns[route.id] = System.currentTimeMillis() + ROUTE_BAD_GATEWAY_COOLDOWN_MS
+                if (lastHealthyRouteId == route.id) lastHealthyRouteId = null
+                Log.w(
+                    TAG,
+                    "Cooling down ${route.id} for ${ROUTE_BAD_GATEWAY_COOLDOWN_MS / 1000}s after failed health check: ${splashFreeCheck.detail}"
+                )
+            }
+            if (!isLocalPortReachable(localPort)) {
+                onLocalServerUnreachable?.invoke(localPort)
+            }
             return RouteSessionOutcome(
                 errorMessage = "${route.label}: ${splashFreeCheck.detail}"
             )
@@ -712,6 +811,8 @@ class UniversalSshTunnelClient {
         val connectedAtMs = System.currentTimeMillis()
         var lastKeepWarmAtMs = connectedAtMs
         var consecutiveWakeFailures = 0
+        var consecutiveGatewayErrors = 0
+        var fatalRouteError: String? = null
         var proactiveRenew = false
         while (running.get() && session.isConnected && channel.isConnected) {
             val nowMs = System.currentTimeMillis()
@@ -729,6 +830,7 @@ class UniversalSshTunnelClient {
                         "Wake keepalive miss $consecutiveWakeFailures/$WAKE_KEEPALIVE_MAX_STRIKES on ${route.label}"
                     )
                     if (shouldDropSessionAfterKeepAliveFailures(consecutiveWakeFailures)) {
+                        fatalRouteError = "${route.label}: SSH keepalive lost after wake"
                         break
                     }
                     delay(1_500L)
@@ -737,11 +839,18 @@ class UniversalSshTunnelClient {
                     continue
                 }
             }
-            // Gently warm the public HTTPS proxy every 90s so free SSH tunnels never expire from
-            // idle inactivity between Gemini replies. Never tears down the URL on a single miss.
+            // Gently warm the public HTTPS proxy every 45s so free SSH tunnels stay warm AND
+            // any broken 502/503/504 Bad Gateway mapping (common on Serveo) is detected and
+            // healed automatically rather than leaving the app pinned to a dead URL.
             if (nowMs - lastKeepWarmAtMs >= KEEP_WARM_INTERVAL_MS) {
                 lastKeepWarmAtMs = nowMs
-                runCatching {
+                if (!isLocalPortReachable(localPort)) {
+                    Log.w(TAG, "Local MCP server on 127.0.0.1:$localPort stopped responding — triggering self-heal")
+                    onLocalServerUnreachable?.invoke(localPort)
+                    fatalRouteError = "Local MCP server stopped on port $localPort — restarting"
+                    break
+                }
+                val warmCode: Int? = runCatching {
                     val warmReq = Request.Builder()
                         .url("$assignedUrl/health")
                         .header("Accept", "application/json")
@@ -753,7 +862,28 @@ class UniversalSshTunnelClient {
                         if (resp.isSuccessful) {
                             lastActiveUrlRef.set(System.currentTimeMillis())
                         }
+                        resp.code
                     }
+                }.getOrNull()
+                if (isBadGatewayOrUpstreamDown(warmCode)) {
+                    consecutiveGatewayErrors++
+                    Log.w(
+                        TAG,
+                        "Keep-warm probe on $assignedUrl returned HTTP $warmCode " +
+                            "(strike $consecutiveGatewayErrors/$BAD_GATEWAY_MAX_STRIKES)"
+                    )
+                    if (consecutiveGatewayErrors >= BAD_GATEWAY_MAX_STRIKES) {
+                        routeCooldowns[route.id] = System.currentTimeMillis() + ROUTE_BAD_GATEWAY_COOLDOWN_MS
+                        if (lastHealthyRouteId == route.id) lastHealthyRouteId = null
+                        fatalRouteError = "${route.label}: HTTP $warmCode Bad Gateway — switching tunnel route"
+                        break
+                    }
+                    // Confirm quickly before dropping so a 1-second blip never rotates a live URL.
+                    delay(BAD_GATEWAY_CONFIRM_DELAY_MS)
+                    lastKeepWarmAtMs = nowMs - KEEP_WARM_INTERVAL_MS
+                    continue
+                } else if (warmCode != null && warmCode in 200..299) {
+                    consecutiveGatewayErrors = 0
                 }
             }
             if (route.kind == ProviderKind.PINGGY &&
@@ -771,16 +901,28 @@ class UniversalSshTunnelClient {
 
         return RouteSessionOutcome(
             wasProactiveRenew = proactiveRenew,
-            errorMessage = if (proactiveRenew) null else "${route.label} SSH stream closed"
+            errorMessage = when {
+                proactiveRenew -> null
+                fatalRouteError != null -> fatalRouteError
+                else -> "${route.label} SSH stream closed"
+            }
         )
     }
 
-    private data class SplashProbeResult(val ok: Boolean, val detail: String)
+    private data class SplashProbeResult(
+        val ok: Boolean,
+        val detail: String,
+        val httpCode: Int? = null
+    )
 
-    private suspend fun verifySplashFreeHealth(publicHttpsBase: String): SplashProbeResult {
+    private suspend fun verifySplashFreeHealth(publicHttpsBase: String, localPort: Int): SplashProbeResult {
         var lastError = "Unable to reach $publicHttpsBase/health"
+        var lastHttpCode: Int? = null
         var sawOnlyNetworkError = true
-        repeat(4) { attemptIdx ->
+        val retryDelaysMs = longArrayOf(450L, 650L, 900L, 1_100L, 1_300L)
+        val totalAttempts = retryDelaysMs.size + 1
+        val isServeo = isServeoHost(publicHttpsBase)
+        repeat(totalAttempts) { attemptIdx ->
             val result = runCatching {
                 val req = Request.Builder()
                     .url("$publicHttpsBase/health")
@@ -791,9 +933,10 @@ class UniversalSshTunnelClient {
                     .build()
                 verifyHttpClient.newCall(req).execute().use { resp ->
                     sawOnlyNetworkError = false
+                    val code = resp.code
                     val body = resp.body?.string().orEmpty()
                     val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
-                    val looksLikeSplashWall = (resp.code in setOf(401, 403, 511)) ||
+                    val looksLikeSplashWall = (code in setOf(401, 403, 511)) ||
                         contentType.contains("text/html") &&
                         (body.contains("Tunnel Password", ignoreCase = true) ||
                             body.contains("Bypass-Tunnel-Reminder", ignoreCase = true) ||
@@ -802,15 +945,25 @@ class UniversalSshTunnelClient {
                     when {
                         looksLikeSplashWall -> SplashProbeResult(
                             ok = false,
-                            detail = "Relay returned HTML splash wall (HTTP ${resp.code})"
+                            detail = "Relay returned HTML splash wall (HTTP $code)",
+                            httpCode = code
+                        )
+                        isBadGatewayOrUpstreamDown(code) -> SplashProbeResult(
+                            ok = false,
+                            detail = "HTTP $code Bad Gateway — tunnel cannot reach 127.0.0.1:$localPort",
+                            httpCode = code
                         )
                         resp.isSuccessful && looksLikeHealthJson ->
-                            SplashProbeResult(ok = true, detail = "HTTP ${resp.code} JSON OK")
+                            SplashProbeResult(ok = true, detail = "HTTP $code JSON OK", httpCode = code)
                         resp.isSuccessful && contentType.contains("text/html") ->
-                            SplashProbeResult(ok = false, detail = "Relay returned unexpected HTML instead of MCP JSON")
+                            SplashProbeResult(
+                                ok = false,
+                                detail = "Relay returned unexpected HTML instead of MCP JSON",
+                                httpCode = code
+                            )
                         resp.isSuccessful ->
-                            SplashProbeResult(ok = true, detail = "HTTP ${resp.code} OK")
-                        else -> SplashProbeResult(ok = false, detail = "HTTP ${resp.code}")
+                            SplashProbeResult(ok = true, detail = "HTTP $code OK", httpCode = code)
+                        else -> SplashProbeResult(ok = false, detail = "HTTP $code", httpCode = code)
                     }
                 }
             }.getOrElse { err ->
@@ -818,19 +971,19 @@ class UniversalSshTunnelClient {
             }
             if (result.ok) return result
             lastError = result.detail
+            lastHttpCode = result.httpCode
             if (!sawOnlyNetworkError && lastError.contains("splash wall", ignoreCase = true)) {
                 return result
             }
-            if (attemptIdx < 3) delay(450L)
+            if (attemptIdx < retryDelaysMs.size) delay(retryDelaysMs[attemptIdx])
         }
-        // If the SSH reverse tunnel is genuinely connected and assigned a splash-free Pinggy/localhost.run
-        // URL, but this device's local DNS/emulator hairpin NAT cannot immediately loopback-resolve the
-        // brand-new subdomain, allow the tunnel to go CONNECTED instead of looping forever on CONNECTING.
-        if (sawOnlyNetworkError && isKnownSplashFreeHost(publicHttpsBase)) {
+        // Serveo frequently publishes an anonymous URL whose HTTP proxy returns 502 Bad Gateway
+        // or never routes traffic back to the SSH session — never mark Serveo CONNECTED unverified.
+        if (sawOnlyNetworkError && !isServeo && isKnownSplashFreeHost(publicHttpsBase)) {
             Log.w(TAG, "Local loopback probe skipped for $publicHttpsBase ($lastError); SSH tunnel is active")
             return SplashProbeResult(ok = true, detail = "SSH live (loopback probe pending DNS)")
         }
-        return SplashProbeResult(ok = false, detail = lastError)
+        return SplashProbeResult(ok = false, detail = lastError, httpCode = lastHttpCode)
     }
 
     private fun isKnownSplashFreeHost(url: String): Boolean {
@@ -909,13 +1062,14 @@ class UniversalSshTunnelClient {
                 listOf(pinggyPrimary, lhr22, pinggyFree, serveo22)
             }
         }
-        val stickyId = lastHealthyRouteId
-        return if (!stickyId.isNullOrBlank() && baseOrder.any { it.id == stickyId } && !stickyId.contains("serveo")) {
-            val sticky = baseOrder.first { it.id == stickyId }
-            listOf(sticky) + baseOrder.filterNot { it.id == stickyId }
-        } else {
-            baseOrder
-        }
+        val byId = baseOrder.associateBy { it.id }
+        val orderedIds = orderRouteIdsWithCooldowns(
+            baseOrderIds = baseOrder.map { it.id },
+            stickyHealthyId = lastHealthyRouteId,
+            cooldownUntilMs = routeCooldowns,
+            nowMs = System.currentTimeMillis()
+        )
+        return orderedIds.mapNotNull { byId[it] }
     }
 
     @Volatile
