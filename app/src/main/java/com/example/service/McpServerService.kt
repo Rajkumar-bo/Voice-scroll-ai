@@ -217,6 +217,10 @@ class McpServerService : Service() {
     @Volatile
     private var lastHasInternet: Boolean = false
     @Volatile
+    private var lastValidated: Boolean = false
+    @Volatile
+    private var lastLinkSignature: String = ""
+    @Volatile
     private var lastLocalSelfHealAtMs: Long = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -438,30 +442,44 @@ class McpServerService : Service() {
                         }
                         if (lastNetworkHandle == handle) return
                         lastNetworkHandle = handle
-                        handleNetworkOrSleepWake("Network available")
+                        handleNetworkOrSleepWake("Network available (4G/5G/Wi-Fi switch)", isNetworkHandoff = true)
                     }
 
                     override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                         if (!networkCallbackArmed) return
                         val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                         val handle = network.networkHandle
-                        // Ignore noisy RSSI/bandwidth updates on the same active network so live SSH URLs stay intact.
-                        if (lastNetworkHandle == handle && lastHasInternet == hasInternet) return
+                        // Ignore noisy RSSI/bandwidth updates on the same active network so live SSH URLs stay intact,
+                        // while still catching 4G <-> 5G validation/route transitions.
+                        if (lastNetworkHandle == handle &&
+                            lastHasInternet == hasInternet &&
+                            lastValidated == isValidated
+                        ) return
                         lastNetworkHandle = handle
                         lastHasInternet = hasInternet
+                        lastValidated = isValidated
                         if (hasInternet) {
-                            handleNetworkOrSleepWake("Network route updated")
+                            handleNetworkOrSleepWake("Network route updated (4G/5G)", isNetworkHandoff = true)
                         }
                     }
 
                     override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
                         if (!networkCallbackArmed) return
-                        handleNetworkOrSleepWake("IP/link changed")
+                        val signature = computeLinkSignature(
+                            interfaceName = linkProperties.interfaceName,
+                            addresses = linkProperties.linkAddresses.mapNotNull { it.address?.hostAddress }
+                        )
+                        if (signature == lastLinkSignature) return
+                        lastLinkSignature = signature
+                        handleNetworkOrSleepWake("IP/link changed (4G/5G handoff)", isNetworkHandoff = true)
                     }
 
                     override fun onLost(network: Network) {
                         if (!networkCallbackArmed) return
-                        handleNetworkOrSleepWake("Network link lost")
+                        lastLinkSignature = ""
+                        lastValidated = false
+                        handleNetworkOrSleepWake("Network link lost", isNetworkHandoff = true)
                     }
                 }
                 runCatching {
@@ -527,11 +545,16 @@ class McpServerService : Service() {
         sleepWakeReceiver = null
     }
 
-    private fun handleNetworkOrSleepWake(reason: String) {
+    private fun handleNetworkOrSleepWake(reason: String, isNetworkHandoff: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (now - lastNetworkRecoveryAtMs < 2_000L) return
+        val minCooldownMs = if (isNetworkHandoff) 1_500L else 2_000L
+        if (now - lastNetworkRecoveryAtMs < minCooldownMs) return
         lastNetworkRecoveryAtMs = now
         serviceScope.launch {
+            if (isNetworkHandoff) {
+                // Brief radio settle delay so 4G <-> 5G routing & DNS converge before probing.
+                delay(1_200L)
+            }
             val stats = AppStateRegistry.runtimeStats.value
             if (!stats.isRunning) return@launch
             val currentIp = discoverLocalIpv4()
@@ -541,7 +564,7 @@ class McpServerService : Service() {
             val cfg = AppStateRegistry.config.value
             if (cfg.isManagedOnDeviceTunnel()) {
                 if (isManagedTunnelRunning(cfg)) {
-                    notifyManagedTunnelWake(cfg, reason)
+                    notifyManagedTunnelWake(cfg, reason, isNetworkHandoff = isNetworkHandoff)
                 } else {
                     serverMutex.withLock {
                         if (AppStateRegistry.runtimeStats.value.isRunning && !isManagedTunnelRunning(cfg)) {
@@ -816,12 +839,30 @@ class McpServerService : Service() {
         }
     }
 
-    private fun notifyManagedTunnelWake(config: ServerConfig, reason: String) {
+    private fun notifyManagedTunnelWake(
+        config: ServerConfig,
+        reason: String,
+        isNetworkHandoff: Boolean = false
+    ) {
         when (config.tunnelMode) {
             TunnelMode.PERSISTENT_RELAY -> persistentRelayClient.notifyNetworkOrWakeEvent(reason)
-            TunnelMode.BUILT_IN_HTTPS -> tunnelClient.notifyNetworkOrWakeEvent(reason)
+            TunnelMode.BUILT_IN_HTTPS -> {
+                if (isNetworkHandoff) {
+                    tunnelClient.notifyNetworkHandoff(reason)
+                } else {
+                    tunnelClient.notifyNetworkOrWakeEvent(reason)
+                }
+            }
             else -> Unit
         }
+    }
+
+    internal fun computeLinkSignature(
+        interfaceName: String?,
+        addresses: Collection<String>
+    ): String {
+        val sortedAddrs = addresses.map { it.trim() }.filter { it.isNotEmpty() }.sorted()
+        return "${interfaceName.orEmpty().trim()}|${sortedAddrs.joinToString(",")}"
     }
 
     private fun launchManagedTunnel(config: ServerConfig, currentIp: String) {

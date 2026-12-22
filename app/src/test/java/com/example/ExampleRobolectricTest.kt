@@ -1468,10 +1468,17 @@ class ExampleRobolectricTest {
     val rotatedWhenOff = com.example.security.OAuthManager.autoRotateExpiringSessions(nowMs = now)
     assertEquals(0, rotatedWhenOff)
 
-    // 2. When auto-refresh is enabled and remaining time is inside lead window -> rotates immediately
+    // 2. When auto-refresh is enabled with rotation opt-in and remaining time is inside lead window -> rotates immediately
     com.example.data.AppStateRegistry.updateConfig(
       com.example.data.AppStateRegistry.config.value.let { cfg ->
-        cfg.copy(oauthSecurity = cfg.oauthSecurity.copy(autoRotateExpiringTokens = true, rotationLeadMinutes = 15))
+        cfg.copy(
+          oauthSecurity = cfg.oauthSecurity.copy(
+            accessTokenTtlMinutes = 60,
+            rotateRefreshTokens = true,
+            autoRotateExpiringTokens = true,
+            rotationLeadMinutes = 15
+          )
+        )
       }
     )
     val rotatedWhenOn = com.example.security.OAuthManager.autoRotateExpiringSessions(nowMs = now)
@@ -2446,5 +2453,55 @@ class ExampleRobolectricTest {
 
     org.junit.Assert.assertTrue(dismissed)
     assertEquals(com.example.ui.search.SearchActionTarget.PlayGestureMacro("m_1"), selectedTarget)
+  }
+
+  @Test
+  fun `verify 4G 5G handoff probe detection and extended same-token OAuth refresh`() {
+    // 1. 4G <-> 5G handoff events trigger immediate /health verification
+    org.junit.Assert.assertTrue(com.example.mcp.UniversalSshTunnelClient.shouldTriggerImmediateHandoffProbe("IP/link changed (4G/5G handoff)"))
+    org.junit.Assert.assertTrue(com.example.mcp.UniversalSshTunnelClient.shouldTriggerImmediateHandoffProbe("Network route updated (4G/5G)"))
+    org.junit.Assert.assertTrue(com.example.mcp.UniversalSshTunnelClient.shouldTriggerImmediateHandoffProbe("Network link lost"))
+    org.junit.Assert.assertFalse(com.example.mcp.UniversalSshTunnelClient.shouldTriggerImmediateHandoffProbe("Screen woke"))
+    org.junit.Assert.assertFalse(com.example.mcp.UniversalSshTunnelClient.shouldTriggerImmediateHandoffProbe("Periodic sleep heartbeat"))
+
+    // 2. Extended OAuth defaults keep server authorized longer on the same token
+    val defaultPolicy = com.example.data.OAuthSecurityPolicy()
+    assertEquals(43_200, defaultPolicy.accessTokenTtlMinutes) // 30 days
+    assertEquals(365, defaultPolicy.refreshTokenTtlDays) // 1 year
+    org.junit.Assert.assertFalse(defaultPolicy.rotateRefreshTokens)
+
+    val prevCfg = com.example.data.AppStateRegistry.config.value
+    try {
+      com.example.data.AppStateRegistry.updateConfig(prevCfg.copy(oauthSecurity = defaultPolicy))
+      com.example.security.OAuthManager.revokeAllSessions()
+
+      val now = System.currentTimeMillis()
+      val session = com.example.data.OAuthAuthorizedClient(
+        sessionId = "session_same_token_test",
+        clientId = "gemini_long_client",
+        clientName = "Gemini Long Session",
+        accessToken = "arc_at_stable_same_token_1234",
+        refreshToken = "arc_rt_stable_same_refresh_5678",
+        grantedAtMs = now - 2_000_000L,
+        expiresAtMs = now - 5_000L, // expired access token, valid refresh token
+        grantedScopes = setOf(com.example.data.OAuthScope.TOOLS_READ, com.example.data.OAuthScope.OFFLINE_ACCESS)
+      )
+      com.example.security.OAuthManager.loadPersistedSessions(listOf(session))
+
+      // 3. validateAccessToken auto-extends on the EXACT SAME token instead of halting with null
+      val validated = com.example.security.OAuthManager.validateAccessToken("arc_at_stable_same_token_1234")
+      org.junit.Assert.assertNotNull("Expected valid auto-extended session on same token", validated)
+      assertEquals("arc_at_stable_same_token_1234", validated?.accessToken)
+      assertEquals("arc_rt_stable_same_refresh_5678", validated?.refreshToken)
+      org.junit.Assert.assertTrue((validated?.expiresAtMs ?: 0L) > now + 20L * 24L * 60L * 60_000L)
+
+      // 4. Explicit refreshSessionById also keeps the SAME access and refresh tokens
+      val refreshed = com.example.security.OAuthManager.refreshSessionById("session_same_token_test").getOrThrow()
+      assertEquals("arc_at_stable_same_token_1234", refreshed.accessToken)
+      assertEquals("arc_rt_stable_same_refresh_5678", refreshed.refreshToken)
+    } finally {
+      com.example.security.OAuthManager.revokeAllSessions()
+      com.example.data.AppStateRegistry.updateConfig(prevCfg)
+    }
   }
 }

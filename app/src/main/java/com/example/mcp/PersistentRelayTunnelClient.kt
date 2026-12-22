@@ -172,6 +172,9 @@ class PersistentRelayTunnelClient {
         val now = System.currentTimeMillis()
         if (now - lastWakeSignalAtMs < 1_500L) return
         lastWakeSignalAtMs = now
+        if (UniversalSshTunnelClient.shouldTriggerImmediateHandoffProbe(reason)) {
+            runCatching { localHttpClient.connectionPool.evictAll() }
+        }
         Log.i(TAG, "Wake/network event received: $reason — checking persistent relay socket")
         wakeSignals.trySend(reason)
     }

@@ -196,13 +196,13 @@ class SettingsRepository(private val context: Context) {
             requirePkceS256 = prefs[Keys.OAUTH_REQUIRE_PKCE] ?: true,
             allowDynamicRegistration = prefs[Keys.OAUTH_ALLOW_DCR] ?: true,
             allowClientCredentialsGrant = prefs[Keys.OAUTH_ALLOW_CLIENT_CREDS] ?: true,
-            accessTokenTtlMinutes = (prefs[Keys.OAUTH_ACCESS_TTL_MIN] ?: 60).coerceIn(5, 1440),
-            refreshTokenTtlDays = (prefs[Keys.OAUTH_REFRESH_TTL_DAYS] ?: 14).coerceIn(1, 90),
-            rotateRefreshTokens = prefs[Keys.OAUTH_ROTATE_REFRESH] ?: true,
+            accessTokenTtlMinutes = (prefs[Keys.OAUTH_ACCESS_TTL_MIN] ?: 43_200).coerceIn(5, 525_600),
+            refreshTokenTtlDays = (prefs[Keys.OAUTH_REFRESH_TTL_DAYS] ?: 365).coerceIn(1, 3_650),
+            rotateRefreshTokens = prefs[Keys.OAUTH_ROTATE_REFRESH] ?: false,
             encryptTokenVault = prefs[Keys.OAUTH_ENCRYPT_VAULT] ?: true,
             autoRotateExpiringTokens = prefs[Keys.OAUTH_AUTO_ROTATE_EXPIRING] ?: true,
             rotationLeadMinutes = (prefs[Keys.OAUTH_ROTATION_LEAD_MIN] ?: 15).coerceIn(5, 60),
-            rotationScheduleDays = (prefs[Keys.OAUTH_ROTATION_SCHEDULE_DAYS] ?: 7).coerceIn(1, 30),
+            rotationScheduleDays = (prefs[Keys.OAUTH_ROTATION_SCHEDULE_DAYS] ?: 90).coerceIn(1, 365),
             vaultKeyVersion = (prefs[Keys.OAUTH_VAULT_KEY_VERSION] ?: 1).coerceAtLeast(1),
             lastVaultKeyRotationAtMs = prefs[Keys.OAUTH_LAST_KEY_ROTATION_MS]
         )
@@ -448,13 +448,13 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.OAUTH_REQUIRE_PKCE] = updated.oauthSecurity.requirePkceS256
             prefs[Keys.OAUTH_ALLOW_DCR] = updated.oauthSecurity.allowDynamicRegistration
             prefs[Keys.OAUTH_ALLOW_CLIENT_CREDS] = updated.oauthSecurity.allowClientCredentialsGrant
-            prefs[Keys.OAUTH_ACCESS_TTL_MIN] = updated.oauthSecurity.accessTokenTtlMinutes.coerceIn(5, 1440)
-            prefs[Keys.OAUTH_REFRESH_TTL_DAYS] = updated.oauthSecurity.refreshTokenTtlDays.coerceIn(1, 90)
+            prefs[Keys.OAUTH_ACCESS_TTL_MIN] = updated.oauthSecurity.accessTokenTtlMinutes.coerceIn(5, 525_600)
+            prefs[Keys.OAUTH_REFRESH_TTL_DAYS] = updated.oauthSecurity.refreshTokenTtlDays.coerceIn(1, 3_650)
             prefs[Keys.OAUTH_ROTATE_REFRESH] = updated.oauthSecurity.rotateRefreshTokens
             prefs[Keys.OAUTH_ENCRYPT_VAULT] = updated.oauthSecurity.encryptTokenVault
             prefs[Keys.OAUTH_AUTO_ROTATE_EXPIRING] = updated.oauthSecurity.autoRotateExpiringTokens
             prefs[Keys.OAUTH_ROTATION_LEAD_MIN] = updated.oauthSecurity.rotationLeadMinutes.coerceIn(5, 60)
-            prefs[Keys.OAUTH_ROTATION_SCHEDULE_DAYS] = updated.oauthSecurity.rotationScheduleDays.coerceIn(1, 30)
+            prefs[Keys.OAUTH_ROTATION_SCHEDULE_DAYS] = updated.oauthSecurity.rotationScheduleDays.coerceIn(1, 365)
             prefs[Keys.OAUTH_VAULT_KEY_VERSION] = updated.oauthSecurity.vaultKeyVersion.coerceAtLeast(1)
             updated.oauthSecurity.lastVaultKeyRotationAtMs?.let {
                 prefs[Keys.OAUTH_LAST_KEY_ROTATION_MS] = it

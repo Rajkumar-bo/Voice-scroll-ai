@@ -215,6 +215,22 @@ class UniversalSshTunnelClient {
         ): Boolean = consecutiveTimeouts >= maxTimeouts
 
         /**
+         * Returns true when a wake reason indicates a network/radio/IP handoff (such as 4G <-> 5G
+         * switching or Wi-Fi <-> cellular) where pooled sockets may be stale and the public
+         * endpoint should be re-verified immediately to prevent lingering 502 Bad Gateway errors.
+         */
+        internal fun shouldTriggerImmediateHandoffProbe(reason: String): Boolean {
+            val lower = reason.lowercase(Locale.US)
+            return lower.contains("4g") ||
+                lower.contains("5g") ||
+                lower.contains("network") ||
+                lower.contains("ip/link") ||
+                lower.contains("route") ||
+                lower.contains("link lost") ||
+                lower.contains("handoff")
+        }
+
+        /**
          * Returns true when an HTTP response indicates the reverse tunnel proxy cannot reach
          * the on-device MCP server (e.g., Serveo/Pinggy returning 502 Bad Gateway).
          */
@@ -288,6 +304,9 @@ class UniversalSshTunnelClient {
 
     private val running = AtomicBoolean(false)
     private val wakeSignal = AtomicBoolean(false)
+    private val handoffProbePending = AtomicBoolean(false)
+    @Volatile
+    private var lastHandoffAtMs: Long = 0L
     private val activeConnections = AtomicInteger(0)
     private val lastActiveUrlRef = AtomicLong(0L)
 
@@ -336,16 +355,45 @@ class UniversalSshTunnelClient {
 
     fun notifyNetworkOrWakeEvent(reason: String) {
         if (!running.get()) return
+        if (shouldTriggerImmediateHandoffProbe(reason)) {
+            notifyNetworkHandoff(reason)
+            return
+        }
         val session = activeSession
         val channel = activeChannel
         if (session == null || !session.isConnected || channel == null || !channel.isConnected) {
-            Log.i(TAG, "Wake/network event ($reason) found disconnected tunnel — triggering reconnect")
+            Log.i(TAG, "Wake event ($reason) found disconnected tunnel — triggering reconnect")
             wakeSignal.set(true)
             runCatching { channel?.disconnect() }
             runCatching { session?.disconnect() }
         } else {
             // Softly verify on the monitor loop without tearing down a healthy live URL.
             wakeSignal.set(true)
+        }
+    }
+
+    /**
+     * Handles cellular 4G <-> 5G or Wi-Fi <-> cellular handoffs smoothly:
+     * evicts stale pooled HTTP sockets, clears transient cooldowns, and triggers an immediate
+     * public `/health` check so a half-open reverse tunnel is rebuilt fast without leaving 502s.
+     */
+    fun notifyNetworkHandoff(reason: String) {
+        if (!running.get()) return
+        lastHandoffAtMs = System.currentTimeMillis()
+        routeCooldowns.clear()
+        runCatching { verifyHttpClient.connectionPool.evictAll() }
+        runCatching { debuggerHttpClient.connectionPool.evictAll() }
+        handoffProbePending.set(true)
+        wakeSignal.set(true)
+
+        val session = activeSession
+        val channel = activeChannel
+        if (session == null || !session.isConnected || channel == null || !channel.isConnected) {
+            Log.i(TAG, "Network handoff ($reason) found disconnected tunnel — reconnecting immediately")
+            runCatching { channel?.disconnect() }
+            runCatching { session?.disconnect() }
+        } else {
+            Log.i(TAG, "Network handoff ($reason) — scheduling immediate /health verification")
         }
     }
 
@@ -853,9 +901,15 @@ class UniversalSshTunnelClient {
                     continue
                 }
             }
-            // Gently warm the public HTTPS proxy every 45s so free SSH tunnels stay warm AND
-            // any broken 502/503/504 Bad Gateway mapping (common on Serveo) is detected and
-            // healed automatically rather than leaving the app pinned to a dead URL.
+            if (handoffProbePending.getAndSet(false)) {
+                // Force immediate /health check right after a 4G <-> 5G / IP handoff.
+                lastKeepWarmAtMs = 0L
+                consecutiveWakeFailures = 0
+                consecutiveWarmTimeouts = 0
+                consecutiveGatewayErrors = 0
+            }
+            // Gently warm the public HTTPS proxy every 25s (or immediately after a 4G <-> 5G handoff)
+            // so broken 502/503/504 Bad Gateway mappings are detected and healed automatically.
             if (nowMs - lastKeepWarmAtMs >= KEEP_WARM_INTERVAL_MS) {
                 lastKeepWarmAtMs = nowMs
                 if (!isLocalPortReachable(localPort)) {
@@ -896,19 +950,28 @@ class UniversalSshTunnelClient {
                 } else if (isBadGatewayOrUpstreamDown(warmCode)) {
                     consecutiveWarmTimeouts = 0
                     consecutiveGatewayErrors++
+                    val isRecentHandoff = (nowMs - lastHandoffAtMs) <= 12_000L
                     Log.w(
                         TAG,
                         "Keep-warm probe on $assignedUrl returned HTTP $warmCode " +
-                            "(strike $consecutiveGatewayErrors/$BAD_GATEWAY_MAX_STRIKES)"
+                            "(strike $consecutiveGatewayErrors/$BAD_GATEWAY_MAX_STRIKES, handoff=$isRecentHandoff)"
                     )
                     if (consecutiveGatewayErrors >= BAD_GATEWAY_MAX_STRIKES) {
-                        routeCooldowns[route.id] = System.currentTimeMillis() + ROUTE_BAD_GATEWAY_COOLDOWN_MS
-                        if (lastHealthyRouteId == route.id) lastHealthyRouteId = null
-                        fatalRouteError = "${route.label}: HTTP $warmCode Bad Gateway — switching tunnel route"
+                        if (!isRecentHandoff) {
+                            // Only cool down the route when 502 happens during a stable network —
+                            // on 4G <-> 5G handoffs the route itself is healthy; only the old socket broke.
+                            routeCooldowns[route.id] = System.currentTimeMillis() + ROUTE_BAD_GATEWAY_COOLDOWN_MS
+                            if (lastHealthyRouteId == route.id) lastHealthyRouteId = null
+                        }
+                        fatalRouteError = if (isRecentHandoff) {
+                            "${route.label}: reconnecting tunnel after network switch (HTTP $warmCode)"
+                        } else {
+                            "${route.label}: HTTP $warmCode Bad Gateway — switching tunnel route"
+                        }
                         break
                     }
                     // Confirm quickly before dropping so a 1-second blip never rotates a live URL.
-                    delay(BAD_GATEWAY_CONFIRM_DELAY_MS)
+                    delay(if (isRecentHandoff) 1_200L else BAD_GATEWAY_CONFIRM_DELAY_MS)
                     lastKeepWarmAtMs = nowMs - KEEP_WARM_INTERVAL_MS
                     continue
                 } else if (warmCode in 200..299) {

@@ -102,13 +102,13 @@ data class OAuthSecurityPolicy(
     val requirePkceS256: Boolean = true,
     val allowDynamicRegistration: Boolean = true,
     val allowClientCredentialsGrant: Boolean = true,
-    val accessTokenTtlMinutes: Int = 60,
-    val refreshTokenTtlDays: Int = 14,
-    val rotateRefreshTokens: Boolean = true,
+    val accessTokenTtlMinutes: Int = 43_200, // 30 days
+    val refreshTokenTtlDays: Int = 365, // 1 year
+    val rotateRefreshTokens: Boolean = false, // Keep same token on refresh so AI clients stay connected
     val encryptTokenVault: Boolean = true,
     val autoRotateExpiringTokens: Boolean = true,
     val rotationLeadMinutes: Int = 15,
-    val rotationScheduleDays: Int = 7,
+    val rotationScheduleDays: Int = 90,
     val vaultKeyVersion: Int = 1,
     val lastVaultKeyRotationAtMs: Long? = null
 )

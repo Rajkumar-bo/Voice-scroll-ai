@@ -817,8 +817,8 @@ private fun ScopesAndPolicyTab(
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     PolicySwitchRow(
-                        title = "Rotate Refresh Tokens on Use",
-                        subtitle = "Invalidate previous refresh token whenever a new access token is minted.",
+                        title = "Rotate Tokens on Refresh",
+                        subtitle = "Off (recommended): keep the same authorization token when refreshing so the server never halts.",
                         checked = policy.rotateRefreshTokens,
                         testTag = "security_rotate_refresh_switch",
                         onCheckedChange = { checked -> onUpdatePolicy { it.copy(rotateRefreshTokens = checked) } }
@@ -845,7 +845,14 @@ private fun ScopesAndPolicyTab(
 
                     Text("Access Token Lifetime", style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(15 to "15 min", 60 to "1 hr", 480 to "8 hrs", 1440 to "24 hrs").forEach { (mins, label) ->
+                        listOf(
+                            60 to "1 hr",
+                            1_440 to "24 hrs",
+                            10_080 to "7 days",
+                            43_200 to "30 days",
+                            129_600 to "90 days",
+                            525_600 to "1 year"
+                        ).forEach { (mins, label) ->
                             FilterChip(
                                 selected = policy.accessTokenTtlMinutes == mins,
                                 onClick = { onUpdatePolicy { it.copy(accessTokenTtlMinutes = mins) } },
@@ -857,7 +864,14 @@ private fun ScopesAndPolicyTab(
 
                     Text("Refresh Token Lifetime", style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(1 to "1 day", 7 to "7 days", 14 to "14 days", 30 to "30 days").forEach { (days, label) ->
+                        listOf(
+                            14 to "14 days",
+                            30 to "30 days",
+                            90 to "90 days",
+                            180 to "180 days",
+                            365 to "1 year",
+                            1_825 to "5 years"
+                        ).forEach { (days, label) ->
                             FilterChip(
                                 selected = policy.refreshTokenTtlDays == days,
                                 onClick = { onUpdatePolicy { it.copy(refreshTokenTtlDays = days) } },

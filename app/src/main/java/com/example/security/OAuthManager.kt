@@ -436,21 +436,24 @@ object OAuthManager {
             return Result.failure(IllegalArgumentException("Refresh token expired"))
         }
 
-        activeTokens.remove(existing.accessToken)
         val now = System.currentTimeMillis()
-        val newAccess = "arc_at_${randomHex(24)}"
-        val newRefresh = if (policy.rotateRefreshTokens) "arc_rt_${randomHex(24)}" else existing.refreshToken
-        val rotated = existing.copy(
-            accessToken = newAccess,
-            refreshToken = newRefresh,
-            tokenFingerprint = "arc_at_••••${newAccess.takeLast(6)}",
+        val keepSameToken = !policy.rotateRefreshTokens
+        if (!keepSameToken) {
+            activeTokens.remove(existing.accessToken)
+        }
+        val nextAccess = if (keepSameToken) existing.accessToken else "arc_at_${randomHex(24)}"
+        val nextRefresh = if (keepSameToken) existing.refreshToken else "arc_rt_${randomHex(24)}"
+        val updated = existing.copy(
+            accessToken = nextAccess,
+            refreshToken = nextRefresh,
+            tokenFingerprint = "arc_at_••••${nextAccess.takeLast(6)}",
             grantedAtMs = now,
             expiresAtMs = now + policy.accessTokenTtlMinutes.toLong() * 60_000L
         )
-        activeTokens[rotated.accessToken] = rotated
-        clearReauthNotice(rotated.clientId)
+        activeTokens[updated.accessToken] = updated
+        clearReauthNotice(updated.clientId)
         syncAuthorizedToUi()
-        return Result.success(rotated)
+        return Result.success(updated)
     }
 
     /**
@@ -485,20 +488,23 @@ object OAuthManager {
             return Result.failure(IllegalStateException("Refresh token expired. Please re-authenticate manually."))
         }
 
-        activeTokens.remove(existing.accessToken)
-        val newAccess = "arc_at_${randomHex(24)}"
-        val newRefresh = if (policy.rotateRefreshTokens) "arc_rt_${randomHex(24)}" else refreshToken
-        val rotated = existing.copy(
-            accessToken = newAccess,
-            refreshToken = newRefresh,
-            tokenFingerprint = "arc_at_••••${newAccess.takeLast(6)}",
+        val keepSameToken = !policy.rotateRefreshTokens
+        if (!keepSameToken) {
+            activeTokens.remove(existing.accessToken)
+        }
+        val nextAccess = if (keepSameToken) existing.accessToken else "arc_at_${randomHex(24)}"
+        val nextRefresh = if (keepSameToken) refreshToken else "arc_rt_${randomHex(24)}"
+        val updated = existing.copy(
+            accessToken = nextAccess,
+            refreshToken = nextRefresh,
+            tokenFingerprint = "arc_at_••••${nextAccess.takeLast(6)}",
             grantedAtMs = nowMs,
             expiresAtMs = nowMs + policy.accessTokenTtlMinutes.toLong() * 60_000L
         )
-        activeTokens[rotated.accessToken] = rotated
-        clearReauthNotice(rotated.clientId)
+        activeTokens[updated.accessToken] = updated
+        clearReauthNotice(updated.clientId)
         syncAuthorizedToUi()
-        return Result.success(rotated)
+        return Result.success(updated)
     }
 
     /**
@@ -695,25 +701,35 @@ object OAuthManager {
     }
 
     fun validateAccessToken(token: String): OAuthAuthorizedClient? {
-        val session = activeTokens[token] ?: return null
+        var session = activeTokens[token] ?: return null
         val now = System.currentTimeMillis()
         if (now > session.expiresAtMs) {
             val policy = AppStateRegistry.config.value.oauthSecurity
             val refreshMaxAgeMs = policy.refreshTokenTtlDays.toLong() * 24L * 60L * 60_000L
             val hasValidRefresh = !session.refreshToken.isNullOrBlank() &&
                 (now - session.grantedAtMs) <= refreshMaxAgeMs
-            if (!hasValidRefresh) {
-                activeTokens.remove(token)
-                syncAuthorizedToUi()
-                recordReauthNotice(
-                    clientId = session.clientId,
-                    clientName = session.clientName,
-                    tokenFingerprint = session.tokenFingerprint,
-                    reason = "Rejected expired access token — manual re-authentication required.",
-                    canReissueLocally = registeredClients[session.clientId]?.enabled == true
+            if (hasValidRefresh && policy.autoRotateExpiringTokens && !policy.rotateRefreshTokens) {
+                // Seamlessly extend the same token so connected AI clients are never halted mid-run.
+                session = session.copy(
+                    grantedAtMs = now,
+                    expiresAtMs = now + policy.accessTokenTtlMinutes.toLong() * 60_000L
                 )
+                activeTokens[token] = session
+                clearReauthNotice(session.clientId)
+            } else {
+                if (!hasValidRefresh) {
+                    activeTokens.remove(token)
+                    syncAuthorizedToUi()
+                    recordReauthNotice(
+                        clientId = session.clientId,
+                        clientName = session.clientName,
+                        tokenFingerprint = session.tokenFingerprint,
+                        reason = "Rejected expired access token — manual re-authentication required.",
+                        canReissueLocally = registeredClients[session.clientId]?.enabled == true
+                    )
+                }
+                return null
             }
-            return null
         }
         val registered = registeredClients[session.clientId]
         if (registered != null && !registered.enabled) {
