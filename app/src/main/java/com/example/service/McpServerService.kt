@@ -415,6 +415,57 @@ class McpServerService : Service() {
         stopSelf(startId)
     }
 
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val shouldTrim = level == TRIM_MEMORY_BACKGROUND ||
+            level == TRIM_MEMORY_MODERATE ||
+            level == TRIM_MEMORY_COMPLETE ||
+            level == TRIM_MEMORY_RUNNING_LOW ||
+            level == TRIM_MEMORY_RUNNING_CRITICAL
+        if (shouldTrim) {
+            persistentRelayClient.trimMemory()
+            val isCritical = level == TRIM_MEMORY_RUNNING_CRITICAL || level == TRIM_MEMORY_COMPLETE
+            if (isCritical) {
+                logLowMemoryPressure("onTrimMemory(level=$level)")
+                if (ServerPersistenceHelper.shouldKeepAlive(applicationContext)) {
+                    ServerPersistenceHelper.scheduleWatchdogRestart(applicationContext, delayMs = 2_000L)
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        persistentRelayClient.trimMemory()
+        logLowMemoryPressure("onLowMemory()")
+        if (ServerPersistenceHelper.shouldKeepAlive(applicationContext)) {
+            ServerPersistenceHelper.scheduleWatchdogRestart(applicationContext, delayMs = 2_000L)
+        }
+    }
+
+    private fun logLowMemoryPressure(trigger: String) {
+        val availMb = runCatching {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val info = android.app.ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(info)
+            info.availMem / (1024L * 1024L)
+        }.getOrNull()
+        val ramLabel = availMb?.let { "${it} MB available" } ?: "tight RAM"
+        Log.w(TAG, "Memory pressure ($trigger) — $ramLabel; trimmed socket pools and armed watchdog")
+        AppStateRegistry.recordTelemetryEvent(
+            TelemetryEventLog(
+                category = TelemetryLogCategory.WARNING_ALERT,
+                severity = TelemetryLogSeverity.WARNING,
+                title = "Low RAM pressure ($ramLabel)",
+                message = "HyperOS/Android may stop background processes (Node.js/Termux or MCP). Trimmed idle pools and armed auto-restart watchdog.",
+                source = "McpServerService",
+                detail = trigger
+            )
+        )
+    }
+
     override fun onDestroy() {
         val shouldRecover = ServerPersistenceHelper.shouldKeepAlive(applicationContext) &&
             AppStateRegistry.runtimeStats.value.isRunning

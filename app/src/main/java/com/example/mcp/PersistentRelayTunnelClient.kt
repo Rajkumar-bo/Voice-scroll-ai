@@ -161,11 +161,18 @@ class PersistentRelayTunnelClient {
     private var activeLocalPort: Int = -1
     @Volatile
     private var lastWakeSignalAtMs: Long = 0L
+    @Volatile
+    private var localUnreachableCallback: ((Int) -> Unit)? = null
     private var scope: CoroutineScope? = null
 
     fun isRunning(): Boolean = running.get()
 
     fun currentLocalPort(): Int = activeLocalPort
+
+    /** Releases idle pooled HTTP connections under Android/HyperOS low-RAM trim events. */
+    fun trimMemory() {
+        runCatching { localHttpClient.connectionPool.evictAll() }
+    }
 
     fun notifyNetworkOrWakeEvent(reason: String) {
         if (!running.get()) return
@@ -173,7 +180,7 @@ class PersistentRelayTunnelClient {
         if (now - lastWakeSignalAtMs < 1_500L) return
         lastWakeSignalAtMs = now
         if (UniversalSshTunnelClient.shouldTriggerImmediateHandoffProbe(reason)) {
-            runCatching { localHttpClient.connectionPool.evictAll() }
+            trimMemory()
         }
         Log.i(TAG, "Wake/network event received: $reason — checking persistent relay socket")
         wakeSignals.trySend(reason)
@@ -190,6 +197,7 @@ class PersistentRelayTunnelClient {
         runCatching { currentSocket?.close(1000, "Client stopped") }
         currentSocket = null
         activeBridges.set(0)
+        localUnreachableCallback = null
         scope?.cancel()
         scope = null
     }
@@ -229,6 +237,7 @@ class PersistentRelayTunnelClient {
 
         running.set(true)
         activeLocalPort = localPort
+        localUnreachableCallback = onLocalServerUnreachable
         val tunnelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope = tunnelScope
 
@@ -550,13 +559,41 @@ class PersistentRelayTunnelClient {
             reqBuilder.method(method, null)
         }
 
-        val call = localHttpClient.newCall(reqBuilder.build())
-        val currentJob = scope?.coroutineContext?.get(Job)
-        if (currentJob != null) {
-            inFlightCalls[reqId] = call to currentJob
+        val canRetrySafeMethod = method in setOf("GET", "HEAD", "OPTIONS")
+        val maxAttempts = if (canRetrySafeMethod) 2 else 1
+        var lastIoError: IOException? = null
+        var executedResponse: Response? = null
+        for (attempt in 1..maxAttempts) {
+            val call = localHttpClient.newCall(reqBuilder.build())
+            val currentJob = scope?.coroutineContext?.get(Job)
+            if (currentJob != null) {
+                inFlightCalls[reqId] = call to currentJob
+            }
+            try {
+                executedResponse = call.execute()
+                break
+            } catch (io: IOException) {
+                lastIoError = io
+                val isClosedOrConnErr = UniversalSshTunnelClient.isConnectionClosedOrGatewayError(null, io.localizedMessage) ||
+                    io is java.net.ConnectException
+                if (attempt < maxAttempts && isClosedOrConnErr) {
+                    Log.w(TAG, "Transient loopback failure ($method $path: ${io.localizedMessage}) — evicting pool and retrying once")
+                    trimMemory()
+                    Thread.sleep(150L)
+                    continue
+                }
+                if (io is java.net.ConnectException) {
+                    localUnreachableCallback?.invoke(localPort)
+                }
+                throw IOException(
+                    "Local server unreachable on http://127.0.0.1:$localPort (${io.localizedMessage ?: io.javaClass.simpleName}). " +
+                        "Check if Android/HyperOS stopped the process under low RAM or if HTTPS was sent to an HTTP port.",
+                    io
+                )
+            }
         }
-
-        call.execute().use { resp ->
+        val responseToUse = executedResponse ?: throw (lastIoError ?: IOException("Local loopback request failed"))
+        responseToUse.use { resp ->
             val respHeaders = JSONObject()
             for (i in 0 until resp.headers.size) {
                 val name = resp.headers.name(i)
@@ -780,6 +817,11 @@ const pending = new Map();
 const streams = new Map();
 
 const server = http.createServer((req, res) => {
+  if (req.url === "/favicon.ico") {
+    res.writeHead(204, { "Connection": "close" });
+    res.end();
+    return;
+  }
   if (!phoneWs || phoneWs.readyState !== 1) {
     res.writeHead(503, { "Content-Type": "application/json", "Retry-After": "3" });
     res.end(JSON.stringify({ error: "phone_reconnecting", message: "Waiting for Android MCP host" }));
@@ -787,17 +829,37 @@ const server = http.createServer((req, res) => {
   }
   const chunks = [];
   req.on("data", (c) => chunks.push(c));
+  req.on("error", () => { if (!res.headersSent) res.writeHead(400); res.end(); });
   req.on("end", () => {
     const id = crypto.randomUUID();
     const timer = setTimeout(() => {
-      if (pending.delete(id)) { res.writeHead(504); res.end("Relay timeout"); }
+      if (pending.delete(id) && !res.headersSent) { res.writeHead(504); res.end("Relay timeout"); }
     }, 45000);
     pending.set(id, { res, timer });
-    phoneWs.send(JSON.stringify({
-      type: "http_request", id, method: req.method, path: req.url,
-      headers: req.headers, bodyBase64: Buffer.concat(chunks).toString("base64")
-    }));
+    try {
+      phoneWs.send(JSON.stringify({
+        type: "http_request", id, method: req.method, path: req.url,
+        headers: req.headers, bodyBase64: Buffer.concat(chunks).toString("base64")
+      }));
+    } catch (err) {
+      if (pending.delete(id)) { clearTimeout(timer); }
+      if (!res.headersSent) {
+        res.writeHead(502, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "relay_send_failed", message: String(err?.message || err) }));
+      }
+    }
   });
+});
+
+server.on("clientError", (err, socket) => {
+  if (socket.writable && !socket.destroyed) {
+    // Handle accidental TLS ClientHello on plaintext HTTP without crashing
+    socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+  }
+});
+
+process.on("uncaughtException", (err) => {
+  console.error("Relay uncaughtException (kept alive):", err?.message || err);
 });
 
 const wss = new WebSocketServer({ noServer: true });
@@ -811,7 +873,8 @@ server.on("upgrade", (req, socket, head) => {
     if (phoneWs) phoneWs.close(1012, "Replaced");
     phoneWs = ws;
     ws.on("message", (raw) => {
-      const msg = JSON.parse(raw.toString());
+      let msg;
+      try { msg = JSON.parse(raw.toString()); } catch { return; }
       if (msg.type === "ping") { ws.send(JSON.stringify({ type: "pong" })); return; }
       if (msg.type === "http_response") {
         const slot = pending.get(msg.id); if (!slot) return;
@@ -831,11 +894,27 @@ server.on("upgrade", (req, socket, head) => {
         if (out) { out.end(); streams.delete(msg.id); }
       }
     });
-    ws.on("close", () => { if (phoneWs === ws) phoneWs = null; });
+    ws.on("close", () => {
+      if (phoneWs === ws) {
+        phoneWs = null;
+        for (const [id, slot] of pending.entries()) {
+          clearTimeout(slot.timer);
+          pending.delete(id);
+          if (!slot.res.headersSent) {
+            slot.res.writeHead(502, { "Content-Type": "application/json" });
+            slot.res.end(JSON.stringify({ error: "connection_closed", message: "Android MCP host disconnected" }));
+          }
+        }
+        for (const [id, out] of streams.entries()) {
+          streams.delete(id);
+          try { out.end(); } catch {}
+        }
+      }
+    });
   });
 });
 
-server.listen(PORT, () => console.log("Permanent MCP Relay listening on :" + PORT));
+server.listen(PORT, "0.0.0.0", () => console.log("Permanent MCP Relay listening on http://0.0.0.0:" + PORT));
         """.trimIndent()
     }
 }

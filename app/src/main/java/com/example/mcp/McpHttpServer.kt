@@ -9,6 +9,9 @@ import com.example.data.AuthMode
 import com.example.data.AutonomousWorkflowRun
 import com.example.data.OAuthScope
 import com.example.data.SettingsRepository
+import com.example.data.TelemetryEventLog
+import com.example.data.TelemetryLogCategory
+import com.example.data.TelemetryLogSeverity
 import com.example.data.TokenOptimizationLevel
 import com.example.data.TunnelMode
 import com.example.data.WorkflowRunStatus
@@ -72,6 +75,44 @@ class McpHttpServer(
         private const val GZIP_MIN_BYTES = 1024
         private const val SOCKET_BUFFER_BYTES = 64 * 1024
         private const val MAX_SSE_CLIENTS = 4
+        internal const val MAX_HEADER_LINE_BYTES = 16 * 1024
+        private const val MAX_HEADERS_COUNT = 128
+
+        /** TLS Handshake record header (`0x16 0x03 ...`), sent when a browser upgrades HTTP to HTTPS. */
+        internal fun isTlsClientHello(firstByte: Int, secondByte: Int): Boolean =
+            firstByte == 0x16 && secondByte == 0x03
+
+        /** Normalizes Host/authority strings including IPv6 brackets (`[::1]:3080`) and trailing DNS dots. */
+        internal fun extractNormalizedHost(hostRaw: String): String {
+            val trimmed = hostRaw.trim().lowercase()
+            if (trimmed.isEmpty()) return ""
+            val withoutPort = when {
+                trimmed.startsWith("[") -> {
+                    val endBracket = trimmed.indexOf(']')
+                    if (endBracket > 1) trimmed.substring(1, endBracket) else trimmed.trim('[', ']')
+                }
+                trimmed.count { it == ':' } == 1 -> trimmed.substringBefore(':')
+                else -> trimmed
+            }
+            return withoutPort.trim().trimEnd('.')
+        }
+
+        /** Recognizes loopback (IPv4 127.0.0.0/8, IPv6 ::1, localhost, *.localhost) and private LAN hosts. */
+        internal fun isLocalOrLanHost(hostRaw: String): Boolean {
+            val host = extractNormalizedHost(hostRaw)
+            if (host.isEmpty()) return false
+            return host == "localhost" ||
+                host.endsWith(".localhost") ||
+                host.endsWith(".local") ||
+                host == "127.0.0.1" ||
+                Regex("^127\\.(\\d{1,3}\\.){2}\\d{1,3}$").containsMatchIn(host) ||
+                host == "0.0.0.0" ||
+                host == "::1" ||
+                host.startsWith("::ffff:127.") ||
+                host.startsWith("192.168.") ||
+                host.startsWith("10.") ||
+                Regex("^172\\.(1[6-9]|2\\d|3[0-1])\\.").containsMatchIn(host)
+        }
     }
 
     private data class SseClientStream(
@@ -246,6 +287,40 @@ class McpHttpServer(
 
             while (!socket.isClosed && requestsHandled < KEEP_ALIVE_MAX_REQUESTS) {
                 socket.soTimeout = if (requestsHandled == 0) 30_000 else KEEP_ALIVE_TIMEOUT_MS
+                if (requestsHandled == 0) {
+                    input.mark(4)
+                    val b0 = try {
+                        input.read()
+                    } catch (_: java.net.SocketTimeoutException) {
+                        break
+                    }
+                    if (b0 == -1) break
+                    val b1 = input.read()
+                    if (isTlsClientHello(b0, b1)) {
+                        Log.w(
+                            TAG,
+                            "TLS ClientHello received on plaintext HTTP port $boundPort from ${socket.inetAddress?.hostAddress}. " +
+                                "Client/browser likely upgraded http:// to https:// (e.g., Chrome HTTPS-First mode)."
+                        )
+                        AppStateRegistry.recordTelemetryEvent(
+                            TelemetryEventLog(
+                                category = TelemetryLogCategory.WARNING_ALERT,
+                                severity = TelemetryLogSeverity.WARNING,
+                                title = "HTTPS sent to plain HTTP port",
+                                message = "Browser/client tried TLS/HTTPS on http://127.0.0.1:$boundPort. Disable HTTPS-First upgrade for localhost/127.0.0.1 or use the public HTTPS tunnel URL.",
+                                source = "McpHttpServer",
+                                detail = "TLS ClientHello (0x16 0x03) on plaintext socket"
+                            )
+                        )
+                        // Send a TLS fatal protocol_version alert so Chrome fails fast instead of hanging on CONNECTION_CLOSED.
+                        runCatching {
+                            output.write(byteArrayOf(0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x46))
+                            output.flush()
+                        }
+                        break
+                    }
+                    input.reset()
+                }
                 val requestLine = try {
                     readLineCrlf(input, lineScratch)
                 } catch (_: java.net.SocketTimeoutException) {
@@ -274,13 +349,15 @@ class McpHttpServer(
                 val queryParams = parseQueryString(normalizedTarget.substringAfter("?", ""))
 
                 val headers = HashMap<String, String>(16)
-                while (true) {
+                var headerCount = 0
+                while (headerCount < MAX_HEADERS_COUNT) {
                     val line = readLineCrlf(input, lineScratch) ?: break
                     if (line.isEmpty()) break
                     val colon = line.indexOf(':')
                     if (colon > 0) {
                         headers[line.substring(0, colon).trim().lowercase()] =
                             line.substring(colon + 1).trim()
+                        headerCount++
                     }
                 }
 
@@ -385,19 +462,27 @@ class McpHttpServer(
                         onResponseStarted = { responseStarted = true },
                         onForceClose = { keepOpen = false }
                     )
-                } catch (e: Exception) {
-                    Log.e(TAG, "Unhandled error serving $method $path", e)
+                } catch (e: Throwable) {
+                    val isOom = e is OutOfMemoryError
+                    Log.e(TAG, "Unhandled ${if (isOom) "OOM" else "error"} serving $method $path", e)
                     keepOpen = false
                     if (!responseStarted && !socket.isClosed) {
                         runCatching {
                             val errPayload = JSONObject().apply {
-                                put("error", "internal_server_error")
-                                put("message", e.localizedMessage ?: "Unexpected MCP server error")
+                                put("error", if (isOom) "server_low_memory" else "internal_server_error")
+                                put(
+                                    "message",
+                                    if (isOom) {
+                                        "Device is critically low on RAM (HyperOS/OOM pressure). Close background apps and retry."
+                                    } else {
+                                        e.localizedMessage ?: "Unexpected MCP server error"
+                                    }
+                                )
                             }.toString()
                             writeResponseInternal(
                                 output = output,
-                                status = 500,
-                                reason = "Internal Server Error",
+                                status = if (isOom) 503 else 500,
+                                reason = if (isOom) "Service Unavailable" else "Internal Server Error",
                                 contentType = "application/json; charset=utf-8",
                                 body = errPayload,
                                 keepAlive = false,
@@ -588,25 +673,35 @@ class McpHttpServer(
                         )
                         return
                     }
+                    val safeBase = escapeHtml(baseUrl)
                     val html = """
-                        <!doctype html><html><head><meta charset="utf-8"><title>Remote MCP Server</title>
+                        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Remote MCP Server</title>
                         <style>body{font-family:system-ui,sans-serif;background:#0b1220;color:#e2e8f0;padding:32px;max-width:680px;margin:auto}
                         code{background:#172238;padding:3px 7px;border-radius:6px;color:#22d3ee}.card{background:#121b2e;border:1px solid #24324d;border-radius:14px;padding:20px;margin-top:16px}</style></head>
                         <body><h2>Android Remote Control MCP</h2>
                         <div class="card">
                         <p>Status: <strong style="color:#34d399">ONLINE</strong></p>
-                        <p>Universal MCP URL (Streamable HTTP &amp; SSE): <code>$baseUrl/mcp</code></p>
-                        <p>Legacy SSE Alias: <code>$baseUrl/sse</code></p>
-                        <p>Live Accessibility Visualizer: <a href="/visualizer" style="color:#22d3ee;font-weight:600">$baseUrl/visualizer</a> (<code>GET /api/accessibility/tree</code> | <code>POST /api/accessibility/action</code>)</p>
-                        <p>Gemini Agent API: <code>POST $baseUrl/agent/run</code> | <code>GET $baseUrl/agent/workflows</code></p>
-                        <p>Sandboxed VFS API: <code>GET $baseUrl/vfs/status</code> | <code>GET $baseUrl/vfs/tree</code> | <code>GET/POST/DELETE $baseUrl/vfs/file</code> | <code>POST $baseUrl/vfs/batch</code></p>
+                        <p>Universal MCP URL (Streamable HTTP &amp; SSE): <code>$safeBase/mcp</code></p>
+                        <p>Legacy SSE Alias: <code>$safeBase/sse</code></p>
+                        <p>Live Accessibility Visualizer: <a href="/visualizer" style="color:#22d3ee;font-weight:600">$safeBase/visualizer</a> (<code>GET /api/accessibility/tree</code> | <code>POST /api/accessibility/action</code>)</p>
+                        <p>Gemini Agent API: <code>POST $safeBase/agent/run</code> | <code>GET $safeBase/agent/workflows</code></p>
+                        <p>Sandboxed VFS API: <code>GET $safeBase/vfs/status</code> | <code>GET $safeBase/vfs/tree</code> | <code>GET/POST/DELETE $safeBase/vfs/file</code> | <code>POST $safeBase/vfs/batch</code></p>
                         <p>Capabilities: <code>Live UI Visualizer</code> • <code>Sandboxed VFS</code> • <code>UI Automation</code> • <code>Sandboxed Shell</code> • <code>Gemini AI</code></p>
-                        <p>Auth Mode: <code>${config.authMode.label}</code></p>
+                        <p>Auth Mode: <code>${escapeHtml(config.authMode.label)}</code></p>
                         <p>Privacy Shield: <code>${if (config.privacy.enabled) "ACTIVE" else "OFF"}</code></p>
                         <p>Tools Ready: <code>${McpToolRegistry.allTools.size - config.disabledTools.size}</code> | Total Calls: <code>${stats.totalRequests}</code></p>
                         </div></body></html>
                     """.trimIndent()
                     writeResponse(output, 200, "OK", "text/html; charset=utf-8", html)
+                }
+
+                (path == "/favicon.ico" || path == "/apple-touch-icon.png" || path == "/apple-touch-icon-precomposed.png") &&
+                    (method == "GET" || method == "HEAD") -> {
+                    writeResponse(output, 204, "No Content", "", "", extraHeaders = mapOf("Cache-Control" to "public, max-age=86400"))
+                }
+
+                path == "/robots.txt" && (method == "GET" || method == "HEAD") -> {
+                    writeResponse(output, 200, "OK", "text/plain; charset=utf-8", "User-agent: *\nDisallow:\n", headOnly = method == "HEAD")
                 }
 
                 path == "/visualizer" && method == "GET" -> {
@@ -838,6 +933,10 @@ class McpHttpServer(
                     }
                     val vfsState = AppStateRegistry.vfsState.value
                     val aiBackend = fastAiBackend()
+                    val memInfo = runCatching {
+                        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+                        android.app.ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }
+                    }.getOrNull()
                     val payload = JSONObject().apply {
                         put("status", "ok")
                         put("server", McpJsonRpcHandler.SERVER_NAME)
@@ -856,6 +955,10 @@ class McpHttpServer(
                         put("low_latency_mode", true)
                         put("keep_alive", true)
                         put("gzip_supported", true)
+                        if (memInfo != null) {
+                            put("available_ram_mb", memInfo.availMem / (1024L * 1024L))
+                            put("low_memory", memInfo.lowMemory)
+                        }
                     }
                     writeResponse(output, 200, "OK", "application/json", payload.toString())
                 }
@@ -1736,16 +1839,7 @@ class McpHttpServer(
         return if (allowed) raw else null
     }
 
-    private fun isLocalOrLanHost(hostRaw: String): Boolean {
-        val host = hostRaw.substringBefore(':').lowercase()
-        return host == "localhost" ||
-            host == "127.0.0.1" ||
-            host == "::1" ||
-            host == "[::1]" ||
-            host.startsWith("192.168.") ||
-            host.startsWith("10.") ||
-            Regex("^172\\.(1[6-9]|2\\d|3[0-1])\\.").containsMatchIn(host)
-    }
+    private fun isLocalOrLanHost(hostRaw: String): Boolean = Companion.isLocalOrLanHost(hostRaw)
 
     private fun buildSseHeaders(
         sessionId: String,
@@ -1944,7 +2038,7 @@ class McpHttpServer(
     private fun readLineCrlf(input: BufferedInputStream, scratch: ByteArrayOutputStream): String? {
         scratch.reset()
         var prev = -1
-        while (true) {
+        while (scratch.size() < MAX_HEADER_LINE_BYTES) {
             val b = input.read()
             if (b == -1) {
                 return if (scratch.size() == 0) null else scratch.toString("UTF-8")
@@ -1957,6 +2051,7 @@ class McpHttpServer(
             scratch.write(b)
             prev = b
         }
+        return scratch.toString("UTF-8")
     }
 
     private fun parseQueryString(query: String): Map<String, String> {

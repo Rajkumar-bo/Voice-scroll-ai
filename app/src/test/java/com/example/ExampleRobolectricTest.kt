@@ -2521,4 +2521,45 @@ class ExampleRobolectricTest {
       com.example.mcp.UniversalSshTunnelClient.SERVEO_BAD_GATEWAY_COOLDOWN_MS >= 10 * 60_000L
     )
   }
+
+  @Test
+  fun loopbackHttpAndConnectionClosedHardeningWorks() {
+    // 1. TLS ClientHello detection prevents silent CONNECTION_CLOSED when Chrome upgrades HTTP -> HTTPS
+    org.junit.Assert.assertTrue(com.example.mcp.McpHttpServer.isTlsClientHello(0x16, 0x03))
+    org.junit.Assert.assertFalse(com.example.mcp.McpHttpServer.isTlsClientHello('G'.code, 'E'.code))
+
+    // 2. Host normalization handles IPv6 brackets, loopback ranges, trailing dots, and *.localhost
+    assertEquals("::1", com.example.mcp.McpHttpServer.extractNormalizedHost("[::1]:3080"))
+    assertEquals("localhost", com.example.mcp.McpHttpServer.extractNormalizedHost("LOCALHOST.:3080"))
+    assertEquals("127.0.0.1", com.example.mcp.McpHttpServer.extractNormalizedHost("127.0.0.1:3080"))
+    org.junit.Assert.assertTrue(com.example.mcp.McpHttpServer.isLocalOrLanHost("[::1]:3080"))
+    org.junit.Assert.assertTrue(com.example.mcp.McpHttpServer.isLocalOrLanHost("127.0.0.1:3080"))
+    org.junit.Assert.assertTrue(com.example.mcp.McpHttpServer.isLocalOrLanHost("127.0.0.2.:8080"))
+    org.junit.Assert.assertTrue(com.example.mcp.McpHttpServer.isLocalOrLanHost("dsh.localhost:3080"))
+    org.junit.Assert.assertTrue(com.example.mcp.McpHttpServer.isLocalOrLanHost("192.168.1.42:3080"))
+    org.junit.Assert.assertFalse(com.example.mcp.McpHttpServer.isLocalOrLanHost("example.com"))
+
+    // 3. BrowserControlManager keeps loopback & LAN addresses on plain http:// (never https://)
+    assertEquals("http://127.0.0.1:3080", com.example.mcp.BrowserControlManager.normalizeUrlOrSearchRaw("127.0.0.1:3080").first)
+    assertEquals("http://localhost:3080", com.example.mcp.BrowserControlManager.normalizeUrlOrSearchRaw("localhost:3080").first)
+    assertEquals("http://[::1]:3080", com.example.mcp.BrowserControlManager.normalizeUrlOrSearchRaw("[::1]:3080").first)
+    assertEquals("http://192.168.1.9:3080/mcp", com.example.mcp.BrowserControlManager.normalizeUrlOrSearchRaw("192.168.1.9:3080/mcp").first)
+    assertEquals("https://example.com", com.example.mcp.BrowserControlManager.normalizeUrlOrSearchRaw("example.com").first)
+
+    // 4. Termux setup command includes wake lock, address reuse, TLS upgrade guard, and restart watchdog
+    val termuxCmd = com.example.mcp.TermuxBridgeClient.buildTermuxSetupCommand(
+      com.example.data.TermuxBridgeConfig(enabled = true, port = 3080, authToken = "tok_test_123")
+    )
+    org.junit.Assert.assertTrue(termuxCmd.contains("termux-wake-lock"))
+    org.junit.Assert.assertTrue(termuxCmd.contains("allow_reuse_address = True"))
+    org.junit.Assert.assertTrue(termuxCmd.contains("0x16"))
+    org.junit.Assert.assertTrue(termuxCmd.contains("restarting in 2s"))
+
+    // 5. Hardened Node.js relay script guards JSON.parse, clientError, uncaughtException, and pending cleanup
+    val nodeScript = com.example.mcp.PersistentRelayTemplates.nodeRelayScript("secret123")
+    org.junit.Assert.assertTrue(nodeScript.contains("clientError"))
+    org.junit.Assert.assertTrue(nodeScript.contains("uncaughtException"))
+    org.junit.Assert.assertTrue(nodeScript.contains("try { msg = JSON.parse"))
+    org.junit.Assert.assertTrue(nodeScript.contains("connection_closed"))
+  }
 }

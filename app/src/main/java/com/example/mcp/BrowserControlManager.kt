@@ -53,6 +53,22 @@ class BrowserControlManager(private val context: Context) {
             "url_bar", "omnibox", "location_bar", "tab_switcher", "menu_button",
             "toolbar", "forward_button", "back_button", "reload_button", "home_button"
         )
+        internal fun isLocalOrLanAuthority(raw: String): Boolean {
+            val authority = raw.substringBefore('/').substringBefore('?').substringBefore('#')
+            return McpHttpServer.isLocalOrLanHost(authority)
+        }
+
+        internal fun normalizeUrlOrSearchRaw(rawInput: String): Pair<String, Boolean> {
+            val trimmed = rawInput.trim()
+            if (trimmed.isEmpty()) return "" to false
+            val lower = trimmed.lowercase()
+            return when {
+                lower.startsWith("http://") || lower.startsWith("https://") -> trimmed to true
+                !trimmed.contains(' ') && isLocalOrLanAuthority(trimmed) -> "http://$trimmed" to true
+                !trimmed.contains(' ') && trimmed.contains('.') -> "https://$trimmed" to true
+                else -> "https://www.google.com/search?q=${Uri.encode(trimmed)}" to false
+            }
+        }
     }
 
     private fun launchContext(): Context = RemoteControlAccessibilityService.instance ?: context
@@ -100,15 +116,8 @@ class BrowserControlManager(private val context: Context) {
     }
 
     private fun normalizeUrlOrSearch(rawInput: String): Pair<String, Boolean> {
-        val trimmed = PiiPrivacyEngine.restore(rawInput.trim(), AppStateRegistry.config.value.privacy)
-        if (trimmed.isEmpty()) return "" to false
-        val lower = trimmed.lowercase()
-        return when {
-            lower.startsWith("http://") || lower.startsWith("https://") -> trimmed to true
-            !trimmed.contains(' ') && trimmed.contains('.') -> "https://$trimmed" to true
-            lower == "localhost" || lower.startsWith("localhost:") -> "http://$trimmed" to true
-            else -> "https://www.google.com/search?q=${Uri.encode(trimmed)}" to false
-        }
+        val restored = PiiPrivacyEngine.restore(rawInput.trim(), AppStateRegistry.config.value.privacy)
+        return normalizeUrlOrSearchRaw(restored)
     }
 
     fun listBrowsers(): ToolExecutionResult {

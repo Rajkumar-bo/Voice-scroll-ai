@@ -72,14 +72,33 @@ object TermuxBridgeClient {
         return """
 [ -d ~/storage ] || termux-setup-storage
 command -v python3 >/dev/null 2>&1 || pkg install -y python
+command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock 2>/dev/null || true
 cat << 'PYEOF' > ~/.remote_mcp_bridge.py
-import hmac, json, os, subprocess
+import hmac, json, os, socket, subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("REMOTE_MCP_PORT", "$safePort"))
 TOKEN = os.environ.get("REMOTE_MCP_TOKEN", "")
 
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
 class BridgeHandler(BaseHTTPRequestHandler):
+    def handle(self):
+        try:
+            peek = self.connection.recv(2, socket.MSG_PEEK)
+            if len(peek) == 2 and peek[0] == 0x16 and peek[1] == 0x03:
+                # Browser upgraded http://127.0.0.1 to https://; fail fast with TLS protocol_version alert
+                self.connection.sendall(b"\x15\x03\x03\x00\x02\x02\x46")
+                return
+        except Exception:
+            return
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def _auth_ok(self):
         auth = self.headers.get("Authorization", "")
         expected = "Bearer " + TOKEN
@@ -90,6 +109,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -97,6 +117,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
         if not self._auth_ok():
             return self._send(401, {"ok": False, "error": "Unauthorized"})
         if self.path == "/health":
@@ -140,10 +165,18 @@ class BridgeHandler(BaseHTTPRequestHandler):
         except Exception as e:
             return self._send(500, {"ok": False, "exit_code": 1, "error": str(e)})
 
-print(f"Remote MCP Termux Bridge listening on 127.0.0.1:{PORT}")
-ThreadingHTTPServer(("127.0.0.1", PORT), BridgeHandler).serve_forever()
+print(f"Remote MCP Termux Bridge listening on http://127.0.0.1:{PORT}")
+ReusableThreadingHTTPServer(("127.0.0.1", PORT), BridgeHandler).serve_forever()
 PYEOF
-REMOTE_MCP_PORT=$safePort REMOTE_MCP_TOKEN='$safeToken' python3 ~/.remote_mcp_bridge.py
+(
+  trap 'echo "Bridge stopped."; exit 0' INT TERM
+  while true; do
+    REMOTE_MCP_PORT=$safePort REMOTE_MCP_TOKEN='$safeToken' python3 ~/.remote_mcp_bridge.py
+    rc=${'$'}?
+    echo "Bridge exited (code=${'$'}rc) — restarting in 2s (Ctrl-C to stop)..."
+    sleep 2
+  done
+)
         """.trimIndent()
     }
 
@@ -226,9 +259,9 @@ REMOTE_MCP_PORT=$safePort REMOTE_MCP_TOKEN='$safeToken' python3 ~/.remote_mcp_br
             linkState = if (config.enabled) TermuxLinkState.OFFLINE else TermuxLinkState.STANDBY
             errorDetail = errMsg
             statusMessage = if (installed) {
-                "Termux bridge offline on 127.0.0.1:$port. Paste the setup command in Termux, then tap Test Bridge."
+                "Termux bridge offline on http://127.0.0.1:$port (stopped or killed under low RAM/HyperOS). Re-run the setup command with termux-wake-lock, then tap Test Bridge."
             } else {
-                "Termux not detected (or bridge not started on 127.0.0.1:$port). Install Termux (F-Droid/GitHub) and run the setup command."
+                "Termux not detected (or bridge not started on http://127.0.0.1:$port). Install Termux (F-Droid/GitHub) and run the setup command."
             }
         }
 
@@ -482,8 +515,8 @@ REMOTE_MCP_PORT=$safePort REMOTE_MCP_TOKEN='$safeToken' python3 ~/.remote_mcp_br
             }
             ToolExecutionResult(
                 false,
-                "Could not reach Termux Bridge on 127.0.0.1:$port ($errMsg). " +
-                    "Open Termux and run the 1-tap setup command from the Remote MCP Control Dashboard."
+                "Could not reach Termux Bridge on http://127.0.0.1:$port ($errMsg). " +
+                    "If HyperOS stopped Termux under tight RAM, open Termux (disable Battery Saver / enable Autostart), re-run the watchdog setup command with termux-wake-lock, and verify plain http:// (not https://)."
             )
         }
     }
