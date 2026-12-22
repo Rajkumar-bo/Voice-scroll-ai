@@ -2503,5 +2503,22 @@ class ExampleRobolectricTest {
       com.example.security.OAuthManager.revokeAllSessions()
       com.example.data.AppStateRegistry.updateConfig(prevCfg)
     }
+
+    // 5. CONNECTION_CLOSED / 502 reverse-proxy error detection and extended Serveo cooldown
+    org.junit.Assert.assertTrue(
+      com.example.mcp.UniversalSshTunnelClient.isConnectionClosedOrGatewayError(502, "CONNECTION_CLOSED")
+    )
+    org.junit.Assert.assertTrue(
+      com.example.mcp.UniversalSshTunnelClient.isConnectionClosedOrGatewayError(null, "unexpected end of stream on serveousercontent.com")
+    )
+    org.junit.Assert.assertTrue(
+      com.example.mcp.UniversalSshTunnelClient.isConnectionClosedOrGatewayError(null, "Connection reset by peer")
+    )
+    org.junit.Assert.assertFalse(
+      com.example.mcp.UniversalSshTunnelClient.isConnectionClosedOrGatewayError(200, "OK")
+    )
+    org.junit.Assert.assertTrue(
+      com.example.mcp.UniversalSshTunnelClient.SERVEO_BAD_GATEWAY_COOLDOWN_MS >= 10 * 60_000L
+    )
   }
 }

@@ -762,11 +762,12 @@ class MainViewModel(
                 }
 
                 val now = System.currentTimeMillis()
-                if (now - lastDropTunnelReconnectAtMs < 180_000L) return@collect
+                val liveUrl = st.liveTunnelUrl.trim()
+                val isServeo = com.example.mcp.UniversalSshTunnelClient.isServeoHost(liveUrl)
+                if (!isServeo && now - lastDropTunnelReconnectAtMs < 180_000L) return@collect
 
                 // Before tearing down an active HTTPS tunnel (which changes the URL in Gemini/Claude!),
                 // require 3 consecutive failed /health checks spaced 3s apart.
-                val liveUrl = st.liveTunnelUrl.trim()
                 if (st.tunnelStatus == TunnelStatus.CONNECTED && liveUrl.startsWith("http")) {
                     var confirmedHealthy = false
                     var lastProbeDetail = ""

@@ -407,12 +407,25 @@ class McpHttpServer(
                         }
                     }
                 }
-                if (!keepOpen) break
+                if (!keepOpen) {
+                    runCatching { output.flush() }
+                    runCatching {
+                        if (!socket.isClosed && !socket.isOutputShutdown) {
+                            socket.shutdownOutput()
+                        }
+                    }
+                    break
+                }
             }
         } catch (e: Exception) {
             Log.d(TAG, "Connection closed: ${e.localizedMessage}")
         } finally {
             activeClientSockets.remove(socket)
+            runCatching {
+                if (!socket.isClosed && !socket.isOutputShutdown) {
+                    socket.shutdownOutput()
+                }
+            }
             runCatching { socket.close() }
         }
     }

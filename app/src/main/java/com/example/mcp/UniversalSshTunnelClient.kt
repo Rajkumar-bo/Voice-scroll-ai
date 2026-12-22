@@ -75,6 +75,7 @@ class UniversalSshTunnelClient {
         private const val BAD_GATEWAY_CONFIRM_DELAY_MS = 2_000L
         private const val BAD_GATEWAY_MAX_STRIKES = 2
         private const val ROUTE_BAD_GATEWAY_COOLDOWN_MS = 3 * 60_000L
+        internal const val SERVEO_BAD_GATEWAY_COOLDOWN_MS = 10 * 60_000L
         private const val WAKE_KEEPALIVE_MAX_STRIKES = 3
         private const val SSH_CONNECT_TIMEOUT_MS = 7_500
         private const val SSH_CHANNEL_TIMEOUT_MS = 6_000
@@ -238,6 +239,24 @@ class UniversalSshTunnelClient {
             httpCode != null && httpCode in setOf(502, 503, 504)
 
         /**
+         * Returns true when an HTTP response code, response body, or exception message indicates
+         * a dropped/reset reverse tunnel proxy connection (e.g., Serveo's `502 Bad Gateway (CONNECTION_CLOSED)`).
+         */
+        internal fun isConnectionClosedOrGatewayError(
+            httpCode: Int?,
+            detail: String?
+        ): Boolean {
+            if (isBadGatewayOrUpstreamDown(httpCode)) return true
+            val text = detail.orEmpty().lowercase(Locale.US)
+            return text.contains("connection_closed") ||
+                text.contains("unexpected end of stream") ||
+                text.contains("connection reset") ||
+                text.contains("broken pipe") ||
+                text.contains("eof") ||
+                text.contains("stream was reset")
+        }
+
+        /**
          * Returns true for Serveo hosts, whose anonymous reverse proxy frequently drops its
          * forwarding mapping and serves HTTP 502 even while the SSH session remains connected.
          */
@@ -380,7 +399,9 @@ class UniversalSshTunnelClient {
     fun notifyNetworkHandoff(reason: String) {
         if (!running.get()) return
         lastHandoffAtMs = System.currentTimeMillis()
-        routeCooldowns.clear()
+        // Clear cooldowns for reliable Pinggy / localhost.run routes on 4G <-> 5G handoff,
+        // while keeping flaky Serveo routes benched if they recently returned 502 CONNECTION_CLOSED.
+        routeCooldowns.keys.removeAll { !it.contains("serveo", ignoreCase = true) }
         runCatching { verifyHttpClient.connectionPool.evictAll() }
         runCatching { debuggerHttpClient.connectionPool.evictAll() }
         handoffProbePending.set(true)
@@ -821,12 +842,14 @@ class UniversalSshTunnelClient {
             ptyReaderJob.cancel()
             stderrReaderJob?.cancel()
             readerScope.cancel()
-            if (isBadGatewayOrUpstreamDown(splashFreeCheck.httpCode) || isServeoHost(assignedUrl)) {
-                routeCooldowns[route.id] = System.currentTimeMillis() + ROUTE_BAD_GATEWAY_COOLDOWN_MS
+            val isServeo = isServeoHost(assignedUrl)
+            if (isConnectionClosedOrGatewayError(splashFreeCheck.httpCode, splashFreeCheck.detail) || isServeo) {
+                val cooldownMs = if (isServeo) SERVEO_BAD_GATEWAY_COOLDOWN_MS else ROUTE_BAD_GATEWAY_COOLDOWN_MS
+                routeCooldowns[route.id] = System.currentTimeMillis() + cooldownMs
                 if (lastHealthyRouteId == route.id) lastHealthyRouteId = null
                 Log.w(
                     TAG,
-                    "Cooling down ${route.id} for ${ROUTE_BAD_GATEWAY_COOLDOWN_MS / 1000}s after failed health check: ${splashFreeCheck.detail}"
+                    "Cooling down ${route.id} for ${cooldownMs / 1000}s after failed health check: ${splashFreeCheck.detail}"
                 )
             }
             if (!isLocalPortReachable(localPort)) {
@@ -918,7 +941,7 @@ class UniversalSshTunnelClient {
                     fatalRouteError = "Local MCP server stopped on port $localPort — restarting"
                     break
                 }
-                val warmCode: Int? = runCatching {
+                val warmOutcome: Pair<Int?, String> = runCatching {
                     val warmReq = Request.Builder()
                         .url("$assignedUrl/health")
                         .header("Accept", "application/json")
@@ -927,17 +950,58 @@ class UniversalSshTunnelClient {
                         .get()
                         .build()
                     verifyHttpClient.newCall(warmReq).execute().use { resp ->
+                        val snippet = if (!resp.isSuccessful) {
+                            runCatching { resp.body?.string().orEmpty().take(180) }.getOrDefault("")
+                        } else ""
                         if (resp.isSuccessful) {
                             lastActiveUrlRef.set(System.currentTimeMillis())
                         }
-                        resp.code
+                        resp.code to snippet
                     }
-                }.getOrNull()
-                if (warmCode == null) {
+                }.getOrElse { err ->
+                    null to (err.localizedMessage ?: err.javaClass.simpleName)
+                }
+                val warmCode = warmOutcome.first
+                val warmDetail = warmOutcome.second
+                val isServeo = isServeoHost(assignedUrl)
+                val isClosedOrGateway = isConnectionClosedOrGatewayError(warmCode, warmDetail)
+
+                if (isClosedOrGateway) {
+                    consecutiveWarmTimeouts = 0
+                    consecutiveGatewayErrors++
+                    val isRecentHandoff = (nowMs - lastHandoffAtMs) <= 12_000L
+                    val maxStrikes = if (isServeo) 1 else BAD_GATEWAY_MAX_STRIKES
+                    val labelSuffix = if (warmDetail.contains("CONNECTION_CLOSED", ignoreCase = true)) {
+                        " (CONNECTION_CLOSED)"
+                    } else if (warmCode == null && warmDetail.isNotBlank()) {
+                        " (${warmDetail.take(64)})"
+                    } else ""
+                    Log.w(
+                        TAG,
+                        "Keep-warm probe on $assignedUrl failed with HTTP ${warmCode ?: "--"}$labelSuffix " +
+                            "(strike $consecutiveGatewayErrors/$maxStrikes, serveo=$isServeo, handoff=$isRecentHandoff)"
+                    )
+                    if (consecutiveGatewayErrors >= maxStrikes) {
+                        if (!isRecentHandoff || isServeo) {
+                            val cooldownMs = if (isServeo) SERVEO_BAD_GATEWAY_COOLDOWN_MS else ROUTE_BAD_GATEWAY_COOLDOWN_MS
+                            routeCooldowns[route.id] = System.currentTimeMillis() + cooldownMs
+                            if (lastHealthyRouteId == route.id) lastHealthyRouteId = null
+                        }
+                        fatalRouteError = if (isRecentHandoff && !isServeo) {
+                            "${route.label}: reconnecting tunnel after network switch (HTTP ${warmCode ?: "--"}$labelSuffix)"
+                        } else {
+                            "${route.label}: HTTP ${warmCode ?: "ERR"} Bad Gateway$labelSuffix — switching to healthier route"
+                        }
+                        break
+                    }
+                    delay(if (isRecentHandoff) 1_200L else BAD_GATEWAY_CONFIRM_DELAY_MS)
+                    lastKeepWarmAtMs = nowMs - KEEP_WARM_INTERVAL_MS
+                    continue
+                } else if (warmCode == null) {
                     consecutiveWarmTimeouts++
                     Log.w(
                         TAG,
-                        "Keep-warm probe timed out on $assignedUrl " +
+                        "Keep-warm probe timed out on $assignedUrl ($warmDetail) " +
                             "(strike $consecutiveWarmTimeouts/$KEEP_WARM_MAX_TIMEOUTS)"
                     )
                     if (shouldDropAfterWarmTimeouts(consecutiveWarmTimeouts)) {
@@ -947,33 +1011,6 @@ class UniversalSshTunnelClient {
                     }
                     // Force an SSH keepalive check on the next loop iteration to catch dead NAT sockets fast.
                     wakeSignal.set(true)
-                } else if (isBadGatewayOrUpstreamDown(warmCode)) {
-                    consecutiveWarmTimeouts = 0
-                    consecutiveGatewayErrors++
-                    val isRecentHandoff = (nowMs - lastHandoffAtMs) <= 12_000L
-                    Log.w(
-                        TAG,
-                        "Keep-warm probe on $assignedUrl returned HTTP $warmCode " +
-                            "(strike $consecutiveGatewayErrors/$BAD_GATEWAY_MAX_STRIKES, handoff=$isRecentHandoff)"
-                    )
-                    if (consecutiveGatewayErrors >= BAD_GATEWAY_MAX_STRIKES) {
-                        if (!isRecentHandoff) {
-                            // Only cool down the route when 502 happens during a stable network —
-                            // on 4G <-> 5G handoffs the route itself is healthy; only the old socket broke.
-                            routeCooldowns[route.id] = System.currentTimeMillis() + ROUTE_BAD_GATEWAY_COOLDOWN_MS
-                            if (lastHealthyRouteId == route.id) lastHealthyRouteId = null
-                        }
-                        fatalRouteError = if (isRecentHandoff) {
-                            "${route.label}: reconnecting tunnel after network switch (HTTP $warmCode)"
-                        } else {
-                            "${route.label}: HTTP $warmCode Bad Gateway — switching tunnel route"
-                        }
-                        break
-                    }
-                    // Confirm quickly before dropping so a 1-second blip never rotates a live URL.
-                    delay(if (isRecentHandoff) 1_200L else BAD_GATEWAY_CONFIRM_DELAY_MS)
-                    lastKeepWarmAtMs = nowMs - KEEP_WARM_INTERVAL_MS
-                    continue
                 } else if (warmCode in 200..299) {
                     consecutiveGatewayErrors = 0
                     consecutiveWarmTimeouts = 0
@@ -1041,11 +1078,16 @@ class UniversalSshTunnelClient {
                             detail = "Relay returned HTML splash wall (HTTP $code)",
                             httpCode = code
                         )
-                        isBadGatewayOrUpstreamDown(code) -> SplashProbeResult(
-                            ok = false,
-                            detail = "HTTP $code Bad Gateway — tunnel cannot reach 127.0.0.1:$localPort",
-                            httpCode = code
-                        )
+                        isBadGatewayOrUpstreamDown(code) -> {
+                            val closedTag = if (body.contains("CONNECTION_CLOSED", ignoreCase = true)) {
+                                " (CONNECTION_CLOSED)"
+                            } else ""
+                            SplashProbeResult(
+                                ok = false,
+                                detail = "HTTP $code Bad Gateway$closedTag — tunnel cannot reach 127.0.0.1:$localPort",
+                                httpCode = code
+                            )
+                        }
                         resp.isSuccessful && looksLikeHealthJson ->
                             SplashProbeResult(ok = true, detail = "HTTP $code JSON OK", httpCode = code)
                         resp.isSuccessful && contentType.contains("text/html") ->
@@ -1144,14 +1186,11 @@ class UniversalSshTunnelClient {
             preferredHost.contains("localhost.run") || transportProfile == TunnelTransportProfile.TLS_1_2_STRICT -> {
                 listOf(lhr22, pinggyPrimary, pinggyFree, serveo22)
             }
-            preferredHost.contains("serveo") -> {
-                listOf(serveo22, pinggyPrimary, lhr22, pinggyFree)
-            }
             preferredHost.contains("free.pinggy.io") || transportProfile == TunnelTransportProfile.ALT_SNI_LOCA_LT -> {
                 listOf(pinggyFree, pinggyPrimary, lhr22, serveo22)
             }
             else -> {
-                // Keep longest-lived splash-free routes first (Pinggy 60m -> localhost.run -> Serveo 10m anon).
+                // Always prefer longest-lived splash-free routes (Pinggy -> localhost.run) over flaky Serveo.
                 listOf(pinggyPrimary, lhr22, pinggyFree, serveo22)
             }
         }
