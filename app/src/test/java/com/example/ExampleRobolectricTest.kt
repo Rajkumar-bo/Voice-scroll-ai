@@ -2562,4 +2562,182 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertTrue(nodeScript.contains("try { msg = JSON.parse"))
     org.junit.Assert.assertTrue(nodeScript.contains("connection_closed"))
   }
+
+  @Test
+  fun runtimeHealthEvaluatorAndSurvivalChecklistWork() {
+    val now = 1_700_000_000_000L
+    val healthyConfig = com.example.data.ServerConfig(
+      port = 3080,
+      continuousServerEnabled = true,
+      termuxBridge = com.example.data.TermuxBridgeConfig(enabled = true, port = 3080, authToken = "tok_ok")
+    )
+    val healthyStats = com.example.data.ServerRuntimeStats(
+      isRunning = true,
+      tunnelStatus = com.example.data.TunnelStatus.CONNECTED
+    )
+    val healthyReadiness = com.example.data.DeviceReadiness(
+      accessibilityEnabled = true,
+      batteryOptimizationIgnored = true
+    )
+    val healthyTermux = com.example.data.TermuxBridgeStatus(isTermuxInstalled = true, isConnected = true)
+    val healthyMemory = com.example.service.DeviceMemorySnapshot(availableRamMb = 2800L, totalRamMb = 6144L, isLowMemory = false)
+
+    // 1. Healthy state emits zero alerts
+    assertEquals(
+      0,
+      com.example.service.RuntimeHealthEvaluator.evaluateAlerts(
+        config = healthyConfig,
+        stats = healthyStats,
+        readiness = healthyReadiness,
+        termuxStatus = healthyTermux,
+        telemetryLogs = emptyList(),
+        memory = healthyMemory,
+        nowMs = now
+      ).size
+    )
+
+    // 2. Degraded state surfaces prioritized alerts with 1-tap actions
+    val tlsLog = com.example.data.TelemetryEventLog(
+      timestampMs = now - 30_000L,
+      category = com.example.data.TelemetryLogCategory.WARNING_ALERT,
+      severity = com.example.data.TelemetryLogSeverity.WARNING,
+      title = "HTTPS sent to plain HTTP port",
+      message = "TLS upgrade detected",
+      source = "McpHttpServer",
+      detail = "TLS ClientHello (0x16 0x03)"
+    )
+    val degradedAlerts = com.example.service.RuntimeHealthEvaluator.evaluateAlerts(
+      config = healthyConfig,
+      stats = healthyStats.copy(
+        tunnelStatus = com.example.data.TunnelStatus.ERROR,
+        tunnelError = "502 Bad Gateway (CONNECTION_CLOSED)"
+      ),
+      readiness = healthyReadiness.copy(batteryOptimizationIgnored = false),
+      termuxStatus = healthyTermux.copy(isConnected = false),
+      telemetryLogs = listOf(tlsLog),
+      memory = com.example.service.DeviceMemorySnapshot(availableRamMb = 900L, totalRamMb = 6144L, isLowMemory = false),
+      nowMs = now
+    )
+    assertEquals(5, degradedAlerts.size)
+    assertEquals(com.example.service.HealthAlertSeverity.CRITICAL, degradedAlerts.first().severity)
+    val ids = degradedAlerts.map { it.id }.toSet()
+    org.junit.Assert.assertTrue(com.example.service.RuntimeHealthEvaluator.ALERT_CHROME_TLS in ids)
+    org.junit.Assert.assertTrue(com.example.service.RuntimeHealthEvaluator.ALERT_TUNNEL_ERROR in ids)
+    org.junit.Assert.assertTrue(com.example.service.RuntimeHealthEvaluator.ALERT_LOW_RAM in ids)
+    org.junit.Assert.assertTrue(com.example.service.RuntimeHealthEvaluator.ALERT_TERMUX_OFFLINE in ids)
+    org.junit.Assert.assertTrue(com.example.service.RuntimeHealthEvaluator.ALERT_BATTERY_RESTRICTED in ids)
+
+    // 3. Survival checklist includes all 7 checks and copyable report contains key fields
+    val checklist = com.example.service.RuntimeHealthEvaluator.buildSurvivalChecklist(
+      config = healthyConfig,
+      stats = healthyStats,
+      readiness = healthyReadiness,
+      termuxStatus = healthyTermux,
+      memory = healthyMemory,
+      isHyperOsDevice = true
+    )
+    assertEquals(7, checklist.size)
+    org.junit.Assert.assertTrue(checklist.any { it.id == "hyperos_autostart" })
+    org.junit.Assert.assertTrue(checklist.any { it.id == "termux_watchdog" && it.status == com.example.service.SurvivalItemStatus.OK })
+
+    val report = com.example.service.RuntimeHealthEvaluator.buildCopyableSurvivalReport(
+      config = healthyConfig,
+      stats = healthyStats,
+      readiness = healthyReadiness,
+      termuxStatus = healthyTermux,
+      memory = healthyMemory,
+      alerts = degradedAlerts
+    )
+    org.junit.Assert.assertTrue(report.contains("HyperOS & Termux Survival Report"))
+    org.junit.Assert.assertTrue(report.contains("2800 MB"))
+    org.junit.Assert.assertTrue(report.contains("CONNECTION_CLOSED"))
+
+    // 4. Global search finds HyperOS survival checklist
+    val index = com.example.ui.search.GlobalAppSearchEngine.buildIndex(com.example.ui.search.GlobalSearchSnapshot())
+    val matches = com.example.ui.search.GlobalAppSearchEngine.search("hyperos", com.example.ui.search.SearchCategory.ALL, index)
+    org.junit.Assert.assertTrue(matches.any { it.target == com.example.ui.search.SearchActionTarget.OpenSurvivalChecklist })
+  }
+
+  @Test
+  fun localPortMonitorAndRecoveryNotificationActionsWork() = kotlinx.coroutines.runBlocking {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+
+    // 1. Verify notification action constant and 1.2 GB warn-only RAM threshold
+    assertEquals("com.example.action.COPY_MCP_URL", com.example.service.McpServerService.ACTION_COPY_URL)
+    assertEquals(1200L, com.example.service.RuntimeHealthEvaluator.LOW_RAM_WARNING_THRESHOLD_MB)
+
+    // 2. Port input parsing handles plain numbers and loopback URLs safely
+    assertEquals(3080, com.example.service.LocalPortMonitor.parsePortInput("3080"))
+    assertEquals(3080, com.example.service.LocalPortMonitor.parsePortInput("http://127.0.0.1:3080"))
+    assertEquals(8080, com.example.service.LocalPortMonitor.parsePortInput("127.0.0.1:8080/health"))
+    assertEquals(null, com.example.service.LocalPortMonitor.parsePortInput("0"))
+    assertEquals(null, com.example.service.LocalPortMonitor.parsePortInput("99999"))
+    assertEquals(null, com.example.service.LocalPortMonitor.parsePortInput("not-a-port"))
+    assertEquals(null, com.example.service.LocalPortMonitor.parsePortInput("   "))
+
+    // 3. Persistence defaults to port 3080 and deduplicates saved entries
+    context.getSharedPreferences("local_port_monitor_prefs", android.content.Context.MODE_PRIVATE)
+      .edit().clear().commit()
+    val defaultPorts = com.example.service.LocalPortMonitor.loadPorts(context)
+    assertEquals(1, defaultPorts.size)
+    assertEquals(3080, defaultPorts.first().port)
+
+    com.example.service.LocalPortMonitor.savePorts(
+      context,
+      listOf(
+        com.example.service.MonitoredPortEntry(3080, "dsh"),
+        com.example.service.MonitoredPortEntry(3080, "duplicate"),
+        com.example.service.MonitoredPortEntry(8765, "Bridge")
+      )
+    )
+    val reloaded = com.example.service.LocalPortMonitor.loadPorts(context)
+    assertEquals(listOf(3080, 8765), reloaded.map { it.port })
+    assertEquals("dsh", reloaded.first().label)
+
+    // 4. Probe real temporary loopback HTTP server (200 OK)
+    val serverSocket = java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
+    val testPort = serverSocket.localPort
+    val serverThread = Thread {
+      while (!serverSocket.isClosed) {
+        val accepted = runCatching { serverSocket.accept() }.getOrNull() ?: break
+        runCatching {
+          accepted.use { client ->
+            client.soTimeout = 1000
+            val reader = java.io.BufferedReader(java.io.InputStreamReader(client.getInputStream()))
+            val requestLine = reader.readLine() ?: return@use
+            while (true) {
+              val line = reader.readLine() ?: break
+              if (line.isEmpty()) break
+            }
+            val body = if (requestLine.startsWith("HEAD")) "" else "ok"
+            val resp = "HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
+            client.getOutputStream().write(resp.toByteArray())
+            client.getOutputStream().flush()
+          }
+        }
+      }
+    }
+    serverThread.start()
+    try {
+      val liveResult = com.example.service.LocalPortMonitor.probePort(
+        com.example.service.MonitoredPortEntry(testPort, "Test HTTP"),
+        connectTimeoutMs = 1500,
+        readTimeoutMs = 1500
+      )
+      assertEquals(com.example.service.PortProbeState.HTTP_OK, liveResult.state)
+      assertEquals(200, liveResult.httpCode)
+      org.junit.Assert.assertTrue(liveResult.detail.contains("Plain HTTP 200"))
+    } finally {
+      serverSocket.close()
+      serverThread.join(1500)
+    }
+
+    // 5. Probe now-closed port -> OFFLINE
+    val offlineResult = com.example.service.LocalPortMonitor.probePort(
+      com.example.service.MonitoredPortEntry(testPort, "Stopped"),
+      connectTimeoutMs = 800,
+      readTimeoutMs = 800
+    )
+    assertEquals(com.example.service.PortProbeState.OFFLINE, offlineResult.state)
+  }
 }

@@ -50,6 +50,7 @@ sealed interface SearchActionTarget {
     data object ReconnectTunnel : SearchActionTarget
     data object CheckUpdates : SearchActionTarget
     data object CopyEndpointUrl : SearchActionTarget
+    data object OpenSurvivalChecklist : SearchActionTarget
 }
 
 data class GlobalSearchItem(
@@ -313,6 +314,16 @@ object GlobalAppSearchEngine {
                 badge = "ACTION",
                 target = SearchActionTarget.CheckUpdates,
                 keywords = "check update latest release apk version github"
+            ),
+            GlobalSearchItem(
+                id = "action_survival_checklist",
+                category = SearchCategory.ACTIONS,
+                title = "HyperOS & Termux Survival Checklist",
+                subtitle = "Autostart, unrestricted battery, RAM check, watchdog & deep links",
+                emoji = "🛡️",
+                badge = "FIXES",
+                target = SearchActionTarget.OpenSurvivalChecklist,
+                keywords = "hyperos xiaomi miui ram low memory termux battery autostart survival checklist 3080 502 connection closed https upgrade watchdog"
             ),
             GlobalSearchItem(
                 id = "action_record_macro",

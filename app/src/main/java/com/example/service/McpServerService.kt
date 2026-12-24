@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -16,9 +18,12 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
@@ -71,6 +76,7 @@ class McpServerService : Service() {
         const val ACTION_STOP_TUNNEL = "com.example.action.STOP_MCP_TUNNEL"
         const val ACTION_SWITCH_TUNNEL_RELAY = "com.example.action.SWITCH_TUNNEL_RELAY"
         const val ACTION_RECONNECT_TUNNEL = "com.example.action.RECONNECT_MCP_TUNNEL"
+        const val ACTION_COPY_URL = "com.example.action.COPY_MCP_URL"
         const val ACTION_RUN_WORKFLOW = "com.example.action.RUN_AUTONOMOUS_WORKFLOW"
         const val ACTION_CANCEL_WORKFLOW = "com.example.action.CANCEL_AUTONOMOUS_WORKFLOW"
         const val ACTION_SYNC_CONTINUOUS = "com.example.action.SYNC_CONTINUOUS_MODE"
@@ -299,6 +305,26 @@ class McpServerService : Service() {
                                 title = defaultNotificationTitle(cfg)
                             )
                         }
+                    }
+                }
+                return START_STICKY
+            }
+            ACTION_COPY_URL -> {
+                serviceScope.launch {
+                    val config = SettingsRepository(applicationContext).ensureInitialized()
+                    val stats = AppStateRegistry.runtimeStats.value
+                    val endpoint = config.mcpEndpoint(
+                        localIp = stats.localIp.ifBlank { discoverLocalIpv4() },
+                        liveTunnelUrl = stats.liveTunnelUrl
+                    )
+                    Handler(Looper.getMainLooper()).post {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("MCP Server URL", endpoint))
+                        Toast.makeText(
+                            applicationContext,
+                            getString(R.string.notif_url_copied_toast),
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 }
                 return START_STICKY
@@ -1517,6 +1543,18 @@ class McpServerService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val reconnectIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, McpServerService::class.java).setAction(ACTION_RECONNECT_TUNNEL),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val copyUrlIntent = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, McpServerService::class.java).setAction(ACTION_COPY_URL),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         val stopIntent = PendingIntent.getService(
             this,
             1,
@@ -1529,7 +1567,9 @@ class McpServerService : Service() {
             .setContentText(endpoint)
             .setOngoing(true)
             .setContentIntent(openAppIntent)
-            .addAction(0, "Stop", stopIntent)
+            .addAction(0, getString(R.string.notif_action_reconnect), reconnectIntent)
+            .addAction(0, getString(R.string.notif_action_copy_url), copyUrlIntent)
+            .addAction(0, getString(R.string.notif_action_stop), stopIntent)
             .build()
     }
 }

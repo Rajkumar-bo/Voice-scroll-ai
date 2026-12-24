@@ -1062,4 +1062,40 @@
     <string name="global_search_deep_file_title">Search phone files for \"%1$s\"</string>
     <string name="global_search_deep_file_sub">Runs deep search across mounted folders &amp; Downloads</string>
     <string name="global_search_url_copied">MCP URL copied to clipboard</string>
+
+    <!-- Live Health Alert Banner & HyperOS/Termux Survival Checklist -->
+    <string name="health_banner_more_count">+%1$d more</string>
+    <string name="health_banner_dismiss_desc">Dismiss health alert</string>
+    <string name="survival_checklist_title">HyperOS &amp; Termux Survival</string>
+    <string name="survival_checklist_refresh_desc">Refresh device health status</string>
+    <string name="survival_checklist_close_desc">Close survival checklist</string>
+    <string name="survival_checklist_progress_label">Automated checks</string>
+    <string name="survival_copy_report">Copy Report</string>
+    <string name="survival_report_copied">Survival diagnostics copied</string>
+    <string name="survival_reconnect_tunnel">Reconnect</string>
+    <string name="survival_watchdog_copied">Termux watchdog command copied</string>
+    <string name="survival_local_http_copied">Copied plain http:// loopback URL</string>
+
+    <!-- Persistent Notification Recovery Actions -->
+    <string name="notif_action_reconnect">Reconnect</string>
+    <string name="notif_action_copy_url">Copy URL</string>
+    <string name="notif_action_stop">Stop</string>
+    <string name="notif_url_copied_toast">MCP URL copied</string>
+
+    <!-- Local Port Monitor (inside Survival Checklist) -->
+    <string name="port_monitor_title">Local Port Monitor (127.0.0.1)</string>
+    <string name="port_monitor_subtitle">Checks local Termux/web services over plain HTTP — never auto-upgrades to HTTPS</string>
+    <string name="port_monitor_check_all_desc">Probe all monitored local ports</string>
+    <string name="port_monitor_port_label">Port</string>
+    <string name="port_monitor_port_placeholder">3080</string>
+    <string name="port_monitor_name_label">Label (optional)</string>
+    <string name="port_monitor_name_placeholder">dsh / web</string>
+    <string name="port_monitor_add_btn">Add</string>
+    <string name="port_monitor_invalid_port">Enter a valid port (1–65535)</string>
+    <string name="port_monitor_duplicate_port">Port %1$d is already monitored</string>
+    <string name="port_monitor_limit_reached">Maximum of %1$d ports reached</string>
+    <string name="port_monitor_copy_url_desc">Copy plain http://127.0.0.1:%1$d URL</string>
+    <string name="port_monitor_copy_url_toast">Copied http://127.0.0.1:%1$d</string>
+    <string name="port_monitor_remove_desc">Remove port %1$d</string>
+    <string name="port_monitor_recovery_note">Notification controls active while running: Reconnect, Copy URL, and Stop. Free RAM below 1.2 GB warns only without throttling background services.</string>
 </resources>

@@ -104,9 +104,11 @@ import com.example.ui.components.GestureMacroRecorderDialog
 import com.example.ui.components.GestureMacroTimelineEditorDialog
 import com.example.ui.components.GlobalSearchDialog
 import com.example.ui.components.Icon3DAnimated
+import com.example.ui.components.LiveHealthAlertBanner
 import com.example.ui.components.OAuthTokenAlertBannerStack
 import com.example.ui.components.ProvideTilt3DSensor
 import com.example.ui.components.SafPermissionGuideSheet
+import com.example.ui.components.SurvivalChecklistDialog
 import com.example.ui.components.ThemeGlassQuickDialog
 import com.example.ui.components.TunnelStatusHeaderBar
 import com.example.ui.components.UpdatePromptDialog
@@ -121,6 +123,11 @@ import com.example.ui.theme.glassChromeContainerColor
 import com.example.mcp.DownloadsBridgeHelper
 import com.example.mcp.OpenDownloadsFilesContract
 import com.example.mcp.OpenSafeDownloadsFolderContract
+import com.example.mcp.TermuxBridgeClient
+import com.example.service.HealthAlertAction
+import com.example.service.RuntimeHealthEvaluator
+import com.example.service.SurvivalDeepLinkAction
+import com.example.service.SurvivalDeepLinks
 import com.example.update.UpdateCheckState
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -295,6 +302,10 @@ private fun RemoteMcpAppShell(
     var showSafPermissionGuide by rememberSaveable { mutableStateOf(false) }
     var showThemeSwitcherDialog by rememberSaveable { mutableStateOf(false) }
     var showGlobalSearch by rememberSaveable { mutableStateOf(false) }
+    var showSurvivalChecklist by rememberSaveable { mutableStateOf(false) }
+    var dismissedHealthAlertIds by remember { mutableStateOf(setOf<String>()) }
+    var memorySnapshot by remember { mutableStateOf(RuntimeHealthEvaluator.readMemorySnapshot(context)) }
+    val isHyperOsDevice = remember { RuntimeHealthEvaluator.isXiaomiOrHyperOs() }
 
     fun triggerGoogleSignIn() {
         if (isSigningIn) return
@@ -328,6 +339,119 @@ private fun RemoteMcpAppShell(
     val hasAppUpdate = updateState is UpdateCheckState.UpdateAvailable
     val tunnelProbeState by vm.tunnelProbeState.collectAsStateWithLifecycle()
     val oauthTokenAlerts by vm.oauthTokenAlerts.collectAsStateWithLifecycle()
+    val readiness by vm.readiness.collectAsStateWithLifecycle()
+    val termuxStatus by vm.termuxBridgeStatus.collectAsStateWithLifecycle()
+    val liveTelemetryLogs by vm.telemetryEventLogs.collectAsStateWithLifecycle()
+
+    val rawHealthAlerts = remember(
+        config,
+        stats.isRunning,
+        stats.tunnelStatus,
+        stats.tunnelError,
+        stats.lastError,
+        stats.activeRelayLabel,
+        readiness,
+        termuxStatus,
+        liveTelemetryLogs,
+        memorySnapshot
+    ) {
+        RuntimeHealthEvaluator.evaluateAlerts(
+            config = config,
+            stats = stats,
+            readiness = readiness,
+            termuxStatus = termuxStatus,
+            telemetryLogs = liveTelemetryLogs,
+            memory = memorySnapshot
+        )
+    }
+
+    // Automatically un-dismiss any alert that resolves so future regressions re-appear immediately.
+    LaunchedEffect(rawHealthAlerts) {
+        val activeIds = rawHealthAlerts.mapTo(mutableSetOf()) { it.id }
+        val pruned = dismissedHealthAlertIds.intersect(activeIds)
+        if (pruned != dismissedHealthAlertIds) {
+            dismissedHealthAlertIds = pruned
+        }
+    }
+
+    val visibleHealthAlerts = remember(rawHealthAlerts, dismissedHealthAlertIds) {
+        rawHealthAlerts.filterNot { it.id in dismissedHealthAlertIds }
+    }
+
+    val survivalChecklistItems = remember(
+        config,
+        stats.isRunning,
+        stats.tunnelStatus,
+        readiness,
+        termuxStatus,
+        memorySnapshot,
+        isHyperOsDevice
+    ) {
+        RuntimeHealthEvaluator.buildSurvivalChecklist(
+            config = config,
+            stats = stats,
+            readiness = readiness,
+            termuxStatus = termuxStatus,
+            memory = memorySnapshot,
+            isHyperOsDevice = isHyperOsDevice
+        )
+    }
+
+    val watchdogCopiedMsg = stringResource(R.string.survival_watchdog_copied)
+    val localHttpCopiedMsg = stringResource(R.string.survival_local_http_copied)
+
+    fun copyPlainText(label: String, text: String, toast: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(context, toast, Toast.LENGTH_SHORT).show()
+    }
+
+    fun handleHealthAlertAction(action: HealthAlertAction) {
+        when (action) {
+            HealthAlertAction.ReconnectTunnel -> vm.reconnectBuiltInTunnel()
+            HealthAlertAction.OpenSurvivalChecklist -> {
+                memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
+                showSurvivalChecklist = true
+            }
+            HealthAlertAction.OpenBatteryUnrestricted -> SurvivalDeepLinks.openUnrestrictedBattery(context)
+            HealthAlertAction.CopyTermuxWatchdog -> {
+                copyPlainText(
+                    "Termux Watchdog",
+                    TermuxBridgeClient.buildTermuxSetupCommand(config.termuxBridge),
+                    watchdogCopiedMsg
+                )
+            }
+            HealthAlertAction.CopyLocalHttpUrl -> {
+                copyPlainText("Local HTTP URL", "http://127.0.0.1:${config.port}", localHttpCopiedMsg)
+            }
+            HealthAlertAction.OpenTermuxApp -> vm.openTermuxApp()
+            HealthAlertAction.PingTunnel -> vm.pingConfiguredTunnel()
+        }
+    }
+
+    fun handleSurvivalAction(action: SurvivalDeepLinkAction) {
+        when (action) {
+            SurvivalDeepLinkAction.IGNORE_BATTERY_OPTIMIZATIONS -> SurvivalDeepLinks.openUnrestrictedBattery(context)
+            SurvivalDeepLinkAction.HYPEROS_AUTOSTART -> SurvivalDeepLinks.openHyperOsAutostart(context)
+            SurvivalDeepLinkAction.HYPEROS_BATTERY_SAVER -> SurvivalDeepLinks.openHyperOsBatterySaver(context)
+            SurvivalDeepLinkAction.APP_INFO_SELF -> SurvivalDeepLinks.openAppInfo(context, context.packageName)
+            SurvivalDeepLinkAction.TERMUX_APP_INFO -> SurvivalDeepLinks.openAppInfo(context, TermuxBridgeClient.TERMUX_PACKAGE)
+            SurvivalDeepLinkAction.OPEN_TERMUX -> SurvivalDeepLinks.openTermux(context)
+            SurvivalDeepLinkAction.COPY_TERMUX_WATCHDOG -> {
+                copyPlainText(
+                    "Termux Watchdog",
+                    TermuxBridgeClient.buildTermuxSetupCommand(config.termuxBridge),
+                    watchdogCopiedMsg
+                )
+            }
+            SurvivalDeepLinkAction.COPY_LOCAL_HTTP_URL -> {
+                copyPlainText("Local HTTP URL", "http://127.0.0.1:${config.port}", localHttpCopiedMsg)
+            }
+            SurvivalDeepLinkAction.OPEN_CHROME_SETTINGS -> SurvivalDeepLinks.openChrome(context)
+            SurvivalDeepLinkAction.ACCESSIBILITY_SETTINGS -> SurvivalDeepLinks.openAccessibilitySettings(context)
+            SurvivalDeepLinkAction.RECONNECT_TUNNEL -> vm.reconnectBuiltInTunnel()
+        }
+    }
 
     LaunchedEffect(vm) {
         vm.uiToastEvents.collect { msg ->
@@ -465,6 +589,7 @@ private fun RemoteMcpAppShell(
                 vm.refreshTermuxBridgeOnResume()
                 vm.refreshShizukuStatus()
                 vm.refreshVoiceRecognitionCapabilities()
+                memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -551,6 +676,31 @@ private fun RemoteMcpAppShell(
         )
     }
 
+    if (showSurvivalChecklist) {
+        SurvivalChecklistDialog(
+            items = survivalChecklistItems,
+            memory = memorySnapshot,
+            isHyperOsDevice = isHyperOsDevice,
+            copyableReport = remember(config, stats, readiness, termuxStatus, memorySnapshot, rawHealthAlerts) {
+                RuntimeHealthEvaluator.buildCopyableSurvivalReport(
+                    config = config,
+                    stats = stats,
+                    readiness = readiness,
+                    termuxStatus = termuxStatus,
+                    memory = memorySnapshot,
+                    alerts = rawHealthAlerts
+                )
+            },
+            onRunAction = ::handleSurvivalAction,
+            onRefresh = {
+                memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
+                vm.refreshReadiness()
+                vm.refreshTermuxBridgeOnResume()
+            },
+            onDismiss = { showSurvivalChecklist = false }
+        )
+    }
+
     if (showGlobalSearch) {
         val telemetryLogs by vm.telemetryEventLogs.collectAsStateWithLifecycle()
         val auditLogs by vm.auditLogs.collectAsStateWithLifecycle()
@@ -621,6 +771,10 @@ private fun RemoteMcpAppShell(
                     SearchActionTarget.CheckUpdates -> {
                         vm.openUpdatesSection()
                         vm.checkForAppUpdates()
+                    }
+                    SearchActionTarget.OpenSurvivalChecklist -> {
+                        memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
+                        showSurvivalChecklist = true
                     }
                     SearchActionTarget.CopyEndpointUrl -> {
                         val endpoint = config.mcpEndpoint(stats.localIp, stats.liveTunnelUrl)
@@ -775,6 +929,17 @@ private fun RemoteMcpAppShell(
                 }
 
                 Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    LiveHealthAlertBanner(
+                        alerts = visibleHealthAlerts,
+                        onExecuteAction = ::handleHealthAlertAction,
+                        onDismissAlert = { id -> dismissedHealthAlertIds = dismissedHealthAlertIds + id },
+                        onOpenChecklist = {
+                            memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
+                            showSurvivalChecklist = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
                     OAuthTokenAlertBannerStack(
                         alerts = oauthTokenAlerts,
                         autoRefreshEnabled = config.oauthSecurity.autoRotateExpiringTokens,
