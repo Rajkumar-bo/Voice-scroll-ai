@@ -1164,4 +1164,15 @@
     <string name="global_search_backup_relay_sub">Rotate to the next splash-free relay (auto-switches after 3 drops)</string>
     <string name="global_search_export_ports_title">Export Monitored Ports JSON</string>
     <string name="global_search_export_ports_sub">Portable backup with Termux restart commands turned off</string>
+
+    <!-- Smart Relay Failover Policy, Per-Port Uptime/Last-Seen & JSON Import Merge/Replace -->
+    <string name="failover_policy_hint">Avoids Serveo until all 3 primary relays fail • stays on working backup</string>
+    <string name="failover_serveo_active_line">Using Serveo last-resort fallback (%1$d/%2$d primary relays failed)</string>
+    <string name="failover_staying_on_backup_line">Pinned on working relay: %1$s</string>
+    <string name="port_uptime_line">Uptime %1$d%% (%2$d/%3$d) • Last seen %4$s</string>
+    <string name="port_uptime_never_seen">Uptime %1$d%% (%2$d/%3$d) • Never seen online</string>
+    <string name="port_json_import_mode_merge">Merge (keep existing)</string>
+    <string name="port_json_import_mode_replace">Replace all</string>
+    <string name="port_json_import_merged_toast">Merged %1$d new port(s) (%2$d total, auto-restart off)</string>
+    <string name="port_json_import_merged_disabled_toast">Merged %1$d new port(s) — disabled auto-restart on %2$d</string>
 </resources>

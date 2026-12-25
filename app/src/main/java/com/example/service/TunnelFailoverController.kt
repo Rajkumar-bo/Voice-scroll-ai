@@ -11,8 +11,13 @@ data class RelayFailoverState(
     val toRelay: String = "",
     val switchReason: String = "",
     val totalSwitches: Int = 0,
-    val lastGroupedAlertAtMs: Long? = null
-)
+    val lastGroupedAlertAtMs: Long? = null,
+    val failedRelaysInCycle: Set<String> = emptySet(),
+    val activeBackupRelay: String = ""
+) {
+    val isUsingServeoFallback: Boolean
+        get() = activeBackupRelay.contains("serveo", ignoreCase = true)
+}
 
 /**
  * Coordinates automatic backup relay failover after repeated tunnel drops and enforces a
@@ -29,16 +34,21 @@ object TunnelFailoverController {
     private const val KEY_SWITCH_REASON = "switch_reason"
     private const val KEY_TOTAL_SWITCHES = "total_switches"
     private const val KEY_LAST_GROUPED_ALERT_MS = "last_grouped_alert_ms"
+    private const val KEY_FAILED_RELAYS_CYCLE = "failed_relays_cycle"
+    private const val KEY_ACTIVE_BACKUP_RELAY = "active_backup_relay"
 
     const val DROP_THRESHOLD_BEFORE_SWITCH = 3
     const val ALERT_COOLDOWN_MS = 5 * 60_000L
 
-    val RELAY_ORDER: List<String> = listOf(
+    val FALLBACK_SERVEO_RELAY = "https://serveo.net"
+
+    val RELIABLE_RELAY_ORDER: List<String> = listOf(
         "https://a.pinggy.io",
         "https://localhost.run",
-        "https://free.pinggy.io",
-        "https://serveo.net"
+        "https://free.pinggy.io"
     )
+
+    val RELAY_ORDER: List<String> = RELIABLE_RELAY_ORDER + FALLBACK_SERVEO_RELAY
 
     fun normalizeRelayHost(raw: String): String {
         val trimmed = raw.trim().lowercase(Locale.US)
@@ -69,15 +79,32 @@ object TunnelFailoverController {
     }
 
     /**
-     * Picks the next backup relay in deterministic failover order.
+     * Picks the next backup relay while avoiding Serveo unless every reliable relay
+     * (Pinggy Primary, localhost.run, Pinggy Edge) has already failed in this cycle.
      */
-    fun nextBackupRelay(currentRelayHost: String): String {
+    fun nextBackupRelay(
+        currentRelayHost: String,
+        failedRelaysInCycle: Set<String> = emptySet()
+    ): String {
         val current = normalizeRelayHost(currentRelayHost)
-        val idx = RELAY_ORDER.indexOfFirst { it.equals(current, ignoreCase = true) }
-        return if (idx >= 0) {
-            RELAY_ORDER[(idx + 1) % RELAY_ORDER.size]
+        val failedNormalized = failedRelaysInCycle.map { normalizeRelayHost(it) }.toSet() + current
+        val reliableIdx = RELIABLE_RELAY_ORDER.indexOfFirst { it.equals(current, ignoreCase = true) }
+        val rotatedReliable = if (reliableIdx >= 0) {
+            (1..RELIABLE_RELAY_ORDER.size).map { offset ->
+                RELIABLE_RELAY_ORDER[(reliableIdx + offset) % RELIABLE_RELAY_ORDER.size]
+            }
         } else {
-            RELAY_ORDER[1]
+            RELIABLE_RELAY_ORDER
+        }
+        val nextReliable = rotatedReliable.firstOrNull { candidate -> candidate !in failedNormalized }
+        if (nextReliable != null) {
+            return nextReliable
+        }
+        // Only fall back to Serveo after all 3 reliable relays have failed in the active cycle.
+        return if (!current.equals(FALLBACK_SERVEO_RELAY, ignoreCase = true) && FALLBACK_SERVEO_RELAY !in failedNormalized) {
+            FALLBACK_SERVEO_RELAY
+        } else {
+            RELIABLE_RELAY_ORDER.first()
         }
     }
 
@@ -143,6 +170,13 @@ object TunnelFailoverController {
 
     fun loadState(context: Context): RelayFailoverState {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val rawFailed = prefs.getString(KEY_FAILED_RELAYS_CYCLE, "").orEmpty()
+        val failedSet = rawFailed
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { normalizeRelayHost(it) }
+            .toSet()
         return RelayFailoverState(
             consecutiveDrops = prefs.getInt(KEY_CONSECUTIVE_DROPS, 0).coerceAtLeast(0),
             lastSwitchAtMs = prefs.getLong(KEY_LAST_SWITCH_MS, 0L).takeIf { it > 0L },
@@ -150,7 +184,9 @@ object TunnelFailoverController {
             toRelay = prefs.getString(KEY_TO_RELAY, "").orEmpty(),
             switchReason = prefs.getString(KEY_SWITCH_REASON, "").orEmpty(),
             totalSwitches = prefs.getInt(KEY_TOTAL_SWITCHES, 0).coerceAtLeast(0),
-            lastGroupedAlertAtMs = prefs.getLong(KEY_LAST_GROUPED_ALERT_MS, 0L).takeIf { it > 0L }
+            lastGroupedAlertAtMs = prefs.getLong(KEY_LAST_GROUPED_ALERT_MS, 0L).takeIf { it > 0L },
+            failedRelaysInCycle = failedSet,
+            activeBackupRelay = prefs.getString(KEY_ACTIVE_BACKUP_RELAY, "").orEmpty()
         )
     }
 
@@ -164,11 +200,19 @@ object TunnelFailoverController {
         return shouldAutoSwitchRelay(nextDrops)
     }
 
-    fun recordConnected(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    /**
+     * Clears drop counter and failed-relay cycle while remembering the working relay so
+     * failover stays on a healthy backup instead of churning back to a flapping primary.
+     */
+    fun recordConnected(context: Context, connectedRelayHost: String = "") {
+        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_CONSECUTIVE_DROPS, 0)
-            .apply()
+            .remove(KEY_FAILED_RELAYS_CYCLE)
+        if (connectedRelayHost.isNotBlank()) {
+            editor.putString(KEY_ACTIVE_BACKUP_RELAY, normalizeRelayHost(connectedRelayHost))
+        }
+        editor.apply()
     }
 
     fun recordSwitch(
@@ -181,13 +225,31 @@ object TunnelFailoverController {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val total = prefs.getInt(KEY_TOTAL_SWITCHES, 0).coerceAtLeast(0) + 1
         val cleanReason = reason.replace(Regex("\\s+"), " ").trim().take(120)
+        val normFrom = normalizeRelayHost(fromRelay)
+        val normTo = normalizeRelayHost(toRelay)
+        val existingFailed = prefs.getString(KEY_FAILED_RELAYS_CYCLE, "").orEmpty()
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { normalizeRelayHost(it) }
+            .toMutableSet()
+        // If we rotated all the way back to primary from Serveo, start a fresh cycle.
+        val nextFailed = if (normFrom.equals(FALLBACK_SERVEO_RELAY, ignoreCase = true) &&
+            normTo.equals(RELIABLE_RELAY_ORDER.first(), ignoreCase = true)
+        ) {
+            emptySet()
+        } else {
+            existingFailed.apply { add(normFrom) }
+        }
         prefs.edit()
             .putInt(KEY_CONSECUTIVE_DROPS, 0)
             .putLong(KEY_LAST_SWITCH_MS, nowMs)
-            .putString(KEY_FROM_RELAY, labelForRelay(fromRelay))
-            .putString(KEY_TO_RELAY, labelForRelay(toRelay))
+            .putString(KEY_FROM_RELAY, labelForRelay(normFrom))
+            .putString(KEY_TO_RELAY, labelForRelay(normTo))
             .putString(KEY_SWITCH_REASON, cleanReason)
             .putInt(KEY_TOTAL_SWITCHES, total)
+            .putString(KEY_FAILED_RELAYS_CYCLE, nextFailed.joinToString(","))
+            .putString(KEY_ACTIVE_BACKUP_RELAY, normTo)
             .apply()
         return loadState(context)
     }

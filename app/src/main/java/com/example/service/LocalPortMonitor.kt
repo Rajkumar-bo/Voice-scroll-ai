@@ -84,12 +84,27 @@ data class PortImportResult(
     val disabledAutoRestartCount: Int = 0
 )
 
+enum class PortImportMode {
+    MERGE,
+    REPLACE
+}
+
+data class PortUptimeStats(
+    val port: Int,
+    val totalProbes: Int = 0,
+    val onlineProbes: Int = 0,
+    val lastOnlineAtMs: Long? = null
+) {
+    val uptimePercent: Int?
+        get() = if (totalProbes <= 0) null else ((onlineProbes * 100L) / totalProbes).toInt().coerceIn(0, 100)
+}
+
 /**
  * Loopback-only (127.0.0.1) custom port monitor for Termux and local services such as dsh (3080).
  * Never follows redirects or upgrades http:// to https://, avoiding TLS confusion and SSRF risk.
  * Supports optional user-configured Termux bridge auto-restart commands with cooldown protection,
  * a 3-strike pause circuit-breaker (automatically reset on device reboot), quick presets,
- * recovery history, and a shareable diagnostic summary.
+ * uptime/last-seen stats, safe JSON export/import, recovery history, and a shareable diagnostic summary.
  */
 object LocalPortMonitor {
 
@@ -97,6 +112,7 @@ object LocalPortMonitor {
     private const val KEY_PORTS_JSON = "monitored_ports_json"
     private const val KEY_FAILURE_STATES_JSON = "port_failure_states_json"
     private const val KEY_RECOVERY_HISTORY_JSON = "port_recovery_history_json"
+    private const val KEY_UPTIME_STATS_JSON = "port_uptime_stats_json"
     private const val KEY_LAST_REBOOT_RESET_MS = "last_reboot_reset_ms"
     private const val KEY_LAST_REBOOT_RESET_COUNT = "last_reboot_reset_count"
     private const val KEY_LAST_NET_CHECK_MS = "last_network_check_ms"
@@ -445,6 +461,102 @@ object LocalPortMonitor {
         )
     }
 
+    fun loadUptimeStats(context: Context): Map<Int, PortUptimeStats> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val rawJson = prefs.getString(KEY_UPTIME_STATS_JSON, null) ?: return emptyMap()
+        return runCatching {
+            val array = JSONArray(rawJson)
+            buildMap {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val port = obj.optInt("port", -1)
+                    if (port in 1..65535) {
+                        put(
+                            port,
+                            PortUptimeStats(
+                                port = port,
+                                totalProbes = obj.optInt("totalProbes", 0).coerceAtLeast(0),
+                                onlineProbes = obj.optInt("onlineProbes", 0).coerceAtLeast(0),
+                                lastOnlineAtMs = obj.optLong("lastOnlineAtMs", 0L).takeIf { it > 0L }
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun saveUptimeStats(context: Context, stats: Map<Int, PortUptimeStats>) {
+        val array = JSONArray()
+        stats.values.forEach { st ->
+            array.put(
+                JSONObject()
+                    .put("port", st.port)
+                    .put("totalProbes", st.totalProbes)
+                    .put("onlineProbes", st.onlineProbes)
+                    .put("lastOnlineAtMs", st.lastOnlineAtMs ?: 0L)
+            )
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_UPTIME_STATS_JSON, array.toString())
+            .apply()
+    }
+
+    /**
+     * Updates rolling probe counts and last-seen online timestamp for each probed port.
+     */
+    fun recordProbeStats(
+        context: Context,
+        results: List<PortProbeResult>,
+        nowMs: Long = System.currentTimeMillis()
+    ): Map<Int, PortUptimeStats> {
+        if (results.isEmpty()) return loadUptimeStats(context)
+        val current = loadUptimeStats(context).toMutableMap()
+        results.forEach { result ->
+            if (result.state == PortProbeState.CHECKING) return@forEach
+            val port = result.entry.port
+            if (port !in 1..65535) return@forEach
+            val prev = current[port] ?: PortUptimeStats(port = port)
+            val isOnline = result.state != PortProbeState.OFFLINE
+            current[port] = prev.copy(
+                totalProbes = (prev.totalProbes + 1).coerceAtMost(10_000),
+                onlineProbes = (prev.onlineProbes + if (isOnline) 1 else 0).coerceAtMost(10_000),
+                lastOnlineAtMs = if (isOnline) nowMs else prev.lastOnlineAtMs
+            )
+        }
+        saveUptimeStats(context, current)
+        return current
+    }
+
+    fun clearUptimeStats(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_UPTIME_STATS_JSON)
+            .apply()
+    }
+
+    /**
+     * Merges safely imported ports into the user's existing monitored list without overwriting
+     * or stripping settings on ports already present. Returns (mergedList, newlyAddedCount).
+     */
+    fun mergeImportedPorts(
+        existing: List<MonitoredPortEntry>,
+        imported: List<MonitoredPortEntry>
+    ): Pair<List<MonitoredPortEntry>, Int> {
+        val result = existing.toMutableList()
+        val seen = existing.map { it.port }.toMutableSet()
+        var added = 0
+        for (entry in imported) {
+            if (result.size >= MAX_MONITORED_PORTS) break
+            if (entry.port in 1..65535 && seen.add(entry.port)) {
+                result += entry.copy(restartCommand = "", autoRestart = false)
+                added++
+            }
+        }
+        return result to added
+    }
+
     /**
      * Builds a concise, secret-free plain-text crash and recovery summary ready for one-tap sharing.
      */
@@ -459,7 +571,8 @@ object LocalPortMonitor {
         recoveryHistory: List<PortRecoveryRecord>,
         recentLogs: List<TelemetryEventLog>,
         checkStatus: RecoveryCheckStatus = RecoveryCheckStatus(),
-        failoverState: RelayFailoverState = RelayFailoverState()
+        failoverState: RelayFailoverState = RelayFailoverState(),
+        uptimeStats: Map<Int, PortUptimeStats> = emptyMap()
     ): String {
         val fmt = SimpleDateFormat("MMM dd HH:mm:ss", Locale.US)
         return buildString {
@@ -500,6 +613,7 @@ object LocalPortMonitor {
                 ports.forEach { entry ->
                     val probe = probeResults[entry.port]
                     val fs = failureStates[entry.port]
+                    val up = uptimeStats[entry.port]
                     val stateLabel = probe?.state?.name ?: "UNCHECKED"
                     val latency = probe?.latencyMs?.let { " ${it}ms" } ?: ""
                     val pausedFlag = when {
@@ -508,8 +622,12 @@ object LocalPortMonitor {
                         entry.autoRestart && entry.restartCommand.isNotBlank() -> " [AUTO-HEAL]"
                         else -> ""
                     }
+                    val uptimePart = up?.uptimePercent?.let { pct ->
+                        val seen = up.lastOnlineAtMs?.let { ", last seen ${fmt.format(Date(it))}" } ?: ", never online"
+                        " [uptime $pct% (${up.onlineProbes}/${up.totalProbes})$seen]"
+                    }.orEmpty()
                     val lbl = entry.label.ifBlank { "127.0.0.1" }
-                    appendLine("- :${entry.port} ($lbl): $stateLabel$latency$pausedFlag")
+                    appendLine("- :${entry.port} ($lbl): $stateLabel$latency$pausedFlag$uptimePart")
                 }
             }
             appendLine()

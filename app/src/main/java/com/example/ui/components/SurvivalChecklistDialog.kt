@@ -85,10 +85,12 @@ import com.example.service.LocalPortMonitor
 import com.example.service.McpServerService
 import com.example.service.MonitoredPortEntry
 import com.example.service.PortFailureState
+import com.example.service.PortImportMode
 import com.example.service.PortProbeResult
 import com.example.service.PortProbeState
 import com.example.service.PortRecoveryRecord
 import com.example.service.PortServicePreset
+import com.example.service.PortUptimeStats
 import com.example.service.RecoveryCheckStatus
 import com.example.service.RelayFailoverState
 import com.example.service.RuntimeHealthEvaluator
@@ -119,6 +121,7 @@ fun SurvivalChecklistDialog(
     activeRelayLabel: String = "",
     tunnelError: String? = null,
     recentLogs: List<TelemetryEventLog> = emptyList(),
+    startWithImportDialogOpen: Boolean = false,
     onRunAction: (SurvivalDeepLinkAction) -> Unit,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
@@ -126,10 +129,12 @@ fun SurvivalChecklistDialog(
     val context = LocalContext.current
     var monitoredPorts by remember { mutableStateOf(LocalPortMonitor.loadPorts(context)) }
     var failureStates by remember { mutableStateOf(LocalPortMonitor.loadFailureStates(context)) }
+    var uptimeStats by remember { mutableStateOf(LocalPortMonitor.loadUptimeStats(context)) }
     var recoveryHistory by remember { mutableStateOf(LocalPortMonitor.loadRecoveryHistory(context)) }
     var checkStatus by remember { mutableStateOf(LocalPortMonitor.loadRecoveryCheckStatus(context)) }
     var failoverState by remember { mutableStateOf(TunnelFailoverController.loadState(context)) }
-    var showImportDialog by remember { mutableStateOf(false) }
+    var showImportDialog by remember(startWithImportDialogOpen) { mutableStateOf(startWithImportDialogOpen) }
+    var importMode by remember { mutableStateOf(PortImportMode.MERGE) }
     var importDraft by remember { mutableStateOf("") }
     var importError by remember { mutableStateOf<String?>(null) }
     var portResults by remember { mutableStateOf<Map<Int, PortProbeResult>>(emptyMap()) }
@@ -160,6 +165,7 @@ fun SurvivalChecklistDialog(
     val portIds = remember(monitoredPorts) { monitoredPorts.map { it.port } }
     LaunchedEffect(portIds, probeTrigger) {
         failureStates = LocalPortMonitor.loadFailureStates(context)
+        uptimeStats = LocalPortMonitor.loadUptimeStats(context)
         recoveryHistory = LocalPortMonitor.loadRecoveryHistory(context)
         checkStatus = LocalPortMonitor.loadRecoveryCheckStatus(context)
         failoverState = TunnelFailoverController.loadState(context)
@@ -170,6 +176,7 @@ fun SurvivalChecklistDialog(
         }
         isProbingPorts = true
         val results = LocalPortMonitor.probeAll(monitoredPorts)
+        uptimeStats = LocalPortMonitor.recordProbeStats(context, results)
         results.filter { it.state != PortProbeState.OFFLINE }.forEach { online ->
             LocalPortMonitor.markPortOnline(context, online.entry.port)
         }
@@ -301,22 +308,37 @@ fun SurvivalChecklistDialog(
     fun confirmImportPortsJson() {
         LocalPortMonitor.importPortsJsonSafe(importDraft).fold(
             onSuccess = { res ->
-                monitoredPorts = res.ports
-                LocalPortMonitor.savePorts(context, res.ports)
+                val (nextPorts, toastText) = if (importMode == PortImportMode.MERGE) {
+                    val (merged, addedCount) = LocalPortMonitor.mergeImportedPorts(monitoredPorts, res.ports)
+                    val msg = if (res.disabledAutoRestartCount > 0) {
+                        context.getString(
+                            R.string.port_json_import_merged_disabled_toast,
+                            addedCount,
+                            res.disabledAutoRestartCount
+                        )
+                    } else {
+                        context.getString(R.string.port_json_import_merged_toast, addedCount, merged.size)
+                    }
+                    merged to msg
+                } else {
+                    val msg = if (res.disabledAutoRestartCount > 0) {
+                        context.getString(
+                            R.string.port_json_import_success_disabled,
+                            res.ports.size,
+                            res.disabledAutoRestartCount
+                        )
+                    } else {
+                        context.getString(R.string.port_json_import_success, res.ports.size)
+                    }
+                    res.ports to msg
+                }
+                monitoredPorts = nextPorts
+                LocalPortMonitor.savePorts(context, nextPorts)
                 portResults = emptyMap()
                 showImportDialog = false
                 importDraft = ""
                 importError = null
                 probeTrigger++
-                val toastText = if (res.disabledAutoRestartCount > 0) {
-                    context.getString(
-                        R.string.port_json_import_success_disabled,
-                        res.ports.size,
-                        res.disabledAutoRestartCount
-                    )
-                } else {
-                    context.getString(R.string.port_json_import_success, res.ports.size)
-                }
                 Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
             },
             onFailure = { err ->
@@ -337,7 +359,8 @@ fun SurvivalChecklistDialog(
             recoveryHistory = recoveryHistory,
             recentLogs = recentLogs,
             checkStatus = checkStatus,
-            failoverState = failoverState
+            failoverState = failoverState,
+            uptimeStats = uptimeStats
         )
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -524,6 +547,7 @@ fun SurvivalChecklistDialog(
                             ports = monitoredPorts,
                             results = portResults,
                             failureStates = failureStates,
+                            uptimeStats = uptimeStats,
                             recoveryHistory = recoveryHistory,
                             checkStatus = checkStatus,
                             failoverState = failoverState,
@@ -637,6 +661,39 @@ fun SurvivalChecklistDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = importMode == PortImportMode.MERGE,
+                            onClick = { importMode = PortImportMode.MERGE },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.port_json_import_mode_merge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("port_json_import_mode_merge")
+                        )
+                        FilterChip(
+                            selected = importMode == PortImportMode.REPLACE,
+                            onClick = { importMode = PortImportMode.REPLACE },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.port_json_import_mode_replace),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("port_json_import_mode_replace")
+                        )
+                    }
                     OutlinedTextField(
                         value = importDraft,
                         onValueChange = {
@@ -702,6 +759,7 @@ private fun LocalPortMonitorSection(
     ports: List<MonitoredPortEntry>,
     results: Map<Int, PortProbeResult>,
     failureStates: Map<Int, PortFailureState>,
+    uptimeStats: Map<Int, PortUptimeStats>,
     recoveryHistory: List<PortRecoveryRecord>,
     checkStatus: RecoveryCheckStatus,
     failoverState: RelayFailoverState,
@@ -808,6 +866,34 @@ private fun LocalPortMonitorSection(
                         fontSize = 10.sp,
                         color = if (failoverState.consecutiveDrops > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Text(
+                        text = stringResource(R.string.failover_policy_hint),
+                        fontFamily = MonoFontFamily,
+                        fontSize = 9.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (failoverState.isUsingServeoFallback) {
+                        Text(
+                            text = stringResource(
+                                R.string.failover_serveo_active_line,
+                                failoverState.failedRelaysInCycle.count { !it.contains("serveo", ignoreCase = true) },
+                                TunnelFailoverController.RELIABLE_RELAY_ORDER.size
+                            ),
+                            fontFamily = MonoFontFamily,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    } else if (failoverState.activeBackupRelay.isNotBlank()) {
+                        Text(
+                            text = stringResource(
+                                R.string.failover_staying_on_backup_line,
+                                TunnelFailoverController.labelForRelay(failoverState.activeBackupRelay)
+                            ),
+                            fontFamily = MonoFontFamily,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
                     failoverState.lastSwitchAtMs?.let { ts ->
                         Text(
                             text = stringResource(
@@ -986,6 +1072,7 @@ private fun LocalPortMonitorSection(
                     entry = entry,
                     result = result,
                     failureState = failureStates[entry.port],
+                    uptime = uptimeStats[entry.port],
                     isProbing = isProbing && result == null,
                     onCopyUrl = { onCopyPortUrl(entry.port) },
                     onUpdateEntry = onUpdatePort,
@@ -1129,6 +1216,7 @@ private fun PortMonitorStatusRow(
     entry: MonitoredPortEntry,
     result: PortProbeResult?,
     failureState: PortFailureState?,
+    uptime: PortUptimeStats?,
     isProbing: Boolean,
     onCopyUrl: () -> Unit,
     onUpdateEntry: (MonitoredPortEntry) -> Unit,
@@ -1250,6 +1338,35 @@ private fun PortMonitorStatusRow(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val uptimePct = uptime?.uptimePercent
+                    if (uptime != null && uptimePct != null) {
+                        val seenFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
+                        val uptimeLine = if (uptime.lastOnlineAtMs != null) {
+                            stringResource(
+                                R.string.port_uptime_line,
+                                uptimePct,
+                                uptime.onlineProbes,
+                                uptime.totalProbes,
+                                seenFmt.format(Date(uptime.lastOnlineAtMs))
+                            )
+                        } else {
+                            stringResource(
+                                R.string.port_uptime_never_seen,
+                                uptimePct,
+                                uptime.onlineProbes,
+                                uptime.totalProbes
+                            )
+                        }
+                        Text(
+                            text = uptimeLine,
+                            fontFamily = MonoFontFamily,
+                            fontSize = 9.5.sp,
+                            color = if (uptimePct >= 80) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("port_uptime_${entry.port}")
+                        )
+                    }
                     if (failureState?.isPaused == true) {
                         TextButton(
                             onClick = onResumeAutoRestart,

@@ -3009,7 +3009,7 @@ class ExampleRobolectricTest {
     context.getSharedPreferences("tunnel_failover_prefs", android.content.Context.MODE_PRIVATE)
       .edit().clear().commit()
 
-    // 1. Deterministic relay failover rotation
+    // 1. Reliable relay failover rotation (avoids Serveo unless all 3 reliable relays fail)
     assertEquals(
       "https://localhost.run",
       com.example.service.TunnelFailoverController.nextBackupRelay("https://a.pinggy.io")
@@ -3019,8 +3019,15 @@ class ExampleRobolectricTest {
       com.example.service.TunnelFailoverController.nextBackupRelay("https://localhost.run")
     )
     assertEquals(
-      "https://serveo.net",
+      "https://a.pinggy.io",
       com.example.service.TunnelFailoverController.nextBackupRelay("https://free.pinggy.io")
+    )
+    assertEquals(
+      "https://serveo.net",
+      com.example.service.TunnelFailoverController.nextBackupRelay(
+        currentRelayHost = "https://free.pinggy.io",
+        failedRelaysInCycle = setOf("https://a.pinggy.io", "https://localhost.run")
+      )
     )
     assertEquals(
       "https://a.pinggy.io",
@@ -3131,5 +3138,100 @@ class ExampleRobolectricTest {
     val exportMatches = com.example.ui.search.GlobalAppSearchEngine.search("export ports json", com.example.ui.search.SearchCategory.ALL, index)
     org.junit.Assert.assertTrue(backupMatches.any { it.target == com.example.ui.search.SearchActionTarget.SwitchBackupRelay })
     org.junit.Assert.assertTrue(exportMatches.any { it.target == com.example.ui.search.SearchActionTarget.ExportPortsJson })
+  }
+
+  @Test
+  fun smartFailoverPortUptimeAndMergeImportWork() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+    context.getSharedPreferences("tunnel_failover_prefs", android.content.Context.MODE_PRIVATE)
+      .edit().clear().commit()
+    context.getSharedPreferences("local_port_monitor_prefs", android.content.Context.MODE_PRIVATE)
+      .edit().clear().commit()
+
+    val t0 = 1_700_000_000_000L
+
+    // 1. Stay on working backup relay & avoid Serveo until all 3 reliable relays fail
+    val s1 = com.example.service.TunnelFailoverController.recordSwitch(
+      context, "https://a.pinggy.io", "https://localhost.run", "drop 1", t0
+    )
+    assertEquals("https://localhost.run", s1.activeBackupRelay)
+    org.junit.Assert.assertFalse(s1.isUsingServeoFallback)
+    com.example.service.TunnelFailoverController.recordConnected(context, "https://localhost.run")
+    val afterConnect = com.example.service.TunnelFailoverController.loadState(context)
+    assertEquals("https://localhost.run", afterConnect.activeBackupRelay)
+    assertEquals(0, afterConnect.failedRelaysInCycle.size)
+
+    // Fail all 3 reliable relays -> Serveo becomes last resort
+    com.example.service.TunnelFailoverController.recordSwitch(
+      context, "https://a.pinggy.io", "https://localhost.run", "drop", t0 + 1_000L
+    )
+    com.example.service.TunnelFailoverController.recordSwitch(
+      context, "https://localhost.run", "https://free.pinggy.io", "drop", t0 + 2_000L
+    )
+    val stateBeforeServeo = com.example.service.TunnelFailoverController.loadState(context)
+    assertEquals(
+      "https://serveo.net",
+      com.example.service.TunnelFailoverController.nextBackupRelay(
+        currentRelayHost = "https://free.pinggy.io",
+        failedRelaysInCycle = stateBeforeServeo.failedRelaysInCycle
+      )
+    )
+    val serveoState = com.example.service.TunnelFailoverController.recordSwitch(
+      context, "https://free.pinggy.io", "https://serveo.net", "all primary failed", t0 + 3_000L
+    )
+    org.junit.Assert.assertTrue(serveoState.isUsingServeoFallback)
+
+    // 2. Per-port uptime % and last-seen online persistence
+    val dsh = com.example.service.MonitoredPortEntry(port = 3080, label = "dsh", restartCommand = "npm start", autoRestart = true)
+    com.example.service.LocalPortMonitor.recordProbeStats(
+      context,
+      listOf(com.example.service.PortProbeResult(dsh, com.example.service.PortProbeState.HTTP_OK, httpCode = 200)),
+      nowMs = t0
+    )
+    com.example.service.LocalPortMonitor.recordProbeStats(
+      context,
+      listOf(com.example.service.PortProbeResult(dsh, com.example.service.PortProbeState.OFFLINE)),
+      nowMs = t0 + 60_000L
+    )
+    val up = com.example.service.LocalPortMonitor.loadUptimeStats(context)[3080]!!
+    assertEquals(2, up.totalProbes)
+    assertEquals(1, up.onlineProbes)
+    assertEquals(50, up.uptimePercent)
+    assertEquals(t0, up.lastOnlineAtMs)
+
+    val summary = com.example.service.LocalPortMonitor.buildShareableRecoverySummary(
+      memory = com.example.service.DeviceMemorySnapshot(availableRamMb = 2000L, totalRamMb = 6144L),
+      tunnelStatus = com.example.data.TunnelStatus.CONNECTED,
+      activeRelayLabel = "localhost.run SSH (22)",
+      tunnelError = null,
+      ports = listOf(dsh),
+      probeResults = emptyMap(),
+      failureStates = emptyMap(),
+      recoveryHistory = emptyList(),
+      recentLogs = emptyList(),
+      uptimeStats = mapOf(3080 to up)
+    )
+    org.junit.Assert.assertTrue(summary.contains("uptime 50% (1/2)"))
+    org.junit.Assert.assertTrue(summary.contains("last seen"))
+
+    // 3. Merge import preserves existing port settings while keeping newly imported ports safe
+    val (merged, addedCount) = com.example.service.LocalPortMonitor.mergeImportedPorts(
+      existing = listOf(dsh),
+      imported = listOf(
+        com.example.service.MonitoredPortEntry(port = 3080, label = "overwrite attempt"),
+        com.example.service.MonitoredPortEntry(port = 8022, label = "SSH", restartCommand = "sshd", autoRestart = true)
+      )
+    )
+    assertEquals(1, addedCount)
+    assertEquals(2, merged.size)
+    assertEquals(true, merged.first { it.port == 3080 }.autoRestart)
+    assertEquals("npm start", merged.first { it.port == 3080 }.restartCommand)
+    assertEquals(false, merged.first { it.port == 8022 }.autoRestart)
+    assertEquals("", merged.first { it.port == 8022 }.restartCommand)
+
+    // 4. Global Search includes Import Monitored Ports JSON shortcut
+    val index = com.example.ui.search.GlobalAppSearchEngine.buildIndex(com.example.ui.search.GlobalSearchSnapshot())
+    val importMatches = com.example.ui.search.GlobalAppSearchEngine.search("import ports json", com.example.ui.search.SearchCategory.ALL, index)
+    org.junit.Assert.assertTrue(importMatches.any { it.target == com.example.ui.search.SearchActionTarget.ImportPortsJson })
   }
 }

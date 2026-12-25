@@ -57,6 +57,7 @@ sealed interface SearchActionTarget {
     data object RunRecoveryCheck : SearchActionTarget
     data object SwitchBackupRelay : SearchActionTarget
     data object ExportPortsJson : SearchActionTarget
+    data object ImportPortsJson : SearchActionTarget
 }
 
 data class GlobalSearchItem(
@@ -389,7 +390,17 @@ object GlobalAppSearchEngine {
                 emoji = "💾",
                 badge = "BACKUP",
                 target = SearchActionTarget.ExportPortsJson,
-                keywords = "export import backup json monitored ports 3080 dsh node python ssh safe"
+                keywords = "export backup json monitored ports 3080 dsh node python ssh safe"
+            ),
+            GlobalSearchItem(
+                id = "action_import_ports_json",
+                category = SearchCategory.ACTIONS,
+                title = "Import Monitored Ports JSON",
+                subtitle = "Merge or replace ports from backup (restart commands forced off)",
+                emoji = "📥",
+                badge = "RESTORE",
+                target = SearchActionTarget.ImportPortsJson,
+                keywords = "import restore merge replace json monitored ports backup 3080 safe"
             ),
             GlobalSearchItem(
                 id = "action_record_macro",

@@ -1341,7 +1341,7 @@ class McpServerService : Service() {
                         )
                     }
                     is TunnelClientEvent.Connected -> {
-                        TunnelFailoverController.recordConnected(applicationContext)
+                        TunnelFailoverController.recordConnected(applicationContext, effectiveRelayHost)
                         val isRecovery = event.wasReconnect || AppStateRegistry.tunnelMetrics.value.reconnectCount > 0
                         val connectedSub = UniversalSshTunnelClient.extractSubdomain(event.publicUrl)
                             .ifBlank { pinnedSub }
@@ -1681,6 +1681,7 @@ class McpServerService : Service() {
             return
         }
         val results = LocalPortMonitor.probeAll(ports, connectTimeoutMs = 900, readTimeoutMs = 1100)
+        LocalPortMonitor.recordProbeStats(applicationContext, results)
         results.filter { it.state != PortProbeState.OFFLINE }.forEach { online ->
             LocalPortMonitor.markPortOnline(applicationContext, online.entry.port)
         }
@@ -1781,7 +1782,11 @@ class McpServerService : Service() {
         } else {
             UniversalSshTunnelClient.DEFAULT_RELAY_HOST
         }
-        val nextRelay = TunnelFailoverController.nextBackupRelay(currentRelayHost)
+        val failoverState = TunnelFailoverController.loadState(applicationContext)
+        val nextRelay = TunnelFailoverController.nextBackupRelay(
+            currentRelayHost = currentRelayHost,
+            failedRelaysInCycle = failoverState.failedRelaysInCycle
+        )
         val nextLabel = TunnelFailoverController.labelForRelay(nextRelay)
         val updatedCfg = cfg.copy(
             turboTunnelEnabled = true,

@@ -335,6 +335,7 @@ private fun RemoteMcpAppShell(
     var showThemeSwitcherDialog by rememberSaveable { mutableStateOf(false) }
     var showGlobalSearch by rememberSaveable { mutableStateOf(false) }
     var showSurvivalChecklist by rememberSaveable { mutableStateOf(false) }
+    var openImportPortsOnShow by rememberSaveable { mutableStateOf(false) }
     var dismissedHealthAlertIds by remember { mutableStateOf(setOf<String>()) }
     var memorySnapshot by remember { mutableStateOf(RuntimeHealthEvaluator.readMemorySnapshot(context)) }
     val isHyperOsDevice = remember { RuntimeHealthEvaluator.isXiaomiOrHyperOs() }
@@ -747,13 +748,17 @@ private fun RemoteMcpAppShell(
             activeRelayLabel = stats.activeRelayLabel,
             tunnelError = stats.tunnelError ?: stats.lastError,
             recentLogs = checklistTelemetryLogs,
+            startWithImportDialogOpen = openImportPortsOnShow,
             onRunAction = ::handleSurvivalAction,
             onRefresh = {
                 memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
                 vm.refreshReadiness()
                 vm.refreshTermuxBridgeOnResume()
             },
-            onDismiss = { showSurvivalChecklist = false }
+            onDismiss = {
+                showSurvivalChecklist = false
+                openImportPortsOnShow = false
+            }
         )
     }
 
@@ -846,7 +851,8 @@ private fun RemoteMcpAppShell(
                             recoveryHistory = LocalPortMonitor.loadRecoveryHistory(context),
                             recentLogs = telemetryLogs,
                             checkStatus = LocalPortMonitor.loadRecoveryCheckStatus(context),
-                            failoverState = com.example.service.TunnelFailoverController.loadState(context)
+                            failoverState = com.example.service.TunnelFailoverController.loadState(context),
+                            uptimeStats = LocalPortMonitor.loadUptimeStats(context)
                         )
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
@@ -901,6 +907,11 @@ private fun RemoteMcpAppShell(
                             clipboard?.setPrimaryClip(ClipData.newPlainText("Monitored Ports JSON", json))
                             Toast.makeText(context, context.getString(R.string.port_json_export_copied), Toast.LENGTH_SHORT).show()
                         }
+                    }
+                    SearchActionTarget.ImportPortsJson -> {
+                        memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
+                        openImportPortsOnShow = true
+                        showSurvivalChecklist = true
                     }
                     SearchActionTarget.CopyEndpointUrl -> {
                         val endpoint = config.mcpEndpoint(stats.localIp, stats.liveTunnelUrl)
