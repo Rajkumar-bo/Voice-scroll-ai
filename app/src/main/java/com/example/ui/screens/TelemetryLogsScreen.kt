@@ -101,12 +101,18 @@ fun TelemetryLogsScreen(
     onBack: () -> Unit,
     isExportingDiagnostics: Boolean = false,
     onExportDiagnosticArchive: (() -> Unit)? = null,
+    initialWarningsOnly: Boolean = false,
+    onWarningsOnlyChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
-    var warningsOnly by rememberSaveable { mutableStateOf(false) }
+    var warningsOnly by rememberSaveable(initialWarningsOnly) { mutableStateOf(initialWarningsOnly) }
+    fun updateWarningsOnly(next: Boolean) {
+        warningsOnly = next
+        onWarningsOnlyChange?.invoke(next)
+    }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var expandedLogId by rememberSaveable { mutableStateOf<String?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
@@ -404,7 +410,7 @@ fun TelemetryLogsScreen(
                 )
                 FilterChip(
                     selected = warningsOnly,
-                    onClick = { warningsOnly = !warningsOnly },
+                    onClick = { updateWarningsOnly(!warningsOnly) },
                     label = { Text(stringResource(R.string.telemetry_logs_filter_warnings_only)) },
                     modifier = Modifier.testTag("telemetry_filter_warnings_only")
                 )
@@ -502,7 +508,7 @@ fun TelemetryLogsScreen(
                                     OutlinedButton(
                                         onClick = {
                                             onSelectCategory(null)
-                                            warningsOnly = false
+                                            updateWarningsOnly(false)
                                             searchQuery = ""
                                         },
                                         modifier = Modifier

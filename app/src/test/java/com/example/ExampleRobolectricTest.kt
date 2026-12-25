@@ -2740,4 +2740,396 @@ class ExampleRobolectricTest {
     )
     assertEquals(com.example.service.PortProbeState.OFFLINE, offlineResult.state)
   }
+
+  @Test
+  fun autoRestartErrorLogsAndTokenExtendWork() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+
+    // 1. Auto-restart command persistence & cooldown logic
+    val entry = com.example.service.MonitoredPortEntry(
+      port = 3080,
+      label = "dsh",
+      restartCommand = "cd ~/dsh && npm start",
+      autoRestart = true
+    )
+    com.example.service.LocalPortMonitor.savePorts(context, listOf(entry))
+    val reloaded = com.example.service.LocalPortMonitor.loadPorts(context).first()
+    assertEquals("cd ~/dsh && npm start", reloaded.restartCommand)
+    assertEquals(true, reloaded.autoRestart)
+
+    val now = 1_700_000_000_000L
+    org.junit.Assert.assertTrue(com.example.service.LocalPortMonitor.shouldAttemptAutoRestart(reloaded, lastAttemptAtMs = null, nowMs = now))
+    org.junit.Assert.assertFalse(com.example.service.LocalPortMonitor.shouldAttemptAutoRestart(reloaded, lastAttemptAtMs = now - 30_000L, nowMs = now))
+    org.junit.Assert.assertTrue(com.example.service.LocalPortMonitor.shouldAttemptAutoRestart(reloaded, lastAttemptAtMs = now - 95_000L, nowMs = now))
+    org.junit.Assert.assertFalse(
+      com.example.service.LocalPortMonitor.shouldAttemptAutoRestart(reloaded.copy(autoRestart = false), lastAttemptAtMs = null, nowMs = now)
+    )
+    org.junit.Assert.assertFalse(
+      com.example.service.LocalPortMonitor.shouldAttemptAutoRestart(reloaded.copy(restartCommand = "  "), lastAttemptAtMs = null, nowMs = now)
+    )
+
+    // 2. Service action and deep-link extra constants
+    assertEquals("com.example.action.RESTART_MONITORED_PORT", com.example.service.McpServerService.ACTION_RESTART_PORT)
+    assertEquals("com.example.action.EXTEND_OAUTH_SESSION", com.example.service.McpServerService.ACTION_EXTEND_OAUTH)
+    assertEquals("extra_open_error_logs", com.example.service.McpServerService.EXTRA_OPEN_ERROR_LOGS)
+
+    // 3. Pre-expiry prompt window bounds (min 5m, 25% TTL, max 30m)
+    assertEquals(5L * 60_000L, com.example.security.OAuthTokenLifecycleHelper.preExpiryPromptWindowMs(10L * 60_000L))
+    assertEquals(15L * 60_000L, com.example.security.OAuthTokenLifecycleHelper.preExpiryPromptWindowMs(60L * 60_000L))
+    assertEquals(30L * 60_000L, com.example.security.OAuthTokenLifecycleHelper.preExpiryPromptWindowMs(4L * 60L * 60_000L))
+
+    // 4. One-tap Extend keeps exact same access & refresh token strings while extending expiresAtMs
+    val preview = com.example.security.OAuthManager.issueShortLivedSessionForPreview(
+      allowRefresh = true,
+      remainingSeconds = 120L
+    )
+    val extended = com.example.security.OAuthManager.extendSessionById(
+      sessionId = preview.sessionId,
+      extendMinutes = 60L,
+      nowMs = System.currentTimeMillis()
+    ).getOrThrow()
+    assertEquals(preview.accessToken, extended.accessToken)
+    assertEquals(preview.refreshToken, extended.refreshToken)
+    org.junit.Assert.assertTrue(extended.expiresAtMs - preview.expiresAtMs >= 59L * 60_000L)
+
+    // 5. Health alerts jump directly to filtered error logs
+    val alerts = com.example.service.RuntimeHealthEvaluator.evaluateAlerts(
+      config = com.example.data.ServerConfig(termuxBridge = com.example.data.TermuxBridgeConfig(enabled = true)),
+      stats = com.example.data.ServerRuntimeStats(
+        isRunning = true,
+        tunnelStatus = com.example.data.TunnelStatus.ERROR,
+        tunnelError = "502 Bad Gateway"
+      ),
+      readiness = com.example.data.DeviceReadiness(batteryOptimizationIgnored = true),
+      termuxStatus = com.example.data.TermuxBridgeStatus(isConnected = false),
+      telemetryLogs = emptyList(),
+      memory = com.example.service.DeviceMemorySnapshot(availableRamMb = 900L, totalRamMb = 6144L),
+      nowMs = now
+    )
+    org.junit.Assert.assertTrue(
+      alerts.first { it.id == com.example.service.RuntimeHealthEvaluator.ALERT_TUNNEL_ERROR }
+        .secondaryAction == com.example.service.HealthAlertAction.OpenErrorLogs
+    )
+    org.junit.Assert.assertTrue(
+      alerts.first { it.id == com.example.service.RuntimeHealthEvaluator.ALERT_LOW_RAM }
+        .secondaryAction == com.example.service.HealthAlertAction.OpenErrorLogs
+    )
+
+    // 6. Global Search includes filtered Error Logs & Extend Expiring Token shortcuts
+    val index = com.example.ui.search.GlobalAppSearchEngine.buildIndex(com.example.ui.search.GlobalSearchSnapshot())
+    val errorMatches = com.example.ui.search.GlobalAppSearchEngine.search("502 error", com.example.ui.search.SearchCategory.ALL, index)
+    val extendMatches = com.example.ui.search.GlobalAppSearchEngine.search("extend token", com.example.ui.search.SearchCategory.ALL, index)
+    org.junit.Assert.assertTrue(errorMatches.any { it.target == com.example.ui.search.SearchActionTarget.OpenErrorLogs })
+    org.junit.Assert.assertTrue(extendMatches.any { it.target == com.example.ui.search.SearchActionTarget.ExtendExpiringToken })
+  }
+
+  @Test
+  fun threeStrikePauseRecoveryHistoryAndShareSummaryWork() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+    context.getSharedPreferences("local_port_monitor_prefs", android.content.Context.MODE_PRIVATE)
+      .edit().clear().commit()
+
+    val entry = com.example.service.MonitoredPortEntry(
+      port = 3080,
+      label = "dsh",
+      restartCommand = "cd ~/dsh && npm start",
+      autoRestart = true
+    )
+    com.example.service.LocalPortMonitor.savePorts(context, listOf(entry))
+
+    // 1. Fail twice -> not paused yet; fail third time -> auto-paused
+    val t0 = 1_700_000_000_000L
+    val fail1 = com.example.service.LocalPortMonitor.recordRestartOutcome(context, entry, false, false, "timeout 1", t0)
+    assertEquals(1, fail1.consecutiveFailures)
+    assertEquals(false, fail1.isPaused)
+
+    val fail2 = com.example.service.LocalPortMonitor.recordRestartOutcome(context, entry, false, false, "timeout 2", t0 + 100_000L)
+    assertEquals(2, fail2.consecutiveFailures)
+    assertEquals(false, fail2.isPaused)
+
+    val fail3 = com.example.service.LocalPortMonitor.recordRestartOutcome(context, entry, false, false, "timeout 3", t0 + 200_000L)
+    assertEquals(3, fail3.consecutiveFailures)
+    assertEquals(true, fail3.isPaused)
+
+    org.junit.Assert.assertFalse(
+      com.example.service.LocalPortMonitor.shouldAttemptAutoRestart(entry, fail3, t0 + 999_000L)
+    )
+
+    // 2. Recovery history persisted and capped
+    val history = com.example.service.LocalPortMonitor.loadRecoveryHistory(context)
+    assertEquals(3, history.size)
+    assertEquals("timeout 3", history.first().detail)
+
+    // 3. Persistent notification status text formats tunnel + port health count + paused suffix
+    assertEquals(
+      "Tunnel: Live • Ports: 0/1 online • 1 paused",
+      com.example.service.LocalPortMonitor.formatNotificationStatusText(
+        tunnelStatus = com.example.data.TunnelStatus.CONNECTED,
+        totalPorts = 1,
+        onlinePorts = 0,
+        pausedPorts = 1
+      )
+    )
+    assertEquals(
+      "Tunnel: Error • Ports: 2/2 online",
+      com.example.service.LocalPortMonitor.formatNotificationStatusText(
+        tunnelStatus = com.example.data.TunnelStatus.ERROR,
+        totalPorts = 2,
+        onlinePorts = 2,
+        pausedPorts = 0
+      )
+    )
+
+    // 4. Shareable recovery summary contains RAM, tunnel, port, paused marker, and restart attempts
+    val summary = com.example.service.LocalPortMonitor.buildShareableRecoverySummary(
+      memory = com.example.service.DeviceMemorySnapshot(availableRamMb = 980L, totalRamMb = 6144L),
+      tunnelStatus = com.example.data.TunnelStatus.ERROR,
+      activeRelayLabel = "Universal HTTPS",
+      tunnelError = "502 Bad Gateway",
+      ports = listOf(entry),
+      probeResults = mapOf(
+        3080 to com.example.service.PortProbeResult(entry, com.example.service.PortProbeState.OFFLINE, detail = "Closed")
+      ),
+      failureStates = com.example.service.LocalPortMonitor.loadFailureStates(context),
+      recoveryHistory = history,
+      recentLogs = listOf(
+        com.example.data.TelemetryEventLog(
+          timestampMs = t0 + 210_000L,
+          category = com.example.data.TelemetryLogCategory.WARNING_ALERT,
+          severity = com.example.data.TelemetryLogSeverity.WARNING,
+          title = "Auto-restart paused",
+          message = "Port :3080 failed 3 times",
+          source = "LocalPortMonitor"
+        )
+      )
+    )
+    org.junit.Assert.assertTrue(summary.contains("980 / 6144 MB free"))
+    org.junit.Assert.assertTrue(summary.contains("502 Bad Gateway"))
+    org.junit.Assert.assertTrue(summary.contains("[PAUSED 3/3]"))
+    org.junit.Assert.assertTrue(summary.contains("timeout 3"))
+
+    // 5. Resume and markPortOnline reset failure state cleanly
+    com.example.service.LocalPortMonitor.resumeAutoRestart(context, 3080)
+    val resumed = com.example.service.LocalPortMonitor.loadFailureStates(context)[3080]!!
+    assertEquals(false, resumed.isPaused)
+    assertEquals(0, resumed.consecutiveFailures)
+
+    com.example.service.LocalPortMonitor.recordRestartOutcome(context, entry, false, false, "err", t0 + 300_000L)
+    com.example.service.LocalPortMonitor.markPortOnline(context, 3080)
+    assertEquals(0, com.example.service.LocalPortMonitor.loadFailureStates(context)[3080]!!.consecutiveFailures)
+
+    // 6. Global Search includes Share Crash & Recovery Summary shortcut
+    val index = com.example.ui.search.GlobalAppSearchEngine.buildIndex(com.example.ui.search.GlobalSearchSnapshot())
+    val matches = com.example.ui.search.GlobalAppSearchEngine.search("share recovery summary", com.example.ui.search.SearchCategory.ALL, index)
+    org.junit.Assert.assertTrue(matches.any { it.target == com.example.ui.search.SearchActionTarget.ShareRecoverySummary })
+  }
+
+  @Test
+  fun rebootResetPresetsAndRecoveryCheckWork() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+    context.getSharedPreferences("local_port_monitor_prefs", android.content.Context.MODE_PRIVATE)
+      .edit().clear().commit()
+
+    // 1. Quick preset chips cover dsh (3080), Node (3000), Python (8000), SSH (8022)
+    val presets = com.example.service.LocalPortMonitor.SERVICE_PRESETS
+    assertEquals(listOf(3080, 3000, 8000, 8022), presets.map { it.port })
+    assertEquals(listOf("dsh", "Node", "Python", "SSH"), presets.map { it.shortName })
+
+    // 2. Direct reboot reset clears paused state & persists reboot status
+    val entry = com.example.service.MonitoredPortEntry(
+      port = 3080,
+      label = "dsh",
+      restartCommand = "cd ~/dsh && npm start",
+      autoRestart = true
+    )
+    com.example.service.LocalPortMonitor.savePorts(context, listOf(entry))
+    val t0 = 1_700_000_000_000L
+    com.example.service.LocalPortMonitor.recordRestartOutcome(context, entry, false, false, "fail 1", t0)
+    com.example.service.LocalPortMonitor.recordRestartOutcome(context, entry, false, false, "fail 2", t0 + 1_000L)
+    val paused = com.example.service.LocalPortMonitor.recordRestartOutcome(context, entry, false, false, "fail 3", t0 + 2_000L)
+    org.junit.Assert.assertTrue(paused.isPaused)
+
+    val t1 = t0 + 60_000L
+    val resetCount = com.example.service.LocalPortMonitor.resetAllPausedPortsOnReboot(context, t1)
+    assertEquals(1, resetCount)
+    val afterReset = com.example.service.LocalPortMonitor.loadFailureStates(context)[3080]!!
+    assertEquals(false, afterReset.isPaused)
+    assertEquals(0, afterReset.consecutiveFailures)
+    org.junit.Assert.assertNull(afterReset.lastAttemptAtMs)
+    val rebootStatus = com.example.service.LocalPortMonitor.loadRecoveryCheckStatus(context)
+    assertEquals(t1, rebootStatus.lastRebootResetAtMs)
+    assertEquals(1, rebootStatus.lastRebootResetCount)
+
+    // 3. ServerBootReceiver resets paused ports on ACTION_BOOT_COMPLETED even when auto-start is off
+    com.example.service.LocalPortMonitor.recordRestartOutcome(context, entry, false, false, "f1", t1 + 1_000L)
+    com.example.service.LocalPortMonitor.recordRestartOutcome(context, entry, false, false, "f2", t1 + 2_000L)
+    val pausedAgain = com.example.service.LocalPortMonitor.recordRestartOutcome(context, entry, false, false, "f3", t1 + 3_000L)
+    org.junit.Assert.assertTrue(pausedAgain.isPaused)
+    com.example.service.ServerBootReceiver().onReceive(
+      context,
+      android.content.Intent(android.content.Intent.ACTION_BOOT_COMPLETED)
+    )
+    val afterBootBroadcast = com.example.service.LocalPortMonitor.loadFailureStates(context)[3080]!!
+    assertEquals(false, afterBootBroadcast.isPaused)
+    assertEquals(0, afterBootBroadcast.consecutiveFailures)
+
+    // 4. Network recovery check status persists and appears in shareable recovery summary
+    val t2 = t1 + 120_000L
+    com.example.service.LocalPortMonitor.recordNetworkRecoveryCheck(context, "1/1 online", t2)
+    val fullStatus = com.example.service.LocalPortMonitor.loadRecoveryCheckStatus(context)
+    assertEquals(t2, fullStatus.lastNetworkCheckAtMs)
+    assertEquals("1/1 online", fullStatus.lastNetworkCheckSummary)
+
+    val summary = com.example.service.LocalPortMonitor.buildShareableRecoverySummary(
+      memory = com.example.service.DeviceMemorySnapshot(availableRamMb = 2048L, totalRamMb = 6144L),
+      tunnelStatus = com.example.data.TunnelStatus.CONNECTED,
+      activeRelayLabel = "Universal HTTPS",
+      tunnelError = null,
+      ports = listOf(entry),
+      probeResults = emptyMap(),
+      failureStates = com.example.service.LocalPortMonitor.loadFailureStates(context),
+      recoveryHistory = emptyList(),
+      recentLogs = emptyList(),
+      checkStatus = fullStatus
+    )
+    org.junit.Assert.assertTrue(summary.contains("Last Reboot Reset:"))
+    org.junit.Assert.assertTrue(summary.contains("Last Network Check:"))
+    org.junit.Assert.assertTrue(summary.contains("1/1 online"))
+
+    // 5. Recovery check action constant and Global Search shortcut
+    assertEquals("com.example.action.RUN_RECOVERY_CHECK", com.example.service.McpServerService.ACTION_RUN_RECOVERY_CHECK)
+    val index = com.example.ui.search.GlobalAppSearchEngine.buildIndex(com.example.ui.search.GlobalSearchSnapshot())
+    val matches = com.example.ui.search.GlobalAppSearchEngine.search("recovery check", com.example.ui.search.SearchCategory.ALL, index)
+    org.junit.Assert.assertTrue(matches.any { it.target == com.example.ui.search.SearchActionTarget.RunRecoveryCheck })
+  }
+
+  @Test
+  fun failoverCooldownAndSafePortJsonWork() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+    context.getSharedPreferences("tunnel_failover_prefs", android.content.Context.MODE_PRIVATE)
+      .edit().clear().commit()
+
+    // 1. Deterministic relay failover rotation
+    assertEquals(
+      "https://localhost.run",
+      com.example.service.TunnelFailoverController.nextBackupRelay("https://a.pinggy.io")
+    )
+    assertEquals(
+      "https://free.pinggy.io",
+      com.example.service.TunnelFailoverController.nextBackupRelay("https://localhost.run")
+    )
+    assertEquals(
+      "https://serveo.net",
+      com.example.service.TunnelFailoverController.nextBackupRelay("https://free.pinggy.io")
+    )
+    assertEquals(
+      "https://a.pinggy.io",
+      com.example.service.TunnelFailoverController.nextBackupRelay("https://serveo.net")
+    )
+
+    // 2. Auto-switch triggers strictly on the 3rd consecutive drop, resets on switch or connect
+    assertEquals(false, com.example.service.TunnelFailoverController.recordDrop(context))
+    assertEquals(false, com.example.service.TunnelFailoverController.recordDrop(context))
+    assertEquals(true, com.example.service.TunnelFailoverController.recordDrop(context))
+    val t0 = 1_700_000_000_000L
+    val switched = com.example.service.TunnelFailoverController.recordSwitch(
+      context = context,
+      fromRelay = "https://a.pinggy.io",
+      toRelay = "https://localhost.run",
+      reason = "3 drops",
+      nowMs = t0
+    )
+    assertEquals(0, switched.consecutiveDrops)
+    assertEquals(1, switched.totalSwitches)
+    assertEquals("Pinggy Primary (443)", switched.fromRelay)
+    assertEquals("localhost.run SSH (22)", switched.toRelay)
+
+    com.example.service.TunnelFailoverController.recordDrop(context)
+    com.example.service.TunnelFailoverController.recordConnected(context)
+    assertEquals(0, com.example.service.TunnelFailoverController.loadState(context).consecutiveDrops)
+
+    // 3. Grouped alert 5-minute cooldown prevents notification spam
+    org.junit.Assert.assertTrue(com.example.service.TunnelFailoverController.shouldSendAlertNow(context, t0))
+    com.example.service.TunnelFailoverController.markAlertSent(context, t0)
+    org.junit.Assert.assertFalse(com.example.service.TunnelFailoverController.shouldSendAlertNow(context, t0 + 60_000L))
+    org.junit.Assert.assertTrue(
+      com.example.service.TunnelFailoverController.remainingAlertCooldownSeconds(t0, t0 + 60_000L) in 239L..241L
+    )
+    org.junit.Assert.assertTrue(
+      com.example.service.TunnelFailoverController.shouldSendAlertNow(
+        context,
+        t0 + com.example.service.TunnelFailoverController.ALERT_COOLDOWN_MS
+      )
+    )
+    val (groupedTitle, groupedBody) = com.example.service.TunnelFailoverController.formatGroupedAlertSummary(
+      offlinePorts = listOf(
+        com.example.service.MonitoredPortEntry(port = 3080, label = "dsh"),
+        com.example.service.MonitoredPortEntry(port = 8000, label = "Python")
+      ),
+      tunnelDropped = true,
+      activeRelayLabel = "localhost.run SSH (22)"
+    )
+    org.junit.Assert.assertTrue(groupedTitle.contains("Tunnel") && groupedTitle.contains("2 port"))
+    org.junit.Assert.assertTrue(groupedBody.contains(":3080") && groupedBody.contains(":8000"))
+
+    // 4. Safe JSON export strips restart commands and forces autoRestart = false
+    val exported = com.example.service.LocalPortMonitor.exportPortsJsonSafe(
+      listOf(
+        com.example.service.MonitoredPortEntry(
+          port = 3080,
+          label = "dsh",
+          restartCommand = "cd ~/dsh && npm start",
+          autoRestart = true
+        )
+      )
+    )
+    org.junit.Assert.assertFalse(exported.contains("npm start"))
+    org.junit.Assert.assertTrue(exported.contains("\"restartCommandsIncluded\": false"))
+    org.junit.Assert.assertTrue(exported.contains("\"autoRestart\": false"))
+
+    // 5. Safe JSON import disables autoRestart and strips restartCommand even if present
+    val maliciousJson = """
+      {
+        "ports": [
+          { "port": 3080, "label": "dsh", "autoRestart": true, "restartCommand": "rm -rf /" },
+          { "port": 3080, "label": "dup" },
+          { "port": 99999, "label": "invalid" },
+          { "port": 8022, "label": "SSH", "autoRestart": false, "restartCommand": "sshd" }
+        ]
+      }
+    """.trimIndent()
+    val imported = com.example.service.LocalPortMonitor.importPortsJsonSafe(maliciousJson).getOrThrow()
+    assertEquals(2, imported.ports.size)
+    assertEquals(2, imported.skippedCount)
+    assertEquals(2, imported.disabledAutoRestartCount)
+    org.junit.Assert.assertTrue(imported.ports.all { !it.autoRestart && it.restartCommand.isEmpty() })
+    org.junit.Assert.assertTrue(com.example.service.LocalPortMonitor.importPortsJsonSafe("not json").isFailure)
+
+    // 6. Shareable recovery summary includes relay failover stats
+    val summary = com.example.service.LocalPortMonitor.buildShareableRecoverySummary(
+      memory = com.example.service.DeviceMemorySnapshot(availableRamMb = 1800L, totalRamMb = 6144L),
+      tunnelStatus = com.example.data.TunnelStatus.CONNECTED,
+      activeRelayLabel = "localhost.run SSH (22)",
+      tunnelError = null,
+      ports = imported.ports,
+      probeResults = emptyMap(),
+      failureStates = emptyMap(),
+      recoveryHistory = emptyList(),
+      recentLogs = emptyList(),
+      failoverState = switched
+    )
+    org.junit.Assert.assertTrue(summary.contains("Relay Failover:"))
+    org.junit.Assert.assertTrue(summary.contains("switches=1"))
+
+    // 7. Service action constant and Global Search shortcuts
+    assertEquals(
+      "com.example.action.SWITCH_BACKUP_RELAY",
+      com.example.service.McpServerService.ACTION_SWITCH_BACKUP_RELAY
+    )
+    val index = com.example.ui.search.GlobalAppSearchEngine.buildIndex(com.example.ui.search.GlobalSearchSnapshot())
+    val backupMatches = com.example.ui.search.GlobalAppSearchEngine.search("backup relay", com.example.ui.search.SearchCategory.ALL, index)
+    val exportMatches = com.example.ui.search.GlobalAppSearchEngine.search("export ports json", com.example.ui.search.SearchCategory.ALL, index)
+    org.junit.Assert.assertTrue(backupMatches.any { it.target == com.example.ui.search.SearchActionTarget.SwitchBackupRelay })
+    org.junit.Assert.assertTrue(exportMatches.any { it.target == com.example.ui.search.SearchActionTarget.ExportPortsJson })
+  }
 }

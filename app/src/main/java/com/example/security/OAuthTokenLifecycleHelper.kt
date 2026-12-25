@@ -27,6 +27,15 @@ data class OAuthTokenCountdownSnapshot(
  */
 object OAuthTokenLifecycleHelper {
 
+    /**
+     * Lead time before token expiration at which the app prompts the user with a one-tap Extend action
+     * (at least 5 minutes, up to 30 minutes, or 25% of total TTL).
+     */
+    fun preExpiryPromptWindowMs(totalTtlMs: Long): Long {
+        val safeTtl = totalTtlMs.coerceAtLeast(60_000L)
+        return minOf(30L * 60_000L, maxOf(5L * 60_000L, (safeTtl * 25L) / 100L))
+    }
+
     fun computeSnapshot(
         session: OAuthAuthorizedClient,
         policy: OAuthSecurityPolicy,
@@ -44,7 +53,7 @@ object OAuthTokenLifecycleHelper {
         val hasValidRefresh = !session.refreshToken.isNullOrBlank() &&
             (nowMs - session.grantedAtMs) <= refreshMaxAgeMs
 
-        val warningWindowMs = minOf(10L * 60_000L, maxOf(2L * 60_000L, (totalTtlMs * 20L) / 100L))
+        val warningWindowMs = preExpiryPromptWindowMs(totalTtlMs)
         val isExpired = remainingMs <= 0L
         val isInsideLeadWindow = !isExpired && remainingMs <= leadWindowMs
         val isInWarningWindow = !isExpired && remainingMs <= maxOf(warningWindowMs, if (policy.autoRotateExpiringTokens) leadWindowMs else 0L)

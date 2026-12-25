@@ -51,6 +51,12 @@ sealed interface SearchActionTarget {
     data object CheckUpdates : SearchActionTarget
     data object CopyEndpointUrl : SearchActionTarget
     data object OpenSurvivalChecklist : SearchActionTarget
+    data object OpenErrorLogs : SearchActionTarget
+    data object ExtendExpiringToken : SearchActionTarget
+    data object ShareRecoverySummary : SearchActionTarget
+    data object RunRecoveryCheck : SearchActionTarget
+    data object SwitchBackupRelay : SearchActionTarget
+    data object ExportPortsJson : SearchActionTarget
 }
 
 data class GlobalSearchItem(
@@ -319,11 +325,71 @@ object GlobalAppSearchEngine {
                 id = "action_survival_checklist",
                 category = SearchCategory.ACTIONS,
                 title = "HyperOS & Termux Survival Checklist",
-                subtitle = "Autostart, unrestricted battery, RAM check, watchdog & deep links",
+                subtitle = "Autostart, RAM check, local port 3080 monitor & auto-restart",
                 emoji = "🛡️",
                 badge = "FIXES",
                 target = SearchActionTarget.OpenSurvivalChecklist,
-                keywords = "hyperos xiaomi miui ram low memory termux battery autostart survival checklist 3080 502 connection closed https upgrade watchdog"
+                keywords = "hyperos xiaomi miui ram low memory termux battery autostart survival checklist 3080 502 connection closed https upgrade watchdog auto restart self heal"
+            ),
+            GlobalSearchItem(
+                id = "action_error_logs",
+                category = SearchCategory.LOGS,
+                title = "Filtered Error & Warning Logs",
+                subtitle = "Jump straight to 502s, dropped tunnels, RAM warnings & port drops",
+                emoji = "🚨",
+                badge = "ERRORS",
+                target = SearchActionTarget.OpenErrorLogs,
+                keywords = "error logs warnings filter 502 bad gateway drop reconnect port offline crash"
+            ),
+            GlobalSearchItem(
+                id = "action_extend_oauth_token",
+                category = SearchCategory.SECURITY,
+                title = "Extend Expiring OAuth Token",
+                subtitle = "One-tap extension keeps the same token active longer",
+                emoji = "⏳",
+                badge = "EXTEND",
+                target = SearchActionTarget.ExtendExpiringToken,
+                keywords = "extend oauth token expiry expire refresh keep same session longer"
+            ),
+            GlobalSearchItem(
+                id = "action_share_recovery_summary",
+                category = SearchCategory.ACTIONS,
+                title = "Share Crash & Recovery Summary",
+                subtitle = "Export RAM, tunnel, port states & recent restart attempts",
+                emoji = "📤",
+                badge = "SHARE",
+                target = SearchActionTarget.ShareRecoverySummary,
+                keywords = "share crash recovery summary report export 3080 paused restart history"
+            ),
+            GlobalSearchItem(
+                id = "action_run_recovery_check",
+                category = SearchCategory.ACTIONS,
+                title = "Run Recovery Check Now",
+                subtitle = "Probe monitored ports, check tunnel handoff & review reboot status",
+                emoji = "🩺",
+                badge = "CHECK",
+                target = SearchActionTarget.RunRecoveryCheck,
+                keywords = "run recovery check reboot network handoff 4g 5g ports preset dsh node python ssh 3080"
+            ),
+            GlobalSearchItem(
+                id = "action_switch_backup_relay",
+                category = SearchCategory.ACTIONS,
+                title = "Switch to Backup Tunnel Relay",
+                subtitle = "Rotate to the next splash-free relay (auto-switches after 3 drops)",
+                emoji = "🔀",
+                badge = "FAILOVER",
+                target = SearchActionTarget.SwitchBackupRelay,
+                keywords = "backup relay failover switch drop 3 drops 502 pinggy localhost.run serveo retry backoff"
+            ),
+            GlobalSearchItem(
+                id = "action_export_ports_json",
+                category = SearchCategory.ACTIONS,
+                title = "Export Monitored Ports JSON",
+                subtitle = "Portable backup with Termux restart commands turned off",
+                emoji = "💾",
+                badge = "BACKUP",
+                target = SearchActionTarget.ExportPortsJson,
+                keywords = "export import backup json monitored ports 3080 dsh node python ssh safe"
             ),
             GlobalSearchItem(
                 id = "action_record_macro",

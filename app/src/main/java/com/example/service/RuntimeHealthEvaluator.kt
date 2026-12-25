@@ -30,6 +30,7 @@ sealed interface HealthAlertAction {
     data object CopyLocalHttpUrl : HealthAlertAction
     data object OpenTermuxApp : HealthAlertAction
     data object PingTunnel : HealthAlertAction
+    data object OpenErrorLogs : HealthAlertAction
 }
 
 data class LiveHealthAlert(
@@ -152,8 +153,8 @@ object RuntimeHealthEvaluator {
                 message = "A browser upgraded $localUrl to https://. Open plain http:// instead or use the public HTTPS tunnel URL.",
                 primaryActionLabel = "Copy http://",
                 primaryAction = HealthAlertAction.CopyLocalHttpUrl,
-                secondaryActionLabel = "Checklist",
-                secondaryAction = HealthAlertAction.OpenSurvivalChecklist,
+                secondaryActionLabel = "Error Logs",
+                secondaryAction = HealthAlertAction.OpenErrorLogs,
                 copyableDetail = "${recentTlsEvent.title}: ${recentTlsEvent.message} (${recentTlsEvent.detail})"
             )
         }
@@ -171,8 +172,8 @@ object RuntimeHealthEvaluator {
                 message = errText,
                 primaryActionLabel = "Reconnect",
                 primaryAction = HealthAlertAction.ReconnectTunnel,
-                secondaryActionLabel = "Checklist",
-                secondaryAction = HealthAlertAction.OpenSurvivalChecklist,
+                secondaryActionLabel = "Error Logs",
+                secondaryAction = HealthAlertAction.OpenErrorLogs,
                 copyableDetail = "Tunnel Error (${stats.activeRelayLabel.ifBlank { "default" }}): $errText"
             )
         }
@@ -199,8 +200,8 @@ object RuntimeHealthEvaluator {
                 message = "HyperOS/Android may stop Termux, Node.js, or the tunnel in the background. Apply the survival checklist.",
                 primaryActionLabel = "Fix Guide",
                 primaryAction = HealthAlertAction.OpenSurvivalChecklist,
-                secondaryActionLabel = "Reconnect",
-                secondaryAction = HealthAlertAction.ReconnectTunnel,
+                secondaryActionLabel = "Error Logs",
+                secondaryAction = HealthAlertAction.OpenErrorLogs,
                 copyableDetail = "Low RAM: availMb=${availMb ?: -1}, totalMb=${memory.totalRamMb ?: -1}, lowMemory=${memory.isLowMemory}, recentEvent=${recentRamEvent?.detail.orEmpty()}"
             )
         }
@@ -215,12 +216,8 @@ object RuntimeHealthEvaluator {
                 message = "Termux may have been stopped by battery saver or low RAM. Copy the watchdog command with termux-wake-lock.",
                 primaryActionLabel = "Copy Watchdog",
                 primaryAction = HealthAlertAction.CopyTermuxWatchdog,
-                secondaryActionLabel = if (termuxStatus.isTermuxInstalled) "Open Termux" else "Checklist",
-                secondaryAction = if (termuxStatus.isTermuxInstalled) {
-                    HealthAlertAction.OpenTermuxApp
-                } else {
-                    HealthAlertAction.OpenSurvivalChecklist
-                },
+                secondaryActionLabel = "Error Logs",
+                secondaryAction = HealthAlertAction.OpenErrorLogs,
                 copyableDetail = "Termux Bridge offline on http://127.0.0.1:${config.termuxBridge.port}: ${termuxStatus.statusMessage}"
             )
         }

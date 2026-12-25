@@ -21,7 +21,7 @@ class ServerBootReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "ServerBootReceiver"
         private const val RECOVERY_CHANNEL_ID = "remote_mcp_boot_recovery_channel"
-        private const val RECOVERY_NOTIFICATION_ID = 4202
+        private const val RECOVERY_NOTIFICATION_ID = 4204
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
@@ -38,6 +38,18 @@ class ServerBootReceiver : BroadcastReceiver() {
                     }
             }
             return
+        }
+
+        val isRebootAction = action == Intent.ACTION_BOOT_COMPLETED ||
+            action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
+            action == "android.intent.action.QUICKBOOT_POWERON" ||
+            action == "com.htc.intent.action.QUICKBOOT_POWERON"
+
+        if (isRebootAction) {
+            val resetCount = runCatching {
+                LocalPortMonitor.resetAllPausedPortsOnReboot(appCtx)
+            }.getOrDefault(0)
+            Log.i(TAG, "Reboot recovery check complete (pausedPortsReset=$resetCount)")
         }
 
         val shouldStart = when (action) {
@@ -98,7 +110,7 @@ class ServerBootReceiver : BroadcastReceiver() {
         }
         val pi = PendingIntent.getActivity(
             context,
-            4203,
+            4204,
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

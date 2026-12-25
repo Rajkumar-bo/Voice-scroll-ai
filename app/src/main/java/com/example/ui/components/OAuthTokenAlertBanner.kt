@@ -92,6 +92,7 @@ fun OAuthTokenAlertBannerStack(
     autoRefreshEnabled: Boolean = true,
     onToggleAutoRefresh: ((Boolean) -> Unit)? = null,
     onRefreshSession: (String) -> Unit,
+    onExtendSession: ((String) -> Unit)? = null,
     onReauthenticateClient: (clientId: String, clientName: String) -> Unit,
     onOpenSecuritySessions: () -> Unit,
     onDismissAlert: (OAuthTokenAlert) -> Unit,
@@ -136,6 +137,7 @@ fun OAuthTokenAlertBannerStack(
                     showCollapseToggle = index == 0 && alerts.size > 1,
                     onToggleExpandStack = { expandedAll = !expandedAll },
                     onRefreshSession = onRefreshSession,
+                    onExtendSession = onExtendSession,
                     onReauthenticateClient = onReauthenticateClient,
                     onOpenSecuritySessions = onOpenSecuritySessions,
                     onDismiss = { onDismissAlert(alert) }
@@ -155,6 +157,7 @@ private fun OAuthTokenAlertBannerCard(
     showCollapseToggle: Boolean,
     onToggleExpandStack: () -> Unit,
     onRefreshSession: (String) -> Unit,
+    onExtendSession: ((String) -> Unit)?,
     onReauthenticateClient: (clientId: String, clientName: String) -> Unit,
     onOpenSecuritySessions: () -> Unit,
     onDismiss: () -> Unit
@@ -398,6 +401,34 @@ private fun OAuthTokenAlertBannerCard(
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
+                    }
+
+                    val activeSessionId = alert.sessionId
+                    if (activeSessionId != null && onExtendSession != null) {
+                        OutlinedButton(
+                            onClick = { onExtendSession(activeSessionId) },
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .height(38.dp)
+                                .press3D()
+                                .testTag("oauth_banner_extend_${alert.alertId}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = onContainer,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.oauth_banner_action_extend),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = onContainer,
+                                maxLines = 1
+                            )
+                        }
                     }
 
                     OutlinedButton(

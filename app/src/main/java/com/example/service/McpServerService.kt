@@ -49,7 +49,11 @@ import com.example.mcp.TunnelProxyConfig
 import com.example.mcp.McpHttpServer
 import com.example.mcp.McpJsonRpcHandler
 import com.example.mcp.McpToolExecutor
+import com.example.mcp.TermuxBridgeClient
+import com.example.security.OAuthManager
+import com.example.security.OAuthTokenLifecycleHelper
 import com.example.vfs.SandboxedVfsService
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -75,8 +79,12 @@ class McpServerService : Service() {
         const val ACTION_START_TUNNEL = "com.example.action.START_MCP_TUNNEL"
         const val ACTION_STOP_TUNNEL = "com.example.action.STOP_MCP_TUNNEL"
         const val ACTION_SWITCH_TUNNEL_RELAY = "com.example.action.SWITCH_TUNNEL_RELAY"
+        const val ACTION_SWITCH_BACKUP_RELAY = "com.example.action.SWITCH_BACKUP_RELAY"
         const val ACTION_RECONNECT_TUNNEL = "com.example.action.RECONNECT_MCP_TUNNEL"
         const val ACTION_COPY_URL = "com.example.action.COPY_MCP_URL"
+        const val ACTION_RESTART_PORT = "com.example.action.RESTART_MONITORED_PORT"
+        const val ACTION_EXTEND_OAUTH = "com.example.action.EXTEND_OAUTH_SESSION"
+        const val ACTION_RUN_RECOVERY_CHECK = "com.example.action.RUN_RECOVERY_CHECK"
         const val ACTION_RUN_WORKFLOW = "com.example.action.RUN_AUTONOMOUS_WORKFLOW"
         const val ACTION_CANCEL_WORKFLOW = "com.example.action.CANCEL_AUTONOMOUS_WORKFLOW"
         const val ACTION_SYNC_CONTINUOUS = "com.example.action.SYNC_CONTINUOUS_MODE"
@@ -86,10 +94,21 @@ class McpServerService : Service() {
         const val EXTRA_MAX_STEPS = "extra_workflow_max_steps"
         const val EXTRA_DRY_RUN = "extra_workflow_dry_run"
         const val EXTRA_RUN_ID = "extra_workflow_run_id"
+        const val EXTRA_PORT = "extra_monitored_port"
+        const val EXTRA_SESSION_ID = "extra_oauth_session_id"
+        const val EXTRA_OPEN_ERROR_LOGS = "extra_open_error_logs"
+        const val EXTRA_OPEN_SURVIVAL_CHECKLIST = "extra_open_survival_checklist"
+        const val EXTRA_OPEN_OAUTH_SESSIONS = "extra_open_oauth_sessions"
 
         private const val TAG = "McpServerService"
         private const val CHANNEL_ID = "remote_mcp_server_channel"
         private const val NOTIFICATION_ID = 4201
+        private const val PORT_ALERT_NOTIFICATION_ID = 4202
+        private const val OAUTH_EXPIRY_NOTIFICATION_ID = 4203
+        private const val RELIABILITY_ALERT_GROUP_KEY = "remote_mcp_reliability_alerts"
+        private const val BACKGROUND_MONITOR_INTERVAL_MS = 45_000L
+        private const val PORT_LOG_COOLDOWN_MS = 120_000L
+        private const val OAUTH_NOTIF_COOLDOWN_MS = 10 * 60_000L
 
         fun start(context: Context) {
             ServerPersistenceHelper.markExplicitUserStop(context, false)
@@ -138,6 +157,16 @@ class McpServerService : Service() {
             }
         }
 
+        fun switchToBackupRelay(context: Context) {
+            ServerPersistenceHelper.markExplicitUserStop(context, false)
+            val intent = Intent(context, McpServerService::class.java).setAction(ACTION_SWITCH_BACKUP_RELAY)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
         fun reconnectTunnel(context: Context) {
             ServerPersistenceHelper.markExplicitUserStop(context, false)
             val intent = Intent(context, McpServerService::class.java).setAction(ACTION_RECONNECT_TUNNEL)
@@ -155,6 +184,12 @@ class McpServerService : Service() {
             } else {
                 context.startService(intent)
             }
+        }
+
+        fun runRecoveryCheck(context: Context) {
+            if (!AppStateRegistry.runtimeStats.value.isRunning) return
+            val intent = Intent(context, McpServerService::class.java).setAction(ACTION_RUN_RECOVERY_CHECK)
+            runCatching { context.startService(intent) }
         }
 
         fun runAutonomousWorkflow(
@@ -212,6 +247,10 @@ class McpServerService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var accessibilityWatchdogJob: Job? = null
+    private var backgroundMonitorJob: Job? = null
+    private val lastPortRestartAttemptMs = ConcurrentHashMap<Int, Long>()
+    private val lastPortOfflineLogMs = ConcurrentHashMap<Int, Long>()
+    private val lastOAuthExpiryNotifMs = ConcurrentHashMap<String, Long>()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var sleepWakeReceiver: BroadcastReceiver? = null
     @Volatile
@@ -228,6 +267,8 @@ class McpServerService : Service() {
     private var lastLinkSignature: String = ""
     @Volatile
     private var lastLocalSelfHealAtMs: Long = 0L
+    @Volatile
+    private var lastAutoFailoverSwitchAtMs: Long = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -325,6 +366,64 @@ class McpServerService : Service() {
                             getString(R.string.notif_url_copied_toast),
                             Toast.LENGTH_SHORT
                         ).show()
+                    }
+                }
+                return START_STICKY
+            }
+            ACTION_RESTART_PORT -> {
+                val port = intent.getIntExtra(EXTRA_PORT, -1)
+                if (port in 1..65535) {
+                    serviceScope.launch {
+                        restartMonitoredPortViaTermux(port, manualTrigger = true)
+                    }
+                }
+                return START_STICKY
+            }
+            ACTION_EXTEND_OAUTH -> {
+                val sessionId = intent.getStringExtra(EXTRA_SESSION_ID).orEmpty()
+                if (sessionId.isNotBlank()) {
+                    serviceScope.launch {
+                        val result = OAuthManager.extendSessionById(sessionId)
+                        Handler(Looper.getMainLooper()).post {
+                            result.fold(
+                                onSuccess = { updated ->
+                                    getSystemService(NotificationManager::class.java)
+                                        ?.cancel(OAUTH_EXPIRY_NOTIFICATION_ID)
+                                    lastOAuthExpiryNotifMs.remove(sessionId)
+                                    Toast.makeText(
+                                        applicationContext,
+                                        getString(R.string.notif_oauth_extended_toast, updated.clientName),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onFailure = { err ->
+                                    Toast.makeText(
+                                        applicationContext,
+                                        err.localizedMessage ?: "Unable to extend token",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            )
+                        }
+                    }
+                }
+                return START_STICKY
+            }
+            ACTION_RUN_RECOVERY_CHECK -> {
+                serviceScope.launch {
+                    runCatching { checkMonitoredPortsTick(triggerLabel = "Manual recovery check") }
+                    runCatching { checkOAuthExpiryTick() }
+                }
+                return START_STICKY
+            }
+            ACTION_SWITCH_BACKUP_RELAY -> {
+                ensureForegroundStarted()
+                serviceScope.launch {
+                    serverMutex.withLock {
+                        switchToNextBackupRelayLocked(
+                            reason = "Manual backup relay switch",
+                            postAlert = false
+                        )
                     }
                 }
                 return START_STICKY
@@ -650,6 +749,9 @@ class McpServerService : Service() {
                     }
                 }
             }
+            if (isNetworkHandoff) {
+                runCatching { checkMonitoredPortsTick(triggerLabel = reason) }
+            }
         }
     }
 
@@ -844,6 +946,7 @@ class McpServerService : Service() {
                     ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 60_000L)
                 }
                 syncAccessibilityWatchdog(effectiveConfig.continuousAccessibilityEnabled)
+                startBackgroundMonitorIfNeeded()
                 updateNotification(
                     endpoint = effectiveConfig.mcpEndpoint(currentIp, AppStateRegistry.runtimeStats.value.liveTunnelUrl),
                     title = defaultNotificationTitle(effectiveConfig)
@@ -1009,6 +1112,7 @@ class McpServerService : Service() {
                         }
                     }
                     is TunnelClientEvent.Connected -> {
+                        TunnelFailoverController.recordConnected(applicationContext)
                         val isRecovery = event.wasReconnect || AppStateRegistry.tunnelMetrics.value.reconnectCount > 0
                         AppStateRegistry.updateTunnelMetrics { cur ->
                             cur.copy(
@@ -1064,6 +1168,7 @@ class McpServerService : Service() {
                                 detail = event.reason
                             )
                         )
+                        maybePostTunnelDropGroupedAlert(relayLabel, event.reason)
                     }
                     is TunnelClientEvent.Failed -> {
                         AppStateRegistry.updateTunnelMetrics { cur ->
@@ -1085,6 +1190,7 @@ class McpServerService : Service() {
                                 detail = event.reason
                             )
                         )
+                        maybePostTunnelDropGroupedAlert(relayLabel, event.reason)
                     }
                     is TunnelClientEvent.ResetHealed -> {
                         AppStateRegistry.updateTunnelMetrics { cur ->
@@ -1235,6 +1341,7 @@ class McpServerService : Service() {
                         )
                     }
                     is TunnelClientEvent.Connected -> {
+                        TunnelFailoverController.recordConnected(applicationContext)
                         val isRecovery = event.wasReconnect || AppStateRegistry.tunnelMetrics.value.reconnectCount > 0
                         val connectedSub = UniversalSshTunnelClient.extractSubdomain(event.publicUrl)
                             .ifBlank { pinnedSub }
@@ -1317,6 +1424,7 @@ class McpServerService : Service() {
                                 )
                             )
                         }
+                        handleTunnelDropForAutoFailover(event.reason, effectiveRelayLabel)
                     }
                     is TunnelClientEvent.Failed -> {
                         AppStateRegistry.updateTunnelMetrics { cur ->
@@ -1349,6 +1457,7 @@ class McpServerService : Service() {
                                 detail = "Attempt #${event.attempt} • Relay: $effectiveRelayLabel"
                             )
                         )
+                        handleTunnelDropForAutoFailover(event.reason, effectiveRelayLabel)
                     }
                     is TunnelClientEvent.BridgeCountChanged -> {
                         AppStateRegistry.updateTunnelMetrics { cur ->
@@ -1440,6 +1549,12 @@ class McpServerService : Service() {
     private fun shutdownServerLocked() {
         accessibilityWatchdogJob?.cancel()
         accessibilityWatchdogJob = null
+        backgroundMonitorJob?.cancel()
+        backgroundMonitorJob = null
+        getSystemService(NotificationManager::class.java)?.apply {
+            cancel(PORT_ALERT_NOTIFICATION_ID)
+            cancel(OAUTH_EXPIRY_NOTIFICATION_ID)
+        }
         syncWakeLocks(cpuWakeLock = false, lowLatencyWifi = false)
         AutonomousWorkflowEngine.cancelWorkflow(null)
         tunnelClient.stop()
@@ -1534,6 +1649,383 @@ class McpServerService : Service() {
             }
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
         }
+    }
+
+    private fun startBackgroundMonitorIfNeeded() {
+        if (backgroundMonitorJob?.isActive == true) return
+        backgroundMonitorJob = serviceScope.launch {
+            // Brief startup delay so local services and initial tunnel connect first.
+            delay(15_000L)
+            while (isActive && AppStateRegistry.runtimeStats.value.isRunning) {
+                runCatching { checkMonitoredPortsTick() }
+                runCatching { checkOAuthExpiryTick() }
+                delay(BACKGROUND_MONITOR_INTERVAL_MS)
+            }
+        }
+    }
+
+    private suspend fun checkMonitoredPortsTick(triggerLabel: String? = null) {
+        val ports = LocalPortMonitor.loadPorts(applicationContext)
+        val stats = AppStateRegistry.runtimeStats.value
+        if (ports.isEmpty()) {
+            val statusText = LocalPortMonitor.formatNotificationStatusText(
+                tunnelStatus = stats.tunnelStatus,
+                totalPorts = 0,
+                onlinePorts = 0,
+                fallbackEndpoint = stats.liveTunnelUrl.ifBlank { "http://${stats.localIp}" }
+            )
+            updateNotification(endpoint = statusText)
+            if (!triggerLabel.isNullOrBlank()) {
+                LocalPortMonitor.recordNetworkRecoveryCheck(applicationContext, "$triggerLabel • no ports")
+            }
+            return
+        }
+        val results = LocalPortMonitor.probeAll(ports, connectTimeoutMs = 900, readTimeoutMs = 1100)
+        results.filter { it.state != PortProbeState.OFFLINE }.forEach { online ->
+            LocalPortMonitor.markPortOnline(applicationContext, online.entry.port)
+        }
+        val failureStates = LocalPortMonitor.loadFailureStates(applicationContext)
+        val onlineCount = results.count { it.state != PortProbeState.OFFLINE }
+        val pausedCount = ports.count { failureStates[it.port]?.isPaused == true }
+        val statusText = LocalPortMonitor.formatNotificationStatusText(
+            tunnelStatus = stats.tunnelStatus,
+            totalPorts = ports.size,
+            onlinePorts = onlineCount,
+            pausedPorts = pausedCount
+        )
+        updateNotification(endpoint = statusText)
+        if (!triggerLabel.isNullOrBlank()) {
+            val pausedNote = if (pausedCount > 0) ", $pausedCount paused" else ""
+            LocalPortMonitor.recordNetworkRecoveryCheck(
+                applicationContext,
+                "$onlineCount/${ports.size} online$pausedNote"
+            )
+        }
+
+        val offline = results.filter { it.state == PortProbeState.OFFLINE }
+        val nm = getSystemService(NotificationManager::class.java)
+        if (offline.isEmpty()) {
+            nm?.cancel(PORT_ALERT_NOTIFICATION_ID)
+            return
+        }
+        val firstOffline = offline.first()
+        val now = System.currentTimeMillis()
+        val lastLogAt = lastPortOfflineLogMs[firstOffline.entry.port] ?: 0L
+        if (now - lastLogAt >= PORT_LOG_COOLDOWN_MS) {
+            lastPortOfflineLogMs[firstOffline.entry.port] = now
+            AppStateRegistry.recordTelemetryEvent(
+                TelemetryEventLog(
+                    category = TelemetryLogCategory.WARNING_ALERT,
+                    severity = TelemetryLogSeverity.WARNING,
+                    title = "Monitored port :${firstOffline.entry.port} offline",
+                    message = firstOffline.detail.ifBlank { "127.0.0.1:${firstOffline.entry.port} is closed." },
+                    source = "LocalPortMonitor",
+                    detail = if (firstOffline.entry.label.isNotBlank()) firstOffline.entry.label else "127.0.0.1:${firstOffline.entry.port}"
+                )
+            )
+        }
+        val portFailure = failureStates[firstOffline.entry.port]
+        val shouldAutoHeal = LocalPortMonitor.shouldAttemptAutoRestart(
+            entry = firstOffline.entry,
+            failureState = portFailure,
+            nowMs = now
+        )
+        var restartingFirst = false
+        var pausedFailures = portFailure?.consecutiveFailures ?: 0
+        if (portFailure?.isPaused != true && shouldAutoHeal) {
+            val nextState = restartMonitoredPortViaTermux(firstOffline.entry.port, manualTrigger = false)
+            if (nextState?.isPaused == true) {
+                pausedFailures = nextState.consecutiveFailures
+            } else {
+                restartingFirst = true
+            }
+        }
+        if (TunnelFailoverController.shouldSendAlertNow(applicationContext, now)) {
+            TunnelFailoverController.markAlertSent(applicationContext, now)
+            val tunnelDropped = stats.tunnelStatus == TunnelStatus.ERROR
+            showGroupedReliabilityAlertNotification(
+                offlinePorts = offline.map { it.entry },
+                restartingFirst = restartingFirst,
+                pausedFailuresFirst = pausedFailures,
+                tunnelDropped = tunnelDropped,
+                activeRelayLabel = stats.activeRelayLabel
+            )
+        }
+    }
+
+    private fun handleTunnelDropForAutoFailover(reason: String, relayLabel: String) {
+        val shouldSwitch = TunnelFailoverController.recordDrop(applicationContext)
+        if (!shouldSwitch) {
+            maybePostTunnelDropGroupedAlert(relayLabel, reason)
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastAutoFailoverSwitchAtMs < 15_000L) return
+        lastAutoFailoverSwitchAtMs = now
+        serviceScope.launch {
+            serverMutex.withLock {
+                if (!AppStateRegistry.runtimeStats.value.isRunning) return@withLock
+                switchToNextBackupRelayLocked(
+                    reason = "Auto-failover after ${TunnelFailoverController.DROP_THRESHOLD_BEFORE_SWITCH} drops: ${reason.take(80)}",
+                    postAlert = true
+                )
+            }
+        }
+    }
+
+    private suspend fun switchToNextBackupRelayLocked(reason: String, postAlert: Boolean) {
+        val repo = SettingsRepository(applicationContext)
+        val cfg = repo.ensureInitialized()
+        val currentRelayHost = if (cfg.turboTunnelEnabled && cfg.turboRelayHost.isNotBlank()) {
+            cfg.turboRelayHost
+        } else {
+            UniversalSshTunnelClient.DEFAULT_RELAY_HOST
+        }
+        val nextRelay = TunnelFailoverController.nextBackupRelay(currentRelayHost)
+        val nextLabel = TunnelFailoverController.labelForRelay(nextRelay)
+        val updatedCfg = cfg.copy(
+            turboTunnelEnabled = true,
+            turboRelayHost = nextRelay,
+            turboRelayIp = "",
+            turboRelayLabel = nextLabel
+        )
+        repo.saveConfig {
+            it.copy(
+                turboTunnelEnabled = true,
+                turboRelayHost = nextRelay,
+                turboRelayIp = "",
+                turboRelayLabel = nextLabel
+            )
+        }
+        TunnelFailoverController.recordSwitch(
+            context = applicationContext,
+            fromRelay = currentRelayHost,
+            toRelay = nextRelay,
+            reason = reason
+        )
+        AppStateRegistry.recordTelemetryEvent(
+            TelemetryEventLog(
+                category = TelemetryLogCategory.WS_RECONNECT,
+                severity = TelemetryLogSeverity.WARNING,
+                title = "Switched to backup relay: $nextLabel",
+                message = reason,
+                source = "TunnelFailoverController",
+                detail = "${TunnelFailoverController.labelForRelay(currentRelayHost)} -> $nextLabel"
+            )
+        )
+        if (postAlert) {
+            maybePostTunnelDropGroupedAlert(nextLabel, reason)
+        }
+        val currentIp = discoverLocalIpv4()
+        if (AppStateRegistry.runtimeStats.value.isRunning) {
+            launchManagedTunnel(updatedCfg, currentIp)
+        }
+    }
+
+    private fun maybePostTunnelDropGroupedAlert(activeRelayLabel: String, reason: String) {
+        val now = System.currentTimeMillis()
+        if (!TunnelFailoverController.shouldSendAlertNow(applicationContext, now)) return
+        TunnelFailoverController.markAlertSent(applicationContext, now)
+        showGroupedReliabilityAlertNotification(
+            offlinePorts = emptyList(),
+            restartingFirst = false,
+            pausedFailuresFirst = 0,
+            tunnelDropped = true,
+            activeRelayLabel = activeRelayLabel.ifBlank { reason.take(40) }
+        )
+    }
+
+    private suspend fun restartMonitoredPortViaTermux(port: Int, manualTrigger: Boolean): PortFailureState? {
+        val entry = LocalPortMonitor.loadPorts(applicationContext).firstOrNull { it.port == port } ?: return null
+        val cmd = entry.restartCommand.trim()
+        if (cmd.isEmpty()) {
+            if (manualTrigger) {
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(
+                        applicationContext,
+                        getString(R.string.notif_port_restart_missing_cmd),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            return null
+        }
+        if (manualTrigger) {
+            LocalPortMonitor.resumeAutoRestart(applicationContext, port)
+        }
+        val cfg = SettingsRepository(applicationContext).ensureInitialized()
+        if (!cfg.termuxBridge.enabled) {
+            val disabledMsg = "Enable Termux Bridge to restart port :$port"
+            if (manualTrigger) {
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(applicationContext, disabledMsg, Toast.LENGTH_SHORT).show()
+                }
+            }
+            return LocalPortMonitor.recordRestartOutcome(
+                context = applicationContext,
+                entry = entry,
+                success = false,
+                manual = manualTrigger,
+                detail = disabledMsg
+            )
+        }
+        lastPortRestartAttemptMs[port] = System.currentTimeMillis()
+        if (manualTrigger) {
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(
+                    applicationContext,
+                    getString(R.string.notif_port_restart_toast, port),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        val execResult = TermuxBridgeClient.executeCommand(
+            config = cfg.termuxBridge,
+            command = cmd,
+            timeoutMs = 15_000L,
+            readOnlyMode = cfg.readOnlyMode
+        )
+        val outcomeState = LocalPortMonitor.recordRestartOutcome(
+            context = applicationContext,
+            entry = entry,
+            success = execResult.success,
+            manual = manualTrigger,
+            detail = execResult.text.ifBlank { if (execResult.success) "Restart command succeeded" else "Restart command failed" }
+        )
+        val telemetryTitle = when {
+            execResult.success -> "Auto-restarted port :$port via Termux"
+            outcomeState.isPaused -> "Auto-restart paused for :$port (${outcomeState.consecutiveFailures}/${LocalPortMonitor.MAX_CONSECUTIVE_FAILURES} failed)"
+            else -> "Failed to restart port :$port (${outcomeState.consecutiveFailures}/${LocalPortMonitor.MAX_CONSECUTIVE_FAILURES})"
+        }
+        AppStateRegistry.recordTelemetryEvent(
+            TelemetryEventLog(
+                category = TelemetryLogCategory.WARNING_ALERT,
+                severity = if (execResult.success) TelemetryLogSeverity.INFO else TelemetryLogSeverity.WARNING,
+                title = telemetryTitle,
+                message = execResult.text.take(160),
+                source = "LocalPortMonitor",
+                detail = "cmd=${cmd.take(80)} • manual=$manualTrigger • paused=${outcomeState.isPaused}"
+            )
+        )
+        return outcomeState
+    }
+
+    private fun checkOAuthExpiryTick() {
+        val sessions = OAuthManager.getActiveSessions()
+        if (sessions.isEmpty()) {
+            getSystemService(NotificationManager::class.java)?.cancel(OAUTH_EXPIRY_NOTIFICATION_ID)
+            return
+        }
+        val now = System.currentTimeMillis()
+        val urgent = sessions
+            .mapNotNull { session ->
+                val totalTtl = (session.expiresAtMs - session.grantedAtMs).coerceAtLeast(60_000L)
+                val remaining = session.expiresAtMs - now
+                val window = OAuthTokenLifecycleHelper.preExpiryPromptWindowMs(totalTtl)
+                if (remaining in 1L..window) Triple(session, remaining, totalTtl) else null
+            }
+            .minByOrNull { it.second }
+        if (urgent == null) {
+            getSystemService(NotificationManager::class.java)?.cancel(OAUTH_EXPIRY_NOTIFICATION_ID)
+            return
+        }
+        val (session, remainingMs) = urgent
+        val lastNotif = lastOAuthExpiryNotifMs[session.sessionId] ?: 0L
+        if (now - lastNotif >= OAUTH_NOTIF_COOLDOWN_MS) {
+            lastOAuthExpiryNotifMs[session.sessionId] = now
+            showOAuthExpiringNotification(session.sessionId, session.clientName, remainingMs)
+        }
+    }
+
+    private fun showGroupedReliabilityAlertNotification(
+        offlinePorts: List<MonitoredPortEntry>,
+        restartingFirst: Boolean,
+        pausedFailuresFirst: Int = 0,
+        tunnelDropped: Boolean = false,
+        activeRelayLabel: String = ""
+    ) {
+        ensureChannel()
+        val openChecklistIntent = buildOpenScreenPendingIntent(10, EXTRA_OPEN_SURVIVAL_CHECKLIST)
+        val openLogsIntent = buildOpenScreenPendingIntent(11, EXTRA_OPEN_ERROR_LOGS)
+        val firstEntry = offlinePorts.firstOrNull()
+        val isSinglePaused = offlinePorts.size == 1 &&
+            !tunnelDropped &&
+            pausedFailuresFirst >= LocalPortMonitor.MAX_CONSECUTIVE_FAILURES
+        val (title, body) = when {
+            isSinglePaused && firstEntry != null -> {
+                val label = firstEntry.label.ifBlank { "127.0.0.1:${firstEntry.port}" }
+                getString(R.string.notif_port_paused_title, firstEntry.port) to
+                    getString(R.string.notif_port_paused_body, label, pausedFailuresFirst)
+            }
+            offlinePorts.size == 1 && !tunnelDropped && restartingFirst && firstEntry != null -> {
+                val label = firstEntry.label.ifBlank { "127.0.0.1:${firstEntry.port}" }
+                getString(R.string.notif_port_offline_title, firstEntry.port) to
+                    getString(R.string.notif_port_restarting_body, label)
+            }
+            else -> TunnelFailoverController.formatGroupedAlertSummary(
+                offlinePorts = offlinePorts,
+                tunnelDropped = tunnelDropped,
+                activeRelayLabel = activeRelayLabel
+            )
+        }
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setGroup(RELIABILITY_ALERT_GROUP_KEY)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setContentIntent(openChecklistIntent)
+        if (firstEntry != null && firstEntry.restartCommand.isNotBlank()) {
+            val restartIntent = PendingIntent.getService(
+                this,
+                12,
+                Intent(this, McpServerService::class.java)
+                    .setAction(ACTION_RESTART_PORT)
+                    .putExtra(EXTRA_PORT, firstEntry.port),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(0, getString(R.string.notif_action_restart_port), restartIntent)
+        }
+        builder.addAction(0, getString(R.string.notif_action_error_logs), openLogsIntent)
+        getSystemService(NotificationManager::class.java)?.notify(PORT_ALERT_NOTIFICATION_ID, builder.build())
+    }
+
+    private fun showOAuthExpiringNotification(sessionId: String, clientName: String, remainingMs: Long) {
+        ensureChannel()
+        val eta = OAuthTokenLifecycleHelper.formatDetailedCountdown(remainingMs)
+        val openSessionsIntent = buildOpenScreenPendingIntent(20, EXTRA_OPEN_OAUTH_SESSIONS)
+        val extendIntent = PendingIntent.getService(
+            this,
+            21,
+            Intent(this, McpServerService::class.java)
+                .setAction(ACTION_EXTEND_OAUTH)
+                .putExtra(EXTRA_SESSION_ID, sessionId),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notif = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(getString(R.string.notif_oauth_expiring_title, eta))
+            .setContentText(getString(R.string.notif_oauth_expiring_body, clientName, eta))
+            .setAutoCancel(true)
+            .setContentIntent(openSessionsIntent)
+            .addAction(0, getString(R.string.notif_action_extend_token), extendIntent)
+            .build()
+        getSystemService(NotificationManager::class.java)?.notify(OAUTH_EXPIRY_NOTIFICATION_ID, notif)
+    }
+
+    private fun buildOpenScreenPendingIntent(requestCode: Int, extraFlagKey: String): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(extraFlagKey, true)
+        }
+        return PendingIntent.getActivity(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
     }
 
     private fun buildNotification(endpoint: String, title: String = "Remote MCP Server Active"): Notification {

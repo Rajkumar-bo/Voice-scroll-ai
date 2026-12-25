@@ -540,6 +540,7 @@ internal fun SecurityDestinationBranch(
 internal fun TelemetryLogsDestinationBranch(vm: MainViewModel) {
     val logs by vm.telemetryEventLogs.collectAsStateWithLifecycle()
     val selectedCategory by vm.selectedTelemetryLogCategory.collectAsStateWithLifecycle()
+    val warningsOnly by vm.telemetryWarningsOnly.collectAsStateWithLifecycle()
     val isExportingDiagnostics by vm.isExportingDiagnostics.collectAsStateWithLifecycle()
     val localAuditLogs by vm.auditLogs.collectAsStateWithLifecycle()
 
@@ -550,7 +551,9 @@ internal fun TelemetryLogsDestinationBranch(vm: MainViewModel) {
         onClearLogs = vm::clearTelemetryEventLogs,
         onBack = vm::closeTelemetryLogsScreen,
         isExportingDiagnostics = isExportingDiagnostics,
-        onExportDiagnosticArchive = { vm.exportAndShareDiagnosticArchive(localAuditLogs) }
+        onExportDiagnosticArchive = { vm.exportAndShareDiagnosticArchive(localAuditLogs) },
+        initialWarningsOnly = warningsOnly,
+        onWarningsOnlyChange = vm::setTelemetryWarningsOnly
     )
 }
 

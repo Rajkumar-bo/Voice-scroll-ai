@@ -3,11 +3,16 @@ package com.example.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -28,11 +34,17 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,7 +53,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,19 +78,31 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.data.TelemetryEventLog
+import com.example.data.TunnelStatus
 import com.example.service.DeviceMemorySnapshot
 import com.example.service.LocalPortMonitor
+import com.example.service.McpServerService
 import com.example.service.MonitoredPortEntry
+import com.example.service.PortFailureState
 import com.example.service.PortProbeResult
 import com.example.service.PortProbeState
+import com.example.service.PortRecoveryRecord
+import com.example.service.PortServicePreset
+import com.example.service.RecoveryCheckStatus
+import com.example.service.RelayFailoverState
 import com.example.service.RuntimeHealthEvaluator
 import com.example.service.SurvivalChecklistItem
 import com.example.service.SurvivalDeepLinkAction
 import com.example.service.SurvivalItemStatus
+import com.example.service.TunnelFailoverController
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.glassBorderStroke
 import com.example.ui.theme.glassCardContainerColor
 import com.example.ui.theme.glassInnerPanelColor
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Interactive Xiaomi HyperOS & Termux Survival Checklist modal with real Android/vendor deep links,
@@ -89,12 +115,23 @@ fun SurvivalChecklistDialog(
     memory: DeviceMemorySnapshot,
     isHyperOsDevice: Boolean,
     copyableReport: String,
+    tunnelStatus: TunnelStatus = TunnelStatus.IDLE,
+    activeRelayLabel: String = "",
+    tunnelError: String? = null,
+    recentLogs: List<TelemetryEventLog> = emptyList(),
     onRunAction: (SurvivalDeepLinkAction) -> Unit,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     var monitoredPorts by remember { mutableStateOf(LocalPortMonitor.loadPorts(context)) }
+    var failureStates by remember { mutableStateOf(LocalPortMonitor.loadFailureStates(context)) }
+    var recoveryHistory by remember { mutableStateOf(LocalPortMonitor.loadRecoveryHistory(context)) }
+    var checkStatus by remember { mutableStateOf(LocalPortMonitor.loadRecoveryCheckStatus(context)) }
+    var failoverState by remember { mutableStateOf(TunnelFailoverController.loadState(context)) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var importDraft by remember { mutableStateOf("") }
+    var importError by remember { mutableStateOf<String?>(null) }
     var portResults by remember { mutableStateOf<Map<Int, PortProbeResult>>(emptyMap()) }
     var isProbingPorts by remember { mutableStateOf(false) }
     var probeTrigger by remember { mutableIntStateOf(0) }
@@ -105,7 +142,27 @@ fun SurvivalChecklistDialog(
     val invalidPortMsg = stringResource(R.string.port_monitor_invalid_port)
     val limitReachedMsg = stringResource(R.string.port_monitor_limit_reached, LocalPortMonitor.MAX_MONITORED_PORTS)
 
-    LaunchedEffect(monitoredPorts, probeTrigger) {
+    val pickJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            }.onSuccess { text ->
+                importDraft = text
+                importError = null
+            }.onFailure { err ->
+                importError = err.localizedMessage ?: "Could not read selected file"
+            }
+        }
+    }
+
+    val portIds = remember(monitoredPorts) { monitoredPorts.map { it.port } }
+    LaunchedEffect(portIds, probeTrigger) {
+        failureStates = LocalPortMonitor.loadFailureStates(context)
+        recoveryHistory = LocalPortMonitor.loadRecoveryHistory(context)
+        checkStatus = LocalPortMonitor.loadRecoveryCheckStatus(context)
+        failoverState = TunnelFailoverController.loadState(context)
         if (monitoredPorts.isEmpty()) {
             portResults = emptyMap()
             isProbingPorts = false
@@ -113,7 +170,13 @@ fun SurvivalChecklistDialog(
         }
         isProbingPorts = true
         val results = LocalPortMonitor.probeAll(monitoredPorts)
+        results.filter { it.state != PortProbeState.OFFLINE }.forEach { online ->
+            LocalPortMonitor.markPortOnline(context, online.entry.port)
+        }
         portResults = results.associateBy { it.entry.port }
+        failureStates = LocalPortMonitor.loadFailureStates(context)
+        checkStatus = LocalPortMonitor.loadRecoveryCheckStatus(context)
+        failoverState = TunnelFailoverController.loadState(context)
         isProbingPorts = false
     }
 
@@ -146,6 +209,151 @@ fun SurvivalChecklistDialog(
         monitoredPorts = updated
         portResults = portResults - port
         LocalPortMonitor.savePorts(context, updated)
+    }
+
+    fun updateMonitoredPort(updatedEntry: MonitoredPortEntry) {
+        val updated = monitoredPorts.map { if (it.port == updatedEntry.port) updatedEntry else it }
+        monitoredPorts = updated
+        LocalPortMonitor.savePorts(context, updated)
+    }
+
+    fun resumePortAutoRestart(port: Int) {
+        LocalPortMonitor.resumeAutoRestart(context, port)
+        failureStates = LocalPortMonitor.loadFailureStates(context)
+        Toast.makeText(context, context.getString(R.string.port_monitor_resumed_toast, port), Toast.LENGTH_SHORT).show()
+    }
+
+    fun clearRecoveryHistory() {
+        LocalPortMonitor.clearRecoveryHistory(context)
+        recoveryHistory = emptyList()
+    }
+
+    fun addPresetPort(preset: PortServicePreset) {
+        if (monitoredPorts.any { it.port == preset.port }) {
+            Toast.makeText(
+                context,
+                context.getString(R.string.port_monitor_duplicate_port, preset.port),
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        if (monitoredPorts.size >= LocalPortMonitor.MAX_MONITORED_PORTS) {
+            portInputError = limitReachedMsg
+            return
+        }
+        val updated = monitoredPorts + MonitoredPortEntry(
+            port = preset.port,
+            label = preset.label,
+            restartCommand = preset.restartCommand,
+            autoRestart = false
+        )
+        monitoredPorts = updated
+        LocalPortMonitor.savePorts(context, updated)
+        portInputError = null
+        probeTrigger++
+        Toast.makeText(
+            context,
+            context.getString(R.string.port_monitor_preset_added, preset.shortName, preset.port),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun runManualRecoveryCheck() {
+        McpServerService.runRecoveryCheck(context)
+        probeTrigger++
+        onRefresh()
+        Toast.makeText(
+            context,
+            context.getString(R.string.port_monitor_run_check_toast),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun switchToBackupRelay() {
+        McpServerService.switchToBackupRelay(context)
+        failoverState = TunnelFailoverController.loadState(context)
+        Toast.makeText(
+            context,
+            context.getString(R.string.failover_switch_backup_toast),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun exportPortsJson() {
+        val json = LocalPortMonitor.exportPortsJsonSafe(monitoredPorts)
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/json"
+            putExtra(Intent.EXTRA_SUBJECT, "remote_mcp_ports_safe.json")
+            putExtra(Intent.EXTRA_TEXT, json)
+        }
+        runCatching {
+            context.startActivity(
+                Intent.createChooser(shareIntent, context.getString(R.string.port_json_export_chooser))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.onFailure {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("Monitored Ports JSON", json))
+            Toast.makeText(context, context.getString(R.string.port_json_export_copied), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun confirmImportPortsJson() {
+        LocalPortMonitor.importPortsJsonSafe(importDraft).fold(
+            onSuccess = { res ->
+                monitoredPorts = res.ports
+                LocalPortMonitor.savePorts(context, res.ports)
+                portResults = emptyMap()
+                showImportDialog = false
+                importDraft = ""
+                importError = null
+                probeTrigger++
+                val toastText = if (res.disabledAutoRestartCount > 0) {
+                    context.getString(
+                        R.string.port_json_import_success_disabled,
+                        res.ports.size,
+                        res.disabledAutoRestartCount
+                    )
+                } else {
+                    context.getString(R.string.port_json_import_success, res.ports.size)
+                }
+                Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
+            },
+            onFailure = { err ->
+                importError = err.localizedMessage ?: "Invalid JSON format"
+            }
+        )
+    }
+
+    fun shareCrashAndRecoverySummary() {
+        val summary = LocalPortMonitor.buildShareableRecoverySummary(
+            memory = memory,
+            tunnelStatus = tunnelStatus,
+            activeRelayLabel = activeRelayLabel,
+            tunnelError = tunnelError,
+            ports = monitoredPorts,
+            probeResults = portResults,
+            failureStates = failureStates,
+            recoveryHistory = recoveryHistory,
+            recentLogs = recentLogs,
+            checkStatus = checkStatus,
+            failoverState = failoverState
+        )
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Remote MCP Crash & Recovery Summary")
+            putExtra(Intent.EXTRA_TEXT, summary)
+        }
+        runCatching {
+            context.startActivity(
+                Intent.createChooser(shareIntent, context.getString(R.string.port_monitor_share_chooser))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.onFailure {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("Crash & Recovery Summary", summary))
+            Toast.makeText(context, context.getString(R.string.survival_report_copied), Toast.LENGTH_SHORT).show()
+        }
     }
 
     val readyCount = items.count { it.status == SurvivalItemStatus.OK }
@@ -315,6 +523,10 @@ fun SurvivalChecklistDialog(
                         LocalPortMonitorSection(
                             ports = monitoredPorts,
                             results = portResults,
+                            failureStates = failureStates,
+                            recoveryHistory = recoveryHistory,
+                            checkStatus = checkStatus,
+                            failoverState = failoverState,
                             isProbing = isProbingPorts,
                             portInput = portInput,
                             labelInput = labelInput,
@@ -325,7 +537,19 @@ fun SurvivalChecklistDialog(
                             },
                             onLabelInputChange = { labelInput = it },
                             onAddPort = ::addMonitoredPort,
+                            onAddPreset = ::addPresetPort,
+                            onRunRecoveryCheck = ::runManualRecoveryCheck,
+                            onSwitchBackupRelay = ::switchToBackupRelay,
+                            onExportJson = ::exportPortsJson,
+                            onOpenImportJson = {
+                                importError = null
+                                showImportDialog = true
+                            },
                             onRemovePort = ::removeMonitoredPort,
+                            onUpdatePort = ::updateMonitoredPort,
+                            onResumePort = ::resumePortAutoRestart,
+                            onClearHistory = ::clearRecoveryHistory,
+                            onShareSummary = ::shareCrashAndRecoverySummary,
                             onProbeAll = { probeTrigger++ },
                             onCopyPortUrl = { port ->
                                 val url = LocalPortMonitor.localHttpUrl(port)
@@ -401,12 +625,86 @@ fun SurvivalChecklistDialog(
             }
         }
     }
+
+    if (showImportDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            title = { Text(stringResource(R.string.port_json_import_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.port_json_import_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = importDraft,
+                        onValueChange = {
+                            importDraft = it
+                            importError = null
+                        },
+                        label = { Text(stringResource(R.string.port_json_import_field_label)) },
+                        isError = importError != null,
+                        minLines = 4,
+                        maxLines = 8,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("port_json_import_input")
+                    )
+                    importError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { pickJsonLauncher.launch(arrayOf("application/json", "text/*")) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("port_json_import_pick_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FileUpload,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text(stringResource(R.string.port_json_import_pick_file))
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = ::confirmImportPortsJson,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("port_json_import_confirm_btn")
+                ) {
+                    Text(stringResource(R.string.port_json_import_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showImportDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(stringResource(R.string.port_json_import_cancel))
+                }
+            }
+        )
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LocalPortMonitorSection(
     ports: List<MonitoredPortEntry>,
     results: Map<Int, PortProbeResult>,
+    failureStates: Map<Int, PortFailureState>,
+    recoveryHistory: List<PortRecoveryRecord>,
+    checkStatus: RecoveryCheckStatus,
+    failoverState: RelayFailoverState,
     isProbing: Boolean,
     portInput: String,
     labelInput: String,
@@ -414,10 +712,20 @@ private fun LocalPortMonitorSection(
     onPortInputChange: (String) -> Unit,
     onLabelInputChange: (String) -> Unit,
     onAddPort: () -> Unit,
+    onAddPreset: (PortServicePreset) -> Unit,
+    onRunRecoveryCheck: () -> Unit,
+    onSwitchBackupRelay: () -> Unit,
+    onExportJson: () -> Unit,
+    onOpenImportJson: () -> Unit,
     onRemovePort: (Int) -> Unit,
+    onUpdatePort: (MonitoredPortEntry) -> Unit,
+    onResumePort: (Int) -> Unit,
+    onClearHistory: () -> Unit,
+    onShareSummary: () -> Unit,
     onProbeAll: () -> Unit,
     onCopyPortUrl: (Int) -> Unit
 ) {
+    var showHistory by remember { mutableStateOf(recoveryHistory.isNotEmpty()) }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -470,19 +778,149 @@ private fun LocalPortMonitorSection(
                 }
             }
 
-            // Recovery controls summary note (warn-only RAM + notification actions)
+            // Recovery controls summary note + reboot/network recovery check status
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
             ) {
-                Text(
-                    text = stringResource(R.string.port_monitor_recovery_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    val statusFmt = remember { SimpleDateFormat("MMM dd HH:mm", Locale.US) }
+                    Text(
+                        text = stringResource(R.string.port_monitor_recovery_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.failover_status_line,
+                            failoverState.consecutiveDrops,
+                            TunnelFailoverController.DROP_THRESHOLD_BEFORE_SWITCH,
+                            failoverState.totalSwitches
+                        ),
+                        fontFamily = MonoFontFamily,
+                        fontSize = 10.sp,
+                        color = if (failoverState.consecutiveDrops > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    failoverState.lastSwitchAtMs?.let { ts ->
+                        Text(
+                            text = stringResource(
+                                R.string.failover_last_switch_line,
+                                statusFmt.format(Date(ts)),
+                                failoverState.fromRelay,
+                                failoverState.toRelay
+                            ),
+                            fontFamily = MonoFontFamily,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    val cooldownSec = TunnelFailoverController.remainingAlertCooldownSeconds(
+                        failoverState.lastGroupedAlertAtMs
+                    )
+                    if (cooldownSec > 0L) {
+                        Text(
+                            text = stringResource(R.string.failover_alert_cooldown_line, cooldownSec),
+                            fontFamily = MonoFontFamily,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                    checkStatus.lastRebootResetAtMs?.let { ts ->
+                        Text(
+                            text = stringResource(
+                                R.string.port_monitor_check_status_reboot,
+                                statusFmt.format(Date(ts)),
+                                checkStatus.lastRebootResetCount
+                            ),
+                            fontFamily = MonoFontFamily,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    checkStatus.lastNetworkCheckAtMs?.let { ts ->
+                        Text(
+                            text = stringResource(
+                                R.string.port_monitor_check_status_network,
+                                statusFmt.format(Date(ts)),
+                                checkStatus.lastNetworkCheckSummary.ifBlank { "checked" }
+                            ),
+                            fontFamily = MonoFontFamily,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        TextButton(
+                            onClick = onRunRecoveryCheck,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("port_monitor_run_check_btn")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.port_monitor_run_check_btn),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        TextButton(
+                            onClick = onSwitchBackupRelay,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("port_monitor_backup_relay_btn")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.failover_switch_backup_btn),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Quick Termux service preset chips (dsh, Node, Python, SSH)
+            Text(
+                text = stringResource(R.string.port_monitor_presets_label),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("port_monitor_presets_row"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(LocalPortMonitor.SERVICE_PRESETS, key = { it.port }) { preset ->
+                    val alreadyAdded = ports.any { it.port == preset.port }
+                    FilterChip(
+                        selected = alreadyAdded,
+                        onClick = { onAddPreset(preset) },
+                        label = {
+                            Text(
+                                text = "${preset.shortName} :${preset.port}",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("port_monitor_preset_${preset.port}")
+                    )
+                }
             }
 
             // Add custom port input row
@@ -547,10 +985,140 @@ private fun LocalPortMonitorSection(
                 PortMonitorStatusRow(
                     entry = entry,
                     result = result,
+                    failureState = failureStates[entry.port],
                     isProbing = isProbing && result == null,
                     onCopyUrl = { onCopyPortUrl(entry.port) },
+                    onUpdateEntry = onUpdatePort,
+                    onResumeAutoRestart = { onResumePort(entry.port) },
                     onRemove = { onRemovePort(entry.port) }
                 )
+            }
+
+            // Shareable summary, safe JSON export/import & collapsible Recovery History
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onShareSummary,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("port_monitor_share_summary_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        text = stringResource(R.string.port_monitor_share_summary),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onExportJson,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("port_json_export_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FileDownload,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    Text(
+                        text = stringResource(R.string.port_json_export_btn),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onOpenImportJson,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("port_json_import_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FileUpload,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    Text(
+                        text = stringResource(R.string.port_json_import_btn),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+
+                if (recoveryHistory.isNotEmpty()) {
+                    TextButton(
+                        onClick = { showHistory = !showHistory },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("port_monitor_history_toggle_btn")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.port_monitor_history_header, recoveryHistory.size),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1
+                        )
+                    }
+                    TextButton(
+                        onClick = onClearHistory,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("port_monitor_history_clear_btn")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.port_monitor_history_clear),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            if (showHistory && recoveryHistory.isNotEmpty()) {
+                val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("port_monitor_recovery_history_list"),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    recoveryHistory.take(5).forEach { rec ->
+                        val outcomeColor = if (rec.success) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                        val outcomeText = if (rec.success) "OK" else "FAIL"
+                        val modeText = if (rec.manual) "MANUAL" else "AUTO"
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.35f)
+                        ) {
+                            Text(
+                                text = "[${timeFmt.format(Date(rec.timestampMs))}] :${rec.port} $outcomeText ($modeText) — ${rec.detail}",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 10.sp,
+                                color = outcomeColor,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -560,10 +1128,15 @@ private fun LocalPortMonitorSection(
 private fun PortMonitorStatusRow(
     entry: MonitoredPortEntry,
     result: PortProbeResult?,
+    failureState: PortFailureState?,
     isProbing: Boolean,
     onCopyUrl: () -> Unit,
+    onUpdateEntry: (MonitoredPortEntry) -> Unit,
+    onResumeAutoRestart: () -> Unit,
     onRemove: () -> Unit
 ) {
+    var expandedConfig by remember(entry.port) { mutableStateOf(false) }
+    var cmdDraft by remember(entry.port, entry.restartCommand) { mutableStateOf(entry.restartCommand) }
     val state = when {
         isProbing || result == null -> PortProbeState.CHECKING
         else -> result.state
@@ -596,73 +1169,178 @@ private fun PortMonitorStatusRow(
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.4f))
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = if (entry.label.isNotBlank()) ":${entry.port} ${entry.label}" else "127.0.0.1:${entry.port}",
-                        fontFamily = MonoFontFamily,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = accent.copy(alpha = 0.16f)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "$badgeText$latencySuffix",
+                            text = if (entry.label.isNotBlank()) ":${entry.port} ${entry.label}" else "127.0.0.1:${entry.port}",
                             fontFamily = MonoFontFamily,
-                            fontSize = 9.5.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = accent,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            maxLines = 1
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = accent.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = "$badgeText$latencySuffix",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = accent,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                maxLines = 1
+                            )
+                        }
+                        if (failureState?.isPaused == true) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.port_monitor_paused_badge,
+                                        failureState.consecutiveFailures,
+                                        LocalPortMonitor.MAX_CONSECUTIVE_FAILURES
+                                    ),
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                    maxLines = 1
+                                )
+                            }
+                        } else if (entry.autoRestart && entry.restartCommand.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.port_monitor_auto_badge),
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = detailText,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 10.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (failureState?.isPaused == true) {
+                        TextButton(
+                            onClick = onResumeAutoRestart,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("port_monitor_resume_${entry.port}")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.port_monitor_resume_btn),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
                     }
                 }
-                Text(
-                    text = detailText,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontSize = 10.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                IconButton(
+                    onClick = { expandedConfig = !expandedConfig },
+                    modifier = Modifier.testTag("port_monitor_config_${entry.port}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = stringResource(R.string.port_monitor_auto_restart_label),
+                        tint = if (entry.autoRestart) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onCopyUrl,
+                    modifier = Modifier.testTag("port_monitor_copy_${entry.port}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = stringResource(R.string.port_monitor_copy_url_desc, entry.port),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onRemove,
+                    modifier = Modifier.testTag("port_monitor_remove_${entry.port}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = stringResource(R.string.port_monitor_remove_desc, entry.port),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
-            IconButton(
-                onClick = onCopyUrl,
-                modifier = Modifier.testTag("port_monitor_copy_${entry.port}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ContentCopy,
-                    contentDescription = stringResource(R.string.port_monitor_copy_url_desc, entry.port),
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            IconButton(
-                onClick = onRemove,
-                modifier = Modifier.testTag("port_monitor_remove_${entry.port}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = stringResource(R.string.port_monitor_remove_desc, entry.port),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
+
+            if (expandedConfig) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.port_monitor_auto_restart_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Switch(
+                            checked = entry.autoRestart,
+                            onCheckedChange = { enabled ->
+                                onUpdateEntry(entry.copy(autoRestart = enabled, restartCommand = cmdDraft.trim()))
+                            },
+                            modifier = Modifier.testTag("port_monitor_autorestart_switch_${entry.port}")
+                        )
+                    }
+                    OutlinedTextField(
+                        value = cmdDraft,
+                        onValueChange = {
+                            cmdDraft = it
+                            onUpdateEntry(entry.copy(restartCommand = it.trim()))
+                        },
+                        label = { Text(stringResource(R.string.port_monitor_restart_cmd_label), maxLines = 1) },
+                        placeholder = { Text(stringResource(R.string.port_monitor_restart_cmd_placeholder)) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("port_monitor_restart_cmd_${entry.port}")
+                    )
+                }
             }
         }
     }

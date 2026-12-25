@@ -125,6 +125,8 @@ import com.example.mcp.OpenDownloadsFilesContract
 import com.example.mcp.OpenSafeDownloadsFolderContract
 import com.example.mcp.TermuxBridgeClient
 import com.example.service.HealthAlertAction
+import com.example.service.LocalPortMonitor
+import com.example.service.McpServerService
 import com.example.service.RuntimeHealthEvaluator
 import com.example.service.SurvivalDeepLinkAction
 import com.example.service.SurvivalDeepLinks
@@ -145,6 +147,8 @@ class MainActivity : ComponentActivity() {
 
     private val _incomingSharedUris = MutableStateFlow<List<Uri>>(emptyList())
     private val incomingSharedUris: StateFlow<List<Uri>> = _incomingSharedUris.asStateFlow()
+    private val _pendingDeepLinkTarget = MutableStateFlow<String?>(null)
+    private val pendingDeepLinkTarget: StateFlow<String?> = _pendingDeepLinkTarget.asStateFlow()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -152,6 +156,7 @@ class MainActivity : ComponentActivity() {
         // STEP 1: Configure Firebase App Check with launch intent before any UI, ViewModels, or Firebase calls
         configureAppCheck(this, intent)
         captureSharedIntent(intent)
+        captureNotificationDeepLink(intent)
 
         enableEdgeToEdge()
 
@@ -168,7 +173,9 @@ class MainActivity : ComponentActivity() {
                     ) {
                         AppNavigationRoot(
                             incomingSharedUris = incomingSharedUris,
-                            onConsumeSharedUris = { _incomingSharedUris.value = emptyList() }
+                            onConsumeSharedUris = { _incomingSharedUris.value = emptyList() },
+                            pendingDeepLinkTarget = pendingDeepLinkTarget,
+                            onConsumeDeepLinkTarget = { _pendingDeepLinkTarget.value = null }
                         )
                     }
                 }
@@ -180,6 +187,25 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         captureSharedIntent(intent)
+        captureNotificationDeepLink(intent)
+    }
+
+    private fun captureNotificationDeepLink(intent: Intent?) {
+        if (intent == null) return
+        when {
+            intent.getBooleanExtra(McpServerService.EXTRA_OPEN_ERROR_LOGS, false) -> {
+                _pendingDeepLinkTarget.value = McpServerService.EXTRA_OPEN_ERROR_LOGS
+                intent.removeExtra(McpServerService.EXTRA_OPEN_ERROR_LOGS)
+            }
+            intent.getBooleanExtra(McpServerService.EXTRA_OPEN_SURVIVAL_CHECKLIST, false) -> {
+                _pendingDeepLinkTarget.value = McpServerService.EXTRA_OPEN_SURVIVAL_CHECKLIST
+                intent.removeExtra(McpServerService.EXTRA_OPEN_SURVIVAL_CHECKLIST)
+            }
+            intent.getBooleanExtra(McpServerService.EXTRA_OPEN_OAUTH_SESSIONS, false) -> {
+                _pendingDeepLinkTarget.value = McpServerService.EXTRA_OPEN_OAUTH_SESSIONS
+                intent.removeExtra(McpServerService.EXTRA_OPEN_OAUTH_SESSIONS)
+            }
+        }
     }
 
     private fun captureSharedIntent(intent: Intent?) {
@@ -214,7 +240,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AppNavigationRoot(
     incomingSharedUris: StateFlow<List<Uri>>,
-    onConsumeSharedUris: () -> Unit
+    onConsumeSharedUris: () -> Unit,
+    pendingDeepLinkTarget: StateFlow<String?>,
+    onConsumeDeepLinkTarget: () -> Unit
 ) {
     val context = LocalContext.current
     val firebaseAvailable = remember(context) { FirebaseApp.getApps(context).isNotEmpty() }
@@ -264,6 +292,8 @@ private fun AppNavigationRoot(
                 vm = vm,
                 incomingSharedUris = incomingSharedUris,
                 onConsumeSharedUris = onConsumeSharedUris,
+                pendingDeepLinkTarget = pendingDeepLinkTarget,
+                onConsumeDeepLinkTarget = onConsumeDeepLinkTarget,
                 onSignOutToAuth = { continueWithoutSignIn = false }
             )
         }
@@ -290,6 +320,8 @@ private fun RemoteMcpAppShell(
     vm: MainViewModel,
     incomingSharedUris: StateFlow<List<Uri>>,
     onConsumeSharedUris: () -> Unit,
+    pendingDeepLinkTarget: StateFlow<String?>,
+    onConsumeDeepLinkTarget: () -> Unit,
     onSignOutToAuth: () -> Unit
 ) {
     val context = LocalContext.current
@@ -426,6 +458,7 @@ private fun RemoteMcpAppShell(
             }
             HealthAlertAction.OpenTermuxApp -> vm.openTermuxApp()
             HealthAlertAction.PingTunnel -> vm.pingConfiguredTunnel()
+            HealthAlertAction.OpenErrorLogs -> vm.openTelemetryLogsScreen(warningsOnly = true)
         }
     }
 
@@ -456,6 +489,24 @@ private fun RemoteMcpAppShell(
     LaunchedEffect(vm) {
         vm.uiToastEvents.collect { msg ->
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+    val deepLinkTarget by pendingDeepLinkTarget.collectAsStateWithLifecycle()
+    LaunchedEffect(deepLinkTarget) {
+        when (deepLinkTarget) {
+            McpServerService.EXTRA_OPEN_ERROR_LOGS -> {
+                vm.openTelemetryLogsScreen(warningsOnly = true)
+                onConsumeDeepLinkTarget()
+            }
+            McpServerService.EXTRA_OPEN_SURVIVAL_CHECKLIST -> {
+                memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
+                showSurvivalChecklist = true
+                onConsumeDeepLinkTarget()
+            }
+            McpServerService.EXTRA_OPEN_OAUTH_SESSIONS -> {
+                vm.openSecuritySessionsTab()
+                onConsumeDeepLinkTarget()
+            }
         }
     }
     val accessibilityTelemetry by vm.accessibilityTelemetry.collectAsStateWithLifecycle()
@@ -677,6 +728,7 @@ private fun RemoteMcpAppShell(
     }
 
     if (showSurvivalChecklist) {
+        val checklistTelemetryLogs by vm.telemetryEventLogs.collectAsStateWithLifecycle()
         SurvivalChecklistDialog(
             items = survivalChecklistItems,
             memory = memorySnapshot,
@@ -691,6 +743,10 @@ private fun RemoteMcpAppShell(
                     alerts = rawHealthAlerts
                 )
             },
+            tunnelStatus = stats.tunnelStatus,
+            activeRelayLabel = stats.activeRelayLabel,
+            tunnelError = stats.tunnelError ?: stats.lastError,
+            recentLogs = checklistTelemetryLogs,
             onRunAction = ::handleSurvivalAction,
             onRefresh = {
                 memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
@@ -775,6 +831,76 @@ private fun RemoteMcpAppShell(
                     SearchActionTarget.OpenSurvivalChecklist -> {
                         memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
                         showSurvivalChecklist = true
+                    }
+                    SearchActionTarget.OpenErrorLogs -> vm.openTelemetryLogsScreen(warningsOnly = true)
+                    SearchActionTarget.ExtendExpiringToken -> vm.extendNextExpiringOAuthSession()
+                    SearchActionTarget.ShareRecoverySummary -> {
+                        val summary = LocalPortMonitor.buildShareableRecoverySummary(
+                            memory = RuntimeHealthEvaluator.readMemorySnapshot(context),
+                            tunnelStatus = stats.tunnelStatus,
+                            activeRelayLabel = stats.activeRelayLabel,
+                            tunnelError = stats.tunnelError ?: stats.lastError,
+                            ports = LocalPortMonitor.loadPorts(context),
+                            probeResults = emptyMap(),
+                            failureStates = LocalPortMonitor.loadFailureStates(context),
+                            recoveryHistory = LocalPortMonitor.loadRecoveryHistory(context),
+                            recentLogs = telemetryLogs,
+                            checkStatus = LocalPortMonitor.loadRecoveryCheckStatus(context),
+                            failoverState = com.example.service.TunnelFailoverController.loadState(context)
+                        )
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Remote MCP Crash & Recovery Summary")
+                            putExtra(Intent.EXTRA_TEXT, summary)
+                        }
+                        runCatching {
+                            context.startActivity(
+                                Intent.createChooser(shareIntent, context.getString(R.string.port_monitor_share_chooser))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.onFailure {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("Crash & Recovery Summary", summary))
+                            Toast.makeText(context, context.getString(R.string.survival_report_copied), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    SearchActionTarget.RunRecoveryCheck -> {
+                        McpServerService.runRecoveryCheck(context)
+                        memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
+                        showSurvivalChecklist = true
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.port_monitor_run_check_toast),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    SearchActionTarget.SwitchBackupRelay -> {
+                        McpServerService.switchToBackupRelay(context)
+                        memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
+                        showSurvivalChecklist = true
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.failover_switch_backup_toast),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    SearchActionTarget.ExportPortsJson -> {
+                        val json = LocalPortMonitor.exportPortsJsonSafe(LocalPortMonitor.loadPorts(context))
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/json"
+                            putExtra(Intent.EXTRA_SUBJECT, "remote_mcp_ports_safe.json")
+                            putExtra(Intent.EXTRA_TEXT, json)
+                        }
+                        runCatching {
+                            context.startActivity(
+                                Intent.createChooser(shareIntent, context.getString(R.string.port_json_export_chooser))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.onFailure {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("Monitored Ports JSON", json))
+                            Toast.makeText(context, context.getString(R.string.port_json_export_copied), Toast.LENGTH_SHORT).show()
+                        }
                     }
                     SearchActionTarget.CopyEndpointUrl -> {
                         val endpoint = config.mcpEndpoint(stats.localIp, stats.liveTunnelUrl)
@@ -945,6 +1071,7 @@ private fun RemoteMcpAppShell(
                         autoRefreshEnabled = config.oauthSecurity.autoRotateExpiringTokens,
                         onToggleAutoRefresh = vm::toggleOAuthAutoRefresh,
                         onRefreshSession = vm::refreshOAuthSession,
+                        onExtendSession = vm::extendOAuthSession,
                         onReauthenticateClient = vm::reauthenticateOAuthClient,
                         onOpenSecuritySessions = vm::openSecuritySessionsTab,
                         onDismissAlert = vm::dismissOAuthTokenAlert,

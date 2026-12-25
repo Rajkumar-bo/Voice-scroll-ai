@@ -102,6 +102,7 @@ import com.example.mcp.WebSocketPingMonitor
 import com.example.mcp.WebSocketPingState
 import com.example.mcp.WorkspaceFileManager
 import com.example.security.OAuthManager
+import com.example.security.OAuthTokenLifecycleHelper
 import com.example.security.PiiPrivacyEngine
 import com.example.security.TokenVaultStatus
 import com.example.service.AccessibilityNodeInspector
@@ -499,6 +500,9 @@ class MainViewModel(
 
     private val _selectedTelemetryLogCategory = MutableStateFlow<TelemetryLogCategory?>(null)
     val selectedTelemetryLogCategory: StateFlow<TelemetryLogCategory?> = _selectedTelemetryLogCategory.asStateFlow()
+
+    private val _telemetryWarningsOnly = MutableStateFlow(false)
+    val telemetryWarningsOnly: StateFlow<Boolean> = _telemetryWarningsOnly.asStateFlow()
 
     private val _showGestureMacroRecorder = MutableStateFlow(false)
     val showGestureMacroRecorder: StateFlow<Boolean> = _showGestureMacroRecorder.asStateFlow()
@@ -1155,13 +1159,21 @@ class MainViewModel(
         _selectedDestination.value = previousTabDestination
     }
 
-    fun openTelemetryLogsScreen(initialCategory: TelemetryLogCategory? = null) {
+    fun openTelemetryLogsScreen(
+        initialCategory: TelemetryLogCategory? = null,
+        warningsOnly: Boolean = false
+    ) {
         val current = _selectedDestination.value
         if (!isSecondaryDestination(current)) {
             previousTabDestination = current
         }
         _selectedTelemetryLogCategory.value = initialCategory
+        _telemetryWarningsOnly.value = warningsOnly
         _selectedDestination.value = AppDestination.TELEMETRY_LOGS
+    }
+
+    fun setTelemetryWarningsOnly(enabled: Boolean) {
+        _telemetryWarningsOnly.value = enabled
     }
 
     fun selectTelemetryLogCategory(category: TelemetryLogCategory?) {
@@ -4301,6 +4313,36 @@ class MainViewModel(
         )
     }
 
+    fun extendOAuthSession(sessionId: String) {
+        OAuthManager.extendSessionById(sessionId).fold(
+            onSuccess = { updated ->
+                dismissedOAuthAlertKeys.update { keys ->
+                    keys.filterNot { it.startsWith("session_${sessionId}:") || it.startsWith("reauth_${updated.clientId}:") }.toSet()
+                }
+                val msg = "Extended token for ${updated.clientName} (${updated.tokenFingerprint}) without rotating key."
+                _securityFeedback.value = msg
+                _uiToastEvents.tryEmit(msg)
+                recomputeOAuthTokenAlerts()
+            },
+            onFailure = { err ->
+                val msg = err.localizedMessage ?: "Unable to extend token."
+                _securityFeedback.value = msg
+                _uiToastEvents.tryEmit(msg)
+                recomputeOAuthTokenAlerts()
+            }
+        )
+    }
+
+    fun extendNextExpiringOAuthSession() {
+        val target = OAuthTokenLifecycleHelper.selectTrackedSession(OAuthManager.getActiveSessions())
+        if (target == null) {
+            _uiToastEvents.tryEmit("No active OAuth sessions to extend.")
+            openSecuritySessionsTab()
+            return
+        }
+        extendOAuthSession(target.sessionId)
+    }
+
     fun reauthenticateOAuthClient(clientId: String, clientName: String) {
         OAuthManager.startManualReauthentication(clientId, clientName).fold(
             onSuccess = { msg ->
@@ -4397,7 +4439,7 @@ class MainViewModel(
         for (session in sessions) {
             val totalTtlMs = (session.expiresAtMs - session.grantedAtMs).coerceAtLeast(60_000L)
             val remainingMs = session.expiresAtMs - nowMs
-            val warningWindowMs = minOf(10L * 60_000L, maxOf(2L * 60_000L, (totalTtlMs * 20L) / 100L))
+            val warningWindowMs = OAuthTokenLifecycleHelper.preExpiryPromptWindowMs(totalTtlMs)
             val hasValidRefresh = !session.refreshToken.isNullOrBlank() &&
                 (nowMs - session.grantedAtMs) <= refreshMaxAgeMs
             val canReissue = registeredById[session.clientId]?.enabled == true

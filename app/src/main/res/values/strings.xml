@@ -1098,4 +1098,70 @@
     <string name="port_monitor_copy_url_toast">Copied http://127.0.0.1:%1$d</string>
     <string name="port_monitor_remove_desc">Remove port %1$d</string>
     <string name="port_monitor_recovery_note">Notification controls active while running: Reconnect, Copy URL, and Stop. Free RAM below 1.2 GB warns only without throttling background services.</string>
+
+    <!-- Background Port Auto-Restart, Error Log Deep Links & One-Tap Token Extend -->
+    <string name="port_monitor_auto_restart_label">Auto-restart via Termux</string>
+    <string name="port_monitor_restart_cmd_label">Restart command (Termux)</string>
+    <string name="port_monitor_restart_cmd_placeholder">e.g. cd ~/dsh &amp;&amp; npm start</string>
+    <string name="port_monitor_auto_badge">AUTO-HEAL</string>
+    <string name="notif_port_offline_title">Port :%1$d offline</string>
+    <string name="notif_port_offline_body">%1$s stopped on 127.0.0.1. Tap Restart or inspect Error Logs.</string>
+    <string name="notif_port_restarting_body">Auto-restarting via Termux bridge (%1$s)…</string>
+    <string name="notif_action_restart_port">Restart</string>
+    <string name="notif_action_error_logs">Error Logs</string>
+    <string name="notif_port_restart_toast">Sending restart for port :%1$d…</string>
+    <string name="notif_port_restart_missing_cmd">Set a Termux restart command in Survival Checklist first</string>
+    <string name="notif_oauth_expiring_title">Token expiring soon (%1$s)</string>
+    <string name="notif_oauth_expiring_body">%1$s expires in %2$s. Tap Extend to stay connected.</string>
+    <string name="notif_action_extend_token">Extend</string>
+    <string name="notif_oauth_extended_toast">Token extended for %1$s</string>
+    <string name="oauth_banner_action_extend">Extend</string>
+    <string name="global_search_error_logs_title">Filtered Error &amp; Warning Logs</string>
+    <string name="global_search_error_logs_sub">Jump straight to 502s, dropped tunnels, RAM warnings &amp; errors</string>
+    <string name="global_search_extend_token_title">Extend Expiring OAuth Token</string>
+    <string name="global_search_extend_token_sub">One-tap extension keeps the same token active longer</string>
+
+    <!-- 3-Strike Auto-Restart Pause, Recovery History & Share Summary -->
+    <string name="port_monitor_paused_badge">PAUSED %1$d/%2$d</string>
+    <string name="port_monitor_resume_btn">Resume</string>
+    <string name="port_monitor_resumed_toast">Auto-restart resumed for port :%1$d</string>
+    <string name="port_monitor_history_header">Recovery History (%1$d)</string>
+    <string name="port_monitor_history_clear">Clear</string>
+    <string name="port_monitor_share_summary">Share Summary</string>
+    <string name="port_monitor_share_chooser">Share Crash &amp; Recovery Summary</string>
+    <string name="notif_port_paused_title">Auto-restart paused (:%1$d)</string>
+    <string name="notif_port_paused_body">%1$s failed %2$d auto-restarts. Tap Restart to resume or check Error Logs.</string>
+    <string name="global_search_share_recovery_title">Share Crash &amp; Recovery Summary</string>
+    <string name="global_search_share_recovery_sub">Export RAM, tunnel, port states &amp; recent restart attempts</string>
+
+    <!-- Quick Termux Service Presets & Reboot/Network Recovery Checks -->
+    <string name="port_monitor_presets_label">Quick presets:</string>
+    <string name="port_monitor_preset_added">Added %1$s (:%2$d) — tap tune icon to enable auto-restart</string>
+    <string name="port_monitor_check_status_reboot">Reboot reset: %1$s (%2$d unpaused)</string>
+    <string name="port_monitor_check_status_network">Net check: %1$s • %2$s</string>
+    <string name="port_monitor_run_check_btn">Check Now</string>
+    <string name="port_monitor_run_check_toast">Running recovery check on tunnel &amp; local ports…</string>
+
+    <!-- Tunnel Auto-Failover, 5-Min Alert Cooldown & Safe Port JSON Backup -->
+    <string name="failover_status_line">Relay failover: %1$d/%2$d drops • %3$d switches</string>
+    <string name="failover_last_switch_line">Last switch: %1$s (%2$s → %3$s)</string>
+    <string name="failover_alert_cooldown_line">Alerts grouped (5 min cooldown • %1$ds left)</string>
+    <string name="failover_switch_backup_btn">Backup Relay</string>
+    <string name="failover_switch_backup_toast">Switching to next backup relay…</string>
+    <string name="port_json_export_btn">Export JSON</string>
+    <string name="port_json_import_btn">Import JSON</string>
+    <string name="port_json_export_chooser">Export Monitored Ports JSON</string>
+    <string name="port_json_export_copied">Safe port JSON copied (restart commands off)</string>
+    <string name="port_json_import_title">Import Monitored Ports JSON</string>
+    <string name="port_json_import_hint">Restart commands and auto-restart are always forced OFF on import for safety.</string>
+    <string name="port_json_import_field_label">Paste JSON backup</string>
+    <string name="port_json_import_pick_file">Pick File</string>
+    <string name="port_json_import_confirm">Import</string>
+    <string name="port_json_import_cancel">Cancel</string>
+    <string name="port_json_import_success">Imported %1$d port(s) (auto-restart off)</string>
+    <string name="port_json_import_success_disabled">Imported %1$d port(s) — disabled auto-restart on %2$d</string>
+    <string name="global_search_backup_relay_title">Switch to Backup Tunnel Relay</string>
+    <string name="global_search_backup_relay_sub">Rotate to the next splash-free relay (auto-switches after 3 drops)</string>
+    <string name="global_search_export_ports_title">Export Monitored Ports JSON</string>
+    <string name="global_search_export_ports_sub">Portable backup with Termux restart commands turned off</string>
 </resources>

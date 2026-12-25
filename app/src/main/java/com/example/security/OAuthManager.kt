@@ -508,6 +508,43 @@ object OAuthManager {
     }
 
     /**
+     * One-tap session extension that pushes expiresAtMs forward without changing the
+     * existing access/refresh token strings, keeping connected AI clients running smoothly.
+     */
+    fun extendSessionById(
+        sessionId: String,
+        extendMinutes: Long? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): Result<OAuthAuthorizedClient> {
+        val existing = activeTokens.values.firstOrNull { it.sessionId == sessionId }
+            ?: return Result.failure(IllegalArgumentException("OAuth session is no longer active."))
+        val policy = AppStateRegistry.config.value.oauthSecurity
+        val registered = registeredClients[existing.clientId]
+        if (registered != null && !registered.enabled) {
+            revokeClient(existing.clientId)
+            return Result.failure(SecurityException("OAuth client is disabled."))
+        }
+        val refreshMaxAgeMs = policy.refreshTokenTtlDays.toLong() * 24L * 60L * 60_000L
+        if (!existing.refreshToken.isNullOrBlank() && nowMs - existing.grantedAtMs > refreshMaxAgeMs) {
+            return Result.failure(IllegalStateException("Refresh token expired. Please re-authenticate manually."))
+        }
+        val extensionMs = ((extendMinutes ?: maxOf(60L, policy.accessTokenTtlMinutes.toLong()))
+            .coerceIn(15L, 24L * 60L)) * 60_000L
+        val baseMs = maxOf(existing.expiresAtMs, nowMs)
+        val maxExpiresAtMs = if (!existing.refreshToken.isNullOrBlank()) {
+            existing.grantedAtMs + refreshMaxAgeMs
+        } else {
+            baseMs + extensionMs
+        }
+        val nextExpiresAtMs = minOf(baseMs + extensionMs, maxOf(maxExpiresAtMs, baseMs))
+        val updated = existing.copy(expiresAtMs = nextExpiresAtMs)
+        activeTokens[updated.accessToken] = updated
+        clearReauthNotice(updated.clientId)
+        syncAuthorizedToUi()
+        return Result.success(updated)
+    }
+
+    /**
      * Rotates an active OAuth 2.1 session token pair immediately (revoking the old access token
      * and optionally rotating the refresh token per policy).
      */
