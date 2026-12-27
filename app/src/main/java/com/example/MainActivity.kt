@@ -124,6 +124,8 @@ import com.example.mcp.DownloadsBridgeHelper
 import com.example.mcp.OpenDownloadsFilesContract
 import com.example.mcp.OpenSafeDownloadsFolderContract
 import com.example.mcp.TermuxBridgeClient
+import com.example.automation.ClaudeWebConnectorAutomator
+import com.example.automation.GeminiWebConnectorAutomator
 import com.example.service.HealthAlertAction
 import com.example.service.LocalPortMonitor
 import com.example.service.McpServerService
@@ -641,6 +643,7 @@ private fun RemoteMcpAppShell(
                 vm.refreshTermuxBridgeOnResume()
                 vm.refreshShizukuStatus()
                 vm.refreshVoiceRecognitionCapabilities()
+                vm.autoResumeImportantFunctionsIfNeeded()
                 memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
             }
         }
@@ -913,6 +916,50 @@ private fun RemoteMcpAppShell(
                         openImportPortsOnShow = true
                         showSurvivalChecklist = true
                     }
+                    SearchActionTarget.SnoozeAlertsOneHour -> {
+                        com.example.service.TunnelFailoverController.snoozeAlertsFor(context)
+                        memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
+                        showSurvivalChecklist = true
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.alerts_snoozed_toast),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    SearchActionTarget.ReturnPrimaryRelay -> {
+                        McpServerService.returnToPrimaryRelay(context)
+                        memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
+                        showSurvivalChecklist = true
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.failover_return_primary_toast),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    SearchActionTarget.AutoConnectGeminiWeb -> {
+                        showGlobalSearch = false
+                        Toast.makeText(context, R.string.gemini_auto_connect_starting, Toast.LENGTH_SHORT).show()
+                        GeminiWebConnectorAutomator.launchAutoConnect(context, config, stats) { res ->
+                            val toastText = if (res.success) {
+                                context.getString(R.string.gemini_auto_connect_success_toast)
+                            } else {
+                                res.message
+                            }
+                            Toast.makeText(context, toastText, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    SearchActionTarget.AutoConnectClaudeWeb -> {
+                        showGlobalSearch = false
+                        Toast.makeText(context, R.string.claude_auto_connect_starting, Toast.LENGTH_SHORT).show()
+                        ClaudeWebConnectorAutomator.launchAutoConnect(context, config, stats) { res ->
+                            val toastText = if (res.success) {
+                                context.getString(R.string.claude_auto_connect_success_toast)
+                            } else {
+                                res.message
+                            }
+                            Toast.makeText(context, toastText, Toast.LENGTH_LONG).show()
+                        }
+                    }
                     SearchActionTarget.CopyEndpointUrl -> {
                         val endpoint = config.mcpEndpoint(stats.localIp, stats.liveTunnelUrl)
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -1122,6 +1169,10 @@ private fun RemoteMcpAppShell(
                                     onToggleVoiceListening = ::handleToggleVoiceListening,
                                     onImportGestureMacrosJson = {
                                         importMacroJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                    },
+                                    onOpenSurvivalChecklist = {
+                                        memorySnapshot = RuntimeHealthEvaluator.readMemorySnapshot(context)
+                                        showSurvivalChecklist = true
                                     }
                                 )
 

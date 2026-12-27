@@ -1175,4 +1175,52 @@
     <string name="port_json_import_mode_replace">Replace all</string>
     <string name="port_json_import_merged_toast">Merged %1$d new port(s) (%2$d total, auto-restart off)</string>
     <string name="port_json_import_merged_disabled_toast">Merged %1$d new port(s) — disabled auto-restart on %2$d</string>
+
+    <!-- Alert Snooze (1h), Stats Reset, Live 15s Refresh & Return to Primary -->
+    <string name="alerts_snooze_1h_btn">Mute 1h</string>
+    <string name="alerts_unmute_btn">Unmute</string>
+    <string name="alerts_snoozed_line">Alerts muted for %1$dm %2$ds</string>
+    <string name="alerts_snoozed_toast">Background port &amp; tunnel alerts muted for 1 hour</string>
+    <string name="alerts_unmuted_toast">Background alerts unmuted</string>
+    <string name="port_stats_reset_btn">Reset Stats</string>
+    <string name="port_stats_reset_toast">Cleared monitored port uptime stats</string>
+    <string name="port_monitor_live_refresh_badge">LIVE 15s</string>
+    <string name="failover_return_primary_btn">Return to Primary</string>
+    <string name="failover_return_primary_toast">Returning to Pinggy Primary relay…</string>
+
+    <!-- Port Reorder, Edit Label/Notes, Health Path, Restart Now, Interval Picker & Dashboard Pill -->
+    <string name="port_monitor_interval_label">Bg check:</string>
+    <string name="port_monitor_interval_toast">Background port check set to %1$s</string>
+    <string name="port_monitor_move_up_desc">Move port %1$d up</string>
+    <string name="port_monitor_move_down_desc">Move port %1$d down</string>
+    <string name="port_monitor_edit_label">Label</string>
+    <string name="port_monitor_health_path_label">Health path (optional)</string>
+    <string name="port_monitor_health_path_placeholder">/health</string>
+    <string name="port_monitor_notes_label">Notes (optional)</string>
+    <string name="port_monitor_notes_placeholder">e.g. Start Termux first</string>
+    <string name="port_monitor_restart_now_btn">Restart Now</string>
+    <string name="port_monitor_restart_now_toast">Restarting port :%1$d via Termux…</string>
+    <string name="dashboard_ports_pill_title">Local Ports (127.0.0.1)</string>
+    <string name="dashboard_ports_pill_counts">%1$d/%2$d online</string>
+    <string name="dashboard_ports_pill_unchecked">%1$d configured • Tap to check</string>
+    <string name="dashboard_ports_pill_paused">%1$d paused</string>
+    <string name="dashboard_ports_pill_meta">Bg check: %1$s</string>
+    <string name="dashboard_ports_pill_open">Manage</string>
+    <string name="dashboard_ports_order_hint">Drag ≡ or tap ↑ ↓ to prioritize recovery order</string>
+    <string name="dashboard_port_drag_desc">Drag to reorder port %1$d</string>
+    <string name="dashboard_port_empty">No monitored ports — tap Manage to add one</string>
+
+    <!-- Gemini Web MCP Auto-Connector Automation -->
+    <string name="gemini_auto_connect_btn">Auto-Connect Gemini Web</string>
+    <string name="gemini_auto_connect_subtitle">Opens Gemini, deletes old connector, pastes live HTTPS MCP URL &amp; grants all permissions</string>
+    <string name="gemini_auto_connect_running_badge">AUTO-CONNECTING</string>
+    <string name="gemini_auto_connect_success_toast">Gemini Web connected with all permissions granted!</string>
+    <string name="gemini_auto_connect_a11y_missing_toast">Enable Remote MCP Control in Accessibility Settings to auto-connect Gemini Web</string>
+    <string name="gemini_auto_connect_starting">Starting Gemini Web automator…</string>
+
+    <!-- Claude.ai Custom Connector Auto-Connector Automation -->
+    <string name="claude_auto_connect_btn">Auto-Connect Claude.ai</string>
+    <string name="claude_auto_connect_subtitle">Opens Claude custom connectors modal, deletes old entry, pastes HTTPS MCP URL &amp; grants access</string>
+    <string name="claude_auto_connect_success_toast">Claude.ai connected with all permissions granted!</string>
+    <string name="claude_auto_connect_starting">Starting Claude.ai automator…</string>
 </resources>

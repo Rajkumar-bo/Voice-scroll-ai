@@ -103,6 +103,7 @@ import com.example.data.GestureMacro
 import com.example.data.GestureMacroPlaybackState
 import com.example.data.GestureMacroRunRecord
 import com.example.data.GlassmorphismStyle
+import com.example.data.MonitoredPortsLiveSummary
 import com.example.data.OAuthAuthorizedClient
 import com.example.data.OAuthPendingApproval
 import com.example.data.ServerConfig
@@ -122,6 +123,7 @@ import com.example.mcp.WebSocketPingState
 import com.example.service.GestureVisualEvent
 import com.example.service.GestureVisualType
 import com.example.service.IndexedUiNode
+import com.example.service.LocalPortMonitor
 import com.example.service.ScreenSnapshot
 import com.example.service.FloatingHolographicHudService
 import com.example.service.VoiceMacroUiState
@@ -129,8 +131,10 @@ import com.example.security.OAuthTokenLifecycleHelper
 import com.example.shizuku.ShizukuBridgeState
 import com.example.ui.components.Accessibility3DActionGrid
 import com.example.ui.components.AutonomousWorkflowCard
+import com.example.ui.components.DashboardMonitoredPortsCard
 import com.example.ui.components.DeviceScreenPreviewCard
 import com.example.ui.components.Emoji3DAnimated
+import com.example.ui.components.Emoji3DReactionDock
 import com.example.ui.components.Floating3DDepthCard
 import com.example.ui.components.GestureMacroStudioCard
 import com.example.ui.components.Hero3DMotionShowcaseCard
@@ -333,6 +337,8 @@ fun ControlDashboardScreen(
     onRotateOAuthSession: (String) -> Unit = {},
     onTriggerExpiringTokenPreview: () -> Unit = {},
     onOpenSecuritySessions: () -> Unit = {},
+    monitoredPortsSummary: MonitoredPortsLiveSummary = MonitoredPortsLiveSummary(),
+    onOpenSurvivalChecklist: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -450,6 +456,22 @@ fun ControlDashboardScreen(
                 }
             }
 
+            item(key = "emoji_3d_reaction_dock") {
+                Emoji3DReactionDock(
+                    onEmojiSelected = { selected ->
+                        when (selected.id) {
+                            "robot", "bolt" -> onOpenPlaybookFlowchart()
+                            "shield" -> onOpenSecuritySessions()
+                            "tunnel" -> onOpenConnectTab()
+                            "ports" -> onOpenSurvivalChecklist()
+                            "rocket" -> onOpenUpdatesSection()
+                            "spatial" -> onOpenSpatial3DDashboard()
+                            "spark" -> onOpenAccessibilityVisualizer()
+                        }
+                    }
+                )
+            }
+
             item(key = "account_status_bar") {
                 AccountStatusBar(
                     isSignedIn = isSignedIn,
@@ -520,6 +542,13 @@ fun ControlDashboardScreen(
 
             item(key = "metrics_strip") {
                 MetricsStrip(stats = stats, config = config)
+            }
+
+            item(key = "live_monitored_ports_pill") {
+                DashboardMonitoredPortsCard(
+                    monitoredPortsSummary = monitoredPortsSummary,
+                    onOpenSurvivalChecklist = onOpenSurvivalChecklist
+                )
             }
 
             item(key = "oauth_token_countdown") {

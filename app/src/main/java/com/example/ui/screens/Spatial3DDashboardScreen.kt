@@ -67,9 +67,11 @@ import com.example.service.AccessibilityTelemetry
 import com.example.service.FloatingHolographicHudService
 import com.example.ui.components.Accessibility3DActionGrid
 import com.example.ui.components.Emoji3DAnimated
+import com.example.ui.components.Emoji3DReactionDock
 import com.example.ui.components.Floating3DServerStatusNode
 import com.example.ui.components.Icon3DAnimated
 import com.example.ui.components.McpCore3DOrb
+import com.example.ui.components.Spatial3DImageGalleryCard
 import com.example.ui.components.Stereoscopic3DDepthCard
 import com.example.ui.components.Text3DAnimated
 import com.example.ui.components.Volumetric3DBarChart
@@ -411,6 +413,26 @@ fun Spatial3DDashboardScreen(
                         }
                     }
                 }
+            }
+
+            // 2b. Interactive 3D Rendered Images Stage & 3D Emoji Dock
+            item(key = "spatial_3d_image_gallery") {
+                Spatial3DImageGalleryCard()
+            }
+
+            item(key = "spatial_3d_emoji_dock") {
+                Emoji3DReactionDock(
+                    title = "3D Spatial Emoji Controls",
+                    onEmojiSelected = { selected ->
+                        when (selected.id) {
+                            "robot", "bolt" -> onOpenPlaybookFlowchart()
+                            "rocket" -> onTriggerHotSync()
+                            "spark" -> onOpenVisualizer()
+                            "ports" -> onScanLiveScreen()
+                            "tunnel" -> onOpenUpdatesSection()
+                        }
+                    }
+                )
             }
 
             // 3. Rotating Volumetric Telemetry Bar Chart (360° draggable)

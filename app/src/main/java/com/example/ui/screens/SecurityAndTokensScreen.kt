@@ -84,8 +84,11 @@ import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
 import com.example.security.TokenVaultStatus
 import com.example.ui.components.AnimatedContent3D
+import com.example.ui.components.Emoji3DAnimated
+import com.example.ui.components.Media3DAnimatedFrame
 import com.example.ui.components.OAuthTokenCountdownCard
 import com.example.ui.components.SecurityShield3DPrism
+import com.example.ui.components.Text3DAnimated
 import com.example.ui.components.floating3D
 import com.example.ui.components.press3D
 import com.example.ui.theme.MonoFontFamily
@@ -386,10 +389,12 @@ private fun SecurityScreenTopHeader(
                     .floating3D(amplitudeDp = 2.5.dp, maxRotationDeg = 5f)
             )
             Column(modifier = Modifier.weight(1f)) {
-                Text(
+                Text3DAnimated(
                     text = "Security & Token Vault",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    layers = 2,
+                    depthStepDp = 0.8.dp
                 )
                 Text(
                     text = "${config.authMode.label} • $clientCount clients • $sessionCount sessions" +
@@ -487,6 +492,62 @@ private fun ClientsAndCredentialsTab(
                     plainSecret = oneTimeSecret.third,
                     onDismiss = onDismissOneTimeSecret
                 )
+            }
+        }
+
+        // 3D Crystal Shield Vault Visual Banner
+        item(key = "security_3d_vault_banner") {
+            val shieldAccent = if (config.oauthSecurity.requirePkceS256) {
+                MaterialTheme.colorScheme.secondary
+            } else {
+                MaterialTheme.colorScheme.primary
+            }
+            Media3DAnimatedFrame(
+                drawableResId = R.drawable.img_3d_media_shield,
+                contentDescription = "3D crystal OAuth security shield",
+                height = 114.dp,
+                cornerRadius = 18.dp,
+                accentColor = shieldAccent,
+                secondaryColor = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.testTag("security_3d_vault_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text3DAnimated(
+                            text = "Zero-Trust 3D Vault",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = androidx.compose.ui.graphics.Color.White,
+                            depthColor = shieldAccent.copy(alpha = 0.7f),
+                            layers = 2,
+                            depthStepDp = 0.9.dp
+                        )
+                        Text(
+                            text = "${registeredClients.size} OAuth Clients • ${activeSessions.size} Active Sessions",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 11.sp,
+                            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.88f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Emoji3DAnimated(
+                        emoji = "🛡️",
+                        size = 34.dp,
+                        fontSize = 17.sp,
+                        accentColor = shieldAccent,
+                        showOrbitGlow = config.oauthSecurity.requirePkceS256
+                    )
+                }
             }
         }
 

@@ -73,6 +73,9 @@ object ServerPersistenceHelper {
         }
     }
 
+    fun wasExplicitlyStoppedByUser(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_USER_EXPLICITLY_STOPPED, false)
+
     fun setServerSessionActive(context: Context, active: Boolean) {
         prefs(context).edit()
             .putBoolean(KEY_SERVER_SESSION_ACTIVE, active)
@@ -101,7 +104,7 @@ object ServerPersistenceHelper {
         prefs(context).getBoolean(KEY_START_ON_BOOT, true)
 
     fun isContinuousAccessibilityEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_CONTINUOUS_ACCESSIBILITY, false)
+        prefs(context).getBoolean(KEY_CONTINUOUS_ACCESSIBILITY, true)
 
     fun shouldAutoStartOnBoot(context: Context): Boolean {
         val p = prefs(context)
@@ -110,14 +113,14 @@ object ServerPersistenceHelper {
             p.getBoolean(KEY_START_ON_BOOT, true)
         val activeSession = p.getBoolean(KEY_SERVER_SESSION_ACTIVE, false) &&
             p.getBoolean(KEY_START_ON_BOOT, true)
-        val a11yGuard = p.getBoolean(KEY_CONTINUOUS_ACCESSIBILITY, false)
+        val a11yGuard = p.getBoolean(KEY_CONTINUOUS_ACCESSIBILITY, true)
         return serverBoot || activeSession || a11yGuard
     }
 
     fun shouldKeepAlive(context: Context): Boolean {
         val p = prefs(context)
         val keepAliveRequested = p.getBoolean(KEY_CONTINUOUS_ENABLED, true) ||
-            p.getBoolean(KEY_CONTINUOUS_ACCESSIBILITY, false) ||
+            p.getBoolean(KEY_CONTINUOUS_ACCESSIBILITY, true) ||
             p.getBoolean(KEY_TUNNEL_SESSION_ACTIVE, false) ||
             p.getBoolean(KEY_SERVER_SESSION_ACTIVE, false)
         return keepAliveRequested && !p.getBoolean(KEY_USER_EXPLICITLY_STOPPED, false)

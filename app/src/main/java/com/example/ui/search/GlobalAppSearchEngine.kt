@@ -58,6 +58,10 @@ sealed interface SearchActionTarget {
     data object SwitchBackupRelay : SearchActionTarget
     data object ExportPortsJson : SearchActionTarget
     data object ImportPortsJson : SearchActionTarget
+    data object SnoozeAlertsOneHour : SearchActionTarget
+    data object ReturnPrimaryRelay : SearchActionTarget
+    data object AutoConnectGeminiWeb : SearchActionTarget
+    data object AutoConnectClaudeWeb : SearchActionTarget
 }
 
 data class GlobalSearchItem(
@@ -313,6 +317,26 @@ object GlobalAppSearchEngine {
                 keywords = "copy url endpoint mcp link paste claude gemini chatgpt"
             ),
             GlobalSearchItem(
+                id = "action_auto_connect_gemini",
+                category = SearchCategory.ACTIONS,
+                title = "Auto-Connect Gemini Web",
+                subtitle = "Open Gemini, delete stale connector, paste HTTPS MCP URL & allow all permissions",
+                emoji = "✨",
+                badge = "AUTO",
+                target = SearchActionTarget.AutoConnectGeminiWeb,
+                keywords = "gemini web auto connect mcp connector clean delete permissions"
+            ),
+            GlobalSearchItem(
+                id = "action_auto_connect_claude",
+                category = SearchCategory.ACTIONS,
+                title = "Auto-Connect Claude.ai",
+                subtitle = "Open Claude.ai custom connectors modal, delete stale entry, paste HTTPS MCP URL",
+                emoji = "🧠",
+                badge = "AUTO",
+                target = SearchActionTarget.AutoConnectClaudeWeb,
+                keywords = "claude.ai auto connect mcp connector clean delete permissions"
+            ),
+            GlobalSearchItem(
                 id = "action_check_updates",
                 category = SearchCategory.ACTIONS,
                 title = "Check for App Updates Now",
@@ -401,6 +425,26 @@ object GlobalAppSearchEngine {
                 badge = "RESTORE",
                 target = SearchActionTarget.ImportPortsJson,
                 keywords = "import restore merge replace json monitored ports backup 3080 safe"
+            ),
+            GlobalSearchItem(
+                id = "action_snooze_alerts_1h",
+                category = SearchCategory.ACTIONS,
+                title = "Mute Alerts for 1 Hour",
+                subtitle = "Temporarily silence background port and tunnel drop notifications",
+                emoji = "🔕",
+                badge = "SNOOZE",
+                target = SearchActionTarget.SnoozeAlertsOneHour,
+                keywords = "mute snooze silence pause alerts notifications 1 hour termux"
+            ),
+            GlobalSearchItem(
+                id = "action_return_primary_relay",
+                category = SearchCategory.ACTIONS,
+                title = "Return to Primary Tunnel Relay",
+                subtitle = "Reset failover pin back to Pinggy Primary (443)",
+                emoji = "↩️",
+                badge = "PRIMARY",
+                target = SearchActionTarget.ReturnPrimaryRelay,
+                keywords = "return primary pinggy reset failover relay backup serveo"
             ),
             GlobalSearchItem(
                 id = "action_record_macro",

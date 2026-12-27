@@ -13,10 +13,14 @@ data class RelayFailoverState(
     val totalSwitches: Int = 0,
     val lastGroupedAlertAtMs: Long? = null,
     val failedRelaysInCycle: Set<String> = emptySet(),
-    val activeBackupRelay: String = ""
+    val activeBackupRelay: String = "",
+    val snoozedUntilMs: Long? = null
 ) {
     val isUsingServeoFallback: Boolean
         get() = activeBackupRelay.contains("serveo", ignoreCase = true)
+
+    fun isSnoozed(nowMs: Long = System.currentTimeMillis()): Boolean =
+        snoozedUntilMs != null && snoozedUntilMs > nowMs
 }
 
 /**
@@ -36,9 +40,11 @@ object TunnelFailoverController {
     private const val KEY_LAST_GROUPED_ALERT_MS = "last_grouped_alert_ms"
     private const val KEY_FAILED_RELAYS_CYCLE = "failed_relays_cycle"
     private const val KEY_ACTIVE_BACKUP_RELAY = "active_backup_relay"
+    private const val KEY_SNOOZED_UNTIL_MS = "alerts_snoozed_until_ms"
 
     const val DROP_THRESHOLD_BEFORE_SWITCH = 3
     const val ALERT_COOLDOWN_MS = 5 * 60_000L
+    const val DEFAULT_SNOOZE_MS = 60 * 60_000L
 
     val FALLBACK_SERVEO_RELAY = "https://serveo.net"
 
@@ -186,8 +192,46 @@ object TunnelFailoverController {
             totalSwitches = prefs.getInt(KEY_TOTAL_SWITCHES, 0).coerceAtLeast(0),
             lastGroupedAlertAtMs = prefs.getLong(KEY_LAST_GROUPED_ALERT_MS, 0L).takeIf { it > 0L },
             failedRelaysInCycle = failedSet,
-            activeBackupRelay = prefs.getString(KEY_ACTIVE_BACKUP_RELAY, "").orEmpty()
+            activeBackupRelay = prefs.getString(KEY_ACTIVE_BACKUP_RELAY, "").orEmpty(),
+            snoozedUntilMs = prefs.getLong(KEY_SNOOZED_UNTIL_MS, 0L).takeIf { it > 0L }
         )
+    }
+
+    fun remainingSnoozeSeconds(
+        snoozedUntilMs: Long?,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        if (snoozedUntilMs == null || snoozedUntilMs <= nowMs) return 0L
+        return ((snoozedUntilMs - nowMs) + 999L) / 1_000L
+    }
+
+    fun snoozeAlertsFor(
+        context: Context,
+        durationMs: Long = DEFAULT_SNOOZE_MS,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        val untilMs = nowMs + durationMs.coerceAtLeast(60_000L)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_SNOOZED_UNTIL_MS, untilMs)
+            .apply()
+        return untilMs
+    }
+
+    fun clearAlertSnooze(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_SNOOZED_UNTIL_MS)
+            .apply()
+    }
+
+    fun isAlertsSnoozed(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val until = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_SNOOZED_UNTIL_MS, 0L)
+        return until > nowMs
     }
 
     /**
@@ -213,6 +257,35 @@ object TunnelFailoverController {
             editor.putString(KEY_ACTIVE_BACKUP_RELAY, normalizeRelayHost(connectedRelayHost))
         }
         editor.apply()
+    }
+
+    /**
+     * Resets failover state back to the primary Pinggy relay on explicit user request.
+     */
+    fun resetToPrimaryRelay(
+        context: Context,
+        fromRelay: String,
+        reason: String = "Manual return to primary relay",
+        nowMs: Long = System.currentTimeMillis()
+    ): RelayFailoverState {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val primary = RELIABLE_RELAY_ORDER.first()
+        val normFrom = normalizeRelayHost(fromRelay)
+        val changed = !normFrom.equals(primary, ignoreCase = true)
+        val total = prefs.getInt(KEY_TOTAL_SWITCHES, 0).coerceAtLeast(0) + if (changed) 1 else 0
+        val editor = prefs.edit()
+            .putInt(KEY_CONSECUTIVE_DROPS, 0)
+            .remove(KEY_FAILED_RELAYS_CYCLE)
+            .putString(KEY_ACTIVE_BACKUP_RELAY, primary)
+        if (changed) {
+            editor.putLong(KEY_LAST_SWITCH_MS, nowMs)
+            editor.putString(KEY_FROM_RELAY, labelForRelay(normFrom))
+            editor.putString(KEY_TO_RELAY, labelForRelay(primary))
+            editor.putString(KEY_SWITCH_REASON, reason.take(120))
+            editor.putInt(KEY_TOTAL_SWITCHES, total)
+        }
+        editor.apply()
+        return loadState(context)
     }
 
     fun recordSwitch(
@@ -258,7 +331,10 @@ object TunnelFailoverController {
         context: Context,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
-        val last = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val snoozedUntil = prefs.getLong(KEY_SNOOZED_UNTIL_MS, 0L)
+        if (snoozedUntil > nowMs) return false
+        val last = prefs
             .getLong(KEY_LAST_GROUPED_ALERT_MS, 0L)
             .takeIf { it > 0L }
         return canPostGroupedAlert(last, nowMs)

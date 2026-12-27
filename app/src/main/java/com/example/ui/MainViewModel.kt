@@ -55,6 +55,7 @@ import com.example.data.MacroBackoffStrategy
 import com.example.data.MacroLatencyThresholdDefaults
 import com.example.data.MacroRetryDefaults
 import com.example.data.MacroRetryPolicyConfig
+import com.example.data.MonitoredPortsLiveSummary
 import com.example.data.MountedPhoneFile
 import com.example.data.MountedPhoneFolder
 import com.example.data.NetworkLatencyTelemetry
@@ -117,9 +118,11 @@ import com.example.service.GestureVisualEvent
 import com.example.service.GestureVisualStatus
 import com.example.service.GestureVisualType
 import com.example.service.IndexedUiNode
+import com.example.service.LocalPortMonitor
 import com.example.service.VoiceMacroRecognizer
 import com.example.service.VoiceMacroUiState
 import com.example.service.McpServerService
+import com.example.service.PortProbeState
 import com.example.service.RemoteControlAccessibilityService
 import com.example.service.RemoteNotificationListenerService
 import com.example.service.ScreenSnapshot
@@ -620,13 +623,12 @@ class MainViewModel(
                     )
                 }
                 TermuxBridgeClient.checkHealth(appContext, loaded.termuxBridge)
+                refreshMonitoredPortsSummaryNow()
             }
             if (isSignedIn) {
                 syncProfileToCloud(loaded)
             }
-            if (loaded.autoCheckUpdatesOnLaunch &&
-                (loaded.githubUpdateRepo.isNotBlank() || BuildConfig.DEFAULT_GITHUB_REPO.isNotBlank())
-            ) {
+            if (loaded.autoCheckUpdatesOnLaunch) {
                 setContinuousUpdateChecking(true)
             }
             LiveAppHotSyncEngine.initialize(appContext)
@@ -2815,6 +2817,72 @@ class MainViewModel(
         val status = AppStateRegistry.termuxBridgeStatus.value
         if (status.autoMonitorEnabled && config.value.termuxBridge.enabled) {
             checkTermuxBridgeStatus()
+        }
+    }
+
+    fun autoResumeImportantFunctionsIfNeeded() {
+        val cfg = config.value
+        if (!ServerPersistenceHelper.wasExplicitlyStoppedByUser(appContext)) {
+            if ((cfg.autoStartTunnelOnLaunch || cfg.continuousServerEnabled || cfg.continuousAccessibilityEnabled) &&
+                !runtimeStats.value.isRunning
+            ) {
+                McpServerService.start(appContext)
+                if (cfg.autoStartTunnelOnLaunch && cfg.isManagedOnDeviceTunnel()) {
+                    val st = runtimeStats.value
+                    val liveHttps = st.liveTunnelUrl.trim().startsWith("https://")
+                    if (st.tunnelStatus != TunnelStatus.CONNECTED || !liveHttps) {
+                        McpServerService.startTunnel(appContext)
+                    }
+                }
+            }
+        }
+        if (cfg.autoCheckUpdatesOnLaunch && continuousUpdateJob?.isActive != true) {
+            setContinuousUpdateChecking(true)
+        }
+        val lastPortCheckMs = AppStateRegistry.monitoredPortsSummary.value.lastCheckedAtMs ?: 0L
+        if (System.currentTimeMillis() - lastPortCheckMs >= 5_000L) {
+            viewModelScope.launch(Dispatchers.IO) {
+                refreshMonitoredPortsSummaryNow()
+            }
+        }
+    }
+
+    private suspend fun refreshMonitoredPortsSummaryNow() {
+        runCatching {
+            val ports = LocalPortMonitor.loadPorts(appContext)
+            val intervalMs = LocalPortMonitor.loadMonitorIntervalMs(appContext)
+            if (ports.isEmpty()) {
+                AppStateRegistry.updateMonitoredPortsSummary(
+                    MonitoredPortsLiveSummary(
+                        totalPorts = 0,
+                        onlinePorts = 0,
+                        offlinePorts = 0,
+                        pausedPorts = 0,
+                        intervalMs = intervalMs,
+                        lastCheckedAtMs = System.currentTimeMillis()
+                    )
+                )
+                return
+            }
+            val results = LocalPortMonitor.probeAll(ports, connectTimeoutMs = 700, readTimeoutMs = 900)
+            LocalPortMonitor.recordProbeStats(appContext, results)
+            results.filter { it.state != PortProbeState.OFFLINE }.forEach { online ->
+                LocalPortMonitor.markPortOnline(appContext, online.entry.port)
+            }
+            val failureStates = LocalPortMonitor.loadFailureStates(appContext)
+            val onlineCount = results.count { it.state != PortProbeState.OFFLINE }
+            val pausedCount = ports.count { failureStates[it.port]?.isPaused == true }
+            val offlineCount = (ports.size - onlineCount).coerceAtLeast(0)
+            AppStateRegistry.updateMonitoredPortsSummary(
+                MonitoredPortsLiveSummary(
+                    totalPorts = ports.size,
+                    onlinePorts = onlineCount,
+                    offlinePorts = offlineCount,
+                    pausedPorts = pausedCount,
+                    intervalMs = intervalMs,
+                    lastCheckedAtMs = System.currentTimeMillis()
+                )
+            )
         }
     }
 

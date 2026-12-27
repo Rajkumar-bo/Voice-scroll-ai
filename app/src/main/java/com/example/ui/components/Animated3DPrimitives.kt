@@ -12,7 +12,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -61,7 +60,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -306,6 +304,7 @@ fun Emoji3DAnimated(
     fontSize: TextUnit = 18.sp,
     accentColor: Color = MaterialTheme.colorScheme.primary,
     phaseOffset: Float = 0f,
+    showOrbitGlow: Boolean = false,
     onClick: (() -> Unit)? = null
 ) {
     val tilt = LocalTilt3D.current
@@ -404,23 +403,49 @@ fun Emoji3DAnimated(
                 drawRoundRect(
                     brush = Brush.linearGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.48f),
-                            accentColor.copy(alpha = 0.52f),
+                            Color.White.copy(alpha = if (showOrbitGlow) 0.78f else 0.48f),
+                            accentColor.copy(alpha = if (showOrbitGlow) 0.85f else 0.52f),
                             Color.Transparent
                         )
                     ),
                     cornerRadius = cr,
-                    style = Stroke(width = 1.dp.toPx())
+                    style = Stroke(width = if (showOrbitGlow) 1.5.dp.toPx() else 1.dp.toPx())
                 )
+
+                // Ambient volumetric aura halo when highlighted
+                if (showOrbitGlow) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = 0.28f),
+                                Color.Transparent
+                            )
+                        ),
+                        radius = this.size.maxDimension * 0.72f,
+                        center = Offset(this.size.width / 2f, this.size.height / 2f)
+                    )
+                }
             },
         contentAlignment = Alignment.Center
     ) {
+        // Subtle extruded shadow behind emoji character for extra depth
+        Text(
+            text = emoji,
+            fontSize = fontSize,
+            modifier = Modifier
+                .clearAndSetSemantics { }
+                .graphicsLayer {
+                    alpha = 0.28f
+                    translationX = 1.1.dp.toPx() - tilt.roll * 1.1.dp.toPx()
+                    translationY = 1.8.dp.toPx() + tilt.pitch * 1.1.dp.toPx()
+                }
+        )
         Text(
             text = emoji,
             fontSize = fontSize,
             modifier = Modifier.graphicsLayer {
-                translationX = tilt.roll * 1.4.dp.toPx()
-                translationY = -tilt.pitch * 1.4.dp.toPx()
+                translationX = tilt.roll * 1.5.dp.toPx()
+                translationY = -tilt.pitch * 1.5.dp.toPx()
             }
         )
     }
@@ -532,8 +557,8 @@ fun Media3DAnimatedFrame(
             }
     ) {
         // Parallax 3D animated image plane (video-like looping Ken Burns motion)
-        Image(
-            painter = painterResource(id = drawableResId),
+        Spatial3DRasterImage(
+            drawableResId = drawableResId,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -637,6 +662,30 @@ fun Hero3DMotionShowcaseCard(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Mini 3D rendered Emoji Squad orb
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .press3D(pressScale = 0.9f)
+                            .clickable(onClick = onOpenVisualizer)
+                            .drawWithContent {
+                                drawContent()
+                                drawCircle(
+                                    color = tertiary.copy(alpha = 0.85f),
+                                    style = Stroke(width = 1.5.dp.toPx())
+                                )
+                            }
+                            .testTag("showcase_3d_squad_orb")
+                    ) {
+                        Spatial3DRasterImage(
+                            drawableResId = R.drawable.img_3d_emoji_squad,
+                            contentDescription = "Open 3D Spatial Visualizer",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                     // Mini 3D rendered Robot avatar orb
                     Box(
                         modifier = Modifier
@@ -654,8 +703,8 @@ fun Hero3DMotionShowcaseCard(
                             }
                             .testTag("showcase_3d_robot_orb")
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_3d_emoji_robot),
+                        Spatial3DRasterImage(
+                            drawableResId = R.drawable.img_3d_emoji_robot,
                             contentDescription = "Open 3D AI Playbook",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -678,8 +727,8 @@ fun Hero3DMotionShowcaseCard(
                             }
                             .testTag("showcase_3d_shield_orb")
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_3d_media_shield),
+                        Spatial3DRasterImage(
+                            drawableResId = R.drawable.img_3d_media_shield,
                             contentDescription = "Open Updates and Security",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()

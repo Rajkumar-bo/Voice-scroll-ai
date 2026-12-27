@@ -80,6 +80,7 @@ class McpServerService : Service() {
         const val ACTION_STOP_TUNNEL = "com.example.action.STOP_MCP_TUNNEL"
         const val ACTION_SWITCH_TUNNEL_RELAY = "com.example.action.SWITCH_TUNNEL_RELAY"
         const val ACTION_SWITCH_BACKUP_RELAY = "com.example.action.SWITCH_BACKUP_RELAY"
+        const val ACTION_RETURN_PRIMARY_RELAY = "com.example.action.RETURN_PRIMARY_RELAY"
         const val ACTION_RECONNECT_TUNNEL = "com.example.action.RECONNECT_MCP_TUNNEL"
         const val ACTION_COPY_URL = "com.example.action.COPY_MCP_URL"
         const val ACTION_RESTART_PORT = "com.example.action.RESTART_MONITORED_PORT"
@@ -167,6 +168,16 @@ class McpServerService : Service() {
             }
         }
 
+        fun returnToPrimaryRelay(context: Context) {
+            ServerPersistenceHelper.markExplicitUserStop(context, false)
+            val intent = Intent(context, McpServerService::class.java).setAction(ACTION_RETURN_PRIMARY_RELAY)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
         fun reconnectTunnel(context: Context) {
             ServerPersistenceHelper.markExplicitUserStop(context, false)
             val intent = Intent(context, McpServerService::class.java).setAction(ACTION_RECONNECT_TUNNEL)
@@ -189,6 +200,14 @@ class McpServerService : Service() {
         fun runRecoveryCheck(context: Context) {
             if (!AppStateRegistry.runtimeStats.value.isRunning) return
             val intent = Intent(context, McpServerService::class.java).setAction(ACTION_RUN_RECOVERY_CHECK)
+            runCatching { context.startService(intent) }
+        }
+
+        fun restartMonitoredPort(context: Context, port: Int) {
+            if (port !in 1..65535) return
+            val intent = Intent(context, McpServerService::class.java)
+                .setAction(ACTION_RESTART_PORT)
+                .putExtra(EXTRA_PORT, port)
             runCatching { context.startService(intent) }
         }
 
@@ -424,6 +443,53 @@ class McpServerService : Service() {
                             reason = "Manual backup relay switch",
                             postAlert = false
                         )
+                    }
+                }
+                return START_STICKY
+            }
+            ACTION_RETURN_PRIMARY_RELAY -> {
+                ensureForegroundStarted()
+                serviceScope.launch {
+                    serverMutex.withLock {
+                        val repo = SettingsRepository(applicationContext)
+                        val cfg = repo.ensureInitialized()
+                        val prevRelay = if (cfg.turboTunnelEnabled && cfg.turboRelayHost.isNotBlank()) {
+                            cfg.turboRelayHost
+                        } else {
+                            UniversalSshTunnelClient.DEFAULT_RELAY_HOST
+                        }
+                        val updatedCfg = cfg.copy(
+                            turboTunnelEnabled = false,
+                            turboRelayHost = UniversalSshTunnelClient.DEFAULT_RELAY_HOST,
+                            turboRelayIp = "",
+                            turboRelayLabel = TunnelFailoverController.labelForRelay(UniversalSshTunnelClient.DEFAULT_RELAY_HOST)
+                        )
+                        repo.saveConfig {
+                            it.copy(
+                                turboTunnelEnabled = false,
+                                turboRelayHost = UniversalSshTunnelClient.DEFAULT_RELAY_HOST,
+                                turboRelayIp = "",
+                                turboRelayLabel = TunnelFailoverController.labelForRelay(UniversalSshTunnelClient.DEFAULT_RELAY_HOST)
+                            )
+                        }
+                        TunnelFailoverController.resetToPrimaryRelay(
+                            context = applicationContext,
+                            fromRelay = prevRelay,
+                            reason = "Manual return to primary relay"
+                        )
+                        AppStateRegistry.recordTelemetryEvent(
+                            TelemetryEventLog(
+                                category = TelemetryLogCategory.WS_RECONNECT,
+                                severity = TelemetryLogSeverity.INFO,
+                                title = "Returned to primary relay",
+                                message = "Reset failover state to Pinggy Primary (443).",
+                                source = "TunnelFailoverController"
+                            )
+                        )
+                        val currentIp = discoverLocalIpv4()
+                        if (AppStateRegistry.runtimeStats.value.isRunning) {
+                            launchManagedTunnel(updatedCfg, currentIp)
+                        }
                     }
                 }
                 return START_STICKY
@@ -1654,20 +1720,32 @@ class McpServerService : Service() {
     private fun startBackgroundMonitorIfNeeded() {
         if (backgroundMonitorJob?.isActive == true) return
         backgroundMonitorJob = serviceScope.launch {
-            // Brief startup delay so local services and initial tunnel connect first.
-            delay(15_000L)
+            // Brief startup delay so local HTTP socket binds first, then probe monitored ports right away.
+            delay(2_000L)
             while (isActive && AppStateRegistry.runtimeStats.value.isRunning) {
                 runCatching { checkMonitoredPortsTick() }
                 runCatching { checkOAuthExpiryTick() }
-                delay(BACKGROUND_MONITOR_INTERVAL_MS)
+                val intervalMs = LocalPortMonitor.loadMonitorIntervalMs(applicationContext)
+                delay(intervalMs)
             }
         }
     }
 
     private suspend fun checkMonitoredPortsTick(triggerLabel: String? = null) {
         val ports = LocalPortMonitor.loadPorts(applicationContext)
+        val intervalMs = LocalPortMonitor.loadMonitorIntervalMs(applicationContext)
         val stats = AppStateRegistry.runtimeStats.value
         if (ports.isEmpty()) {
+            AppStateRegistry.updateMonitoredPortsSummary(
+                com.example.data.MonitoredPortsLiveSummary(
+                    totalPorts = 0,
+                    onlinePorts = 0,
+                    offlinePorts = 0,
+                    pausedPorts = 0,
+                    intervalMs = intervalMs,
+                    lastCheckedAtMs = System.currentTimeMillis()
+                )
+            )
             val statusText = LocalPortMonitor.formatNotificationStatusText(
                 tunnelStatus = stats.tunnelStatus,
                 totalPorts = 0,
@@ -1688,6 +1766,17 @@ class McpServerService : Service() {
         val failureStates = LocalPortMonitor.loadFailureStates(applicationContext)
         val onlineCount = results.count { it.state != PortProbeState.OFFLINE }
         val pausedCount = ports.count { failureStates[it.port]?.isPaused == true }
+        val offlineCount = (ports.size - onlineCount).coerceAtLeast(0)
+        AppStateRegistry.updateMonitoredPortsSummary(
+            com.example.data.MonitoredPortsLiveSummary(
+                totalPorts = ports.size,
+                onlinePorts = onlineCount,
+                offlinePorts = offlineCount,
+                pausedPorts = pausedCount,
+                intervalMs = intervalMs,
+                lastCheckedAtMs = System.currentTimeMillis()
+            )
+        )
         val statusText = LocalPortMonitor.formatNotificationStatusText(
             tunnelStatus = stats.tunnelStatus,
             totalPorts = ports.size,

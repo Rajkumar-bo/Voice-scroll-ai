@@ -32,10 +32,13 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -45,6 +48,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.automation.GeminiConnectStage
+import com.example.automation.ClaudeWebConnectorAutomator
+import com.example.automation.GeminiWebConnectorAutomator
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -882,6 +889,124 @@ fun AiClientConnectorsCard(
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
+                        }
+                    }
+
+                    // Special Gemini Web Auto-Connect Button (1-tap workflow)
+                    if (selectedClient == AiConnectorClient.GEMINI && geminiSubTab == 0) {
+                        val autoConnectProgress by GeminiWebConnectorAutomator.progress.collectAsStateWithLifecycle()
+                        val isAutoConnecting = autoConnectProgress.isRunning
+
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = {
+                                if (isAutoConnecting) {
+                                    GeminiWebConnectorAutomator.cancel()
+                                    Toast.makeText(context, "Cancelled Gemini auto-connect", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, R.string.gemini_auto_connect_starting, Toast.LENGTH_SHORT).show()
+                                    GeminiWebConnectorAutomator.launchAutoConnect(context, config, stats) { res ->
+                                        val toastText = if (res.success) {
+                                            context.getString(R.string.gemini_auto_connect_success_toast)
+                                        } else {
+                                            res.message
+                                        }
+                                        Toast.makeText(context, toastText, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .press3D()
+                                .testTag("gemini_auto_connect_btn"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isAutoConnecting) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            if (isAutoConnecting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onTertiary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoMode,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (isAutoConnecting) {
+                                    "${autoConnectProgress.stage.emoji} ${autoConnectProgress.stage.label} (${(autoConnectProgress.progressPercent * 100).toInt()}%)"
+                                } else {
+                                    stringResource(R.string.gemini_auto_connect_btn)
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Special Claude.ai Web Auto-Connect Button (1-tap workflow)
+                    if (selectedClient == AiConnectorClient.CLAUDE && claudeSubTab == 0) {
+                        val claudeAutoConnectProgress by ClaudeWebConnectorAutomator.progress.collectAsStateWithLifecycle()
+                        val isClaudeAutoConnecting = claudeAutoConnectProgress.isRunning
+
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = {
+                                if (isClaudeAutoConnecting) {
+                                    ClaudeWebConnectorAutomator.cancel()
+                                    Toast.makeText(context, "Cancelled Claude auto-connect", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, R.string.claude_auto_connect_starting, Toast.LENGTH_SHORT).show()
+                                    ClaudeWebConnectorAutomator.launchAutoConnect(context, config, stats) { res ->
+                                        val toastText = if (res.success) {
+                                            context.getString(R.string.claude_auto_connect_success_toast)
+                                        } else {
+                                            res.message
+                                        }
+                                        Toast.makeText(context, toastText, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .press3D()
+                                .testTag("claude_auto_connect_btn"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isClaudeAutoConnecting) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            if (isClaudeAutoConnecting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onTertiary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoMode,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (isClaudeAutoConnecting) {
+                                    "${claudeAutoConnectProgress.stage.emoji} ${claudeAutoConnectProgress.stage.label} (${(claudeAutoConnectProgress.progressPercent * 100).toInt()}%)"
+                                } else {
+                                    stringResource(R.string.claude_auto_connect_btn)
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }

@@ -3234,4 +3234,357 @@ class ExampleRobolectricTest {
     val importMatches = com.example.ui.search.GlobalAppSearchEngine.search("import ports json", com.example.ui.search.SearchCategory.ALL, index)
     org.junit.Assert.assertTrue(importMatches.any { it.target == com.example.ui.search.SearchActionTarget.ImportPortsJson })
   }
+
+  @Test
+  fun snoozeAlertsResetStatsAndReturnPrimaryWork() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+    context.getSharedPreferences("tunnel_failover_prefs", android.content.Context.MODE_PRIVATE)
+      .edit().clear().commit()
+    context.getSharedPreferences("local_port_monitor_prefs", android.content.Context.MODE_PRIVATE)
+      .edit().clear().commit()
+
+    val t0 = 1_700_000_000_000L
+
+    // 1. 1-hour alert snooze suppresses background alerts, reports remaining seconds, expires, and clears
+    org.junit.Assert.assertTrue(com.example.service.TunnelFailoverController.shouldSendAlertNow(context, t0))
+    val untilMs = com.example.service.TunnelFailoverController.snoozeAlertsFor(context, nowMs = t0)
+    assertEquals(t0 + com.example.service.TunnelFailoverController.DEFAULT_SNOOZE_MS, untilMs)
+    org.junit.Assert.assertTrue(com.example.service.TunnelFailoverController.isAlertsSnoozed(context, t0 + 10_000L))
+    org.junit.Assert.assertFalse(com.example.service.TunnelFailoverController.shouldSendAlertNow(context, t0 + 10_000L))
+    assertEquals(
+      3590L,
+      com.example.service.TunnelFailoverController.remainingSnoozeSeconds(untilMs, t0 + 10_000L)
+    )
+    org.junit.Assert.assertFalse(
+      com.example.service.TunnelFailoverController.isAlertsSnoozed(
+        context,
+        t0 + com.example.service.TunnelFailoverController.DEFAULT_SNOOZE_MS + 1L
+      )
+    )
+    org.junit.Assert.assertTrue(
+      com.example.service.TunnelFailoverController.shouldSendAlertNow(
+        context,
+        t0 + com.example.service.TunnelFailoverController.DEFAULT_SNOOZE_MS + 1L
+      )
+    )
+    com.example.service.TunnelFailoverController.clearAlertSnooze(context)
+    org.junit.Assert.assertFalse(com.example.service.TunnelFailoverController.isAlertsSnoozed(context, t0))
+    org.junit.Assert.assertTrue(com.example.service.TunnelFailoverController.shouldSendAlertNow(context, t0))
+
+    // 2. clearUptimeStats removes recorded port uptime metrics
+    val dsh = com.example.service.MonitoredPortEntry(port = 3080, label = "dsh")
+    com.example.service.LocalPortMonitor.recordProbeStats(
+      context,
+      listOf(com.example.service.PortProbeResult(dsh, com.example.service.PortProbeState.HTTP_OK, httpCode = 200)),
+      nowMs = t0
+    )
+    org.junit.Assert.assertTrue(com.example.service.LocalPortMonitor.loadUptimeStats(context).containsKey(3080))
+    com.example.service.LocalPortMonitor.clearUptimeStats(context)
+    org.junit.Assert.assertTrue(com.example.service.LocalPortMonitor.loadUptimeStats(context).isEmpty())
+
+    // 3. resetToPrimaryRelay resets backup pin, drops, and cycle while incrementing totalSwitches
+    com.example.service.TunnelFailoverController.recordSwitch(
+      context, "https://a.pinggy.io", "https://localhost.run", "drop", t0
+    )
+    com.example.service.TunnelFailoverController.recordDrop(context)
+    val back = com.example.service.TunnelFailoverController.resetToPrimaryRelay(
+      context, "https://localhost.run", nowMs = t0 + 5_000L
+    )
+    assertEquals("https://a.pinggy.io", back.activeBackupRelay)
+    assertEquals(0, back.consecutiveDrops)
+    assertEquals(0, back.failedRelaysInCycle.size)
+    assertEquals(2, back.totalSwitches)
+    assertEquals("Pinggy Primary (443)", back.toRelay)
+
+    // 4. Service action constant & Global Search shortcuts
+    assertEquals(
+      "com.example.action.RETURN_PRIMARY_RELAY",
+      com.example.service.McpServerService.ACTION_RETURN_PRIMARY_RELAY
+    )
+    val index = com.example.ui.search.GlobalAppSearchEngine.buildIndex(com.example.ui.search.GlobalSearchSnapshot())
+    val snoozeMatches = com.example.ui.search.GlobalAppSearchEngine.search("mute alerts", com.example.ui.search.SearchCategory.ALL, index)
+    val primaryMatches = com.example.ui.search.GlobalAppSearchEngine.search("return primary relay", com.example.ui.search.SearchCategory.ALL, index)
+    org.junit.Assert.assertTrue(snoozeMatches.any { it.target == com.example.ui.search.SearchActionTarget.SnoozeAlertsOneHour })
+    org.junit.Assert.assertTrue(primaryMatches.any { it.target == com.example.ui.search.SearchActionTarget.ReturnPrimaryRelay })
+  }
+
+  @Test
+  fun portNotesHealthPathReorderAndIntervalWork() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+    context.getSharedPreferences("local_port_monitor_prefs", android.content.Context.MODE_PRIVATE)
+      .edit().clear().commit()
+
+    // 1. normalizeHealthPath sanitizes safely and rejects SSRF/scheme/host tricks
+    assertEquals("", com.example.service.LocalPortMonitor.normalizeHealthPath("   "))
+    assertEquals("/health", com.example.service.LocalPortMonitor.normalizeHealthPath("health"))
+    assertEquals("/api/status", com.example.service.LocalPortMonitor.normalizeHealthPath("/api/status"))
+    assertEquals("", com.example.service.LocalPortMonitor.normalizeHealthPath("http://evil.com/x"))
+    assertEquals("", com.example.service.LocalPortMonitor.normalizeHealthPath("//evil.com/x"))
+    assertEquals("", com.example.service.LocalPortMonitor.normalizeHealthPath("/a@b"))
+    assertEquals("", com.example.service.LocalPortMonitor.normalizeHealthPath("/a\\b"))
+
+    // 2. Background check interval persists valid options and rejects unknown values
+    assertEquals(45_000L, com.example.service.LocalPortMonitor.loadMonitorIntervalMs(context))
+    assertEquals(120_000L, com.example.service.LocalPortMonitor.saveMonitorIntervalMs(context, 120_000L))
+    assertEquals(120_000L, com.example.service.LocalPortMonitor.loadMonitorIntervalMs(context))
+    assertEquals("2m", com.example.service.LocalPortMonitor.formatIntervalLabel(120_000L))
+    assertEquals(45_000L, com.example.service.LocalPortMonitor.saveMonitorIntervalMs(context, 999L))
+
+    // 3. Reordering moves entries accurately and ignores out-of-bounds moves
+    val p1 = com.example.service.MonitoredPortEntry(
+      port = 3080,
+      label = "dsh",
+      healthPath = "/health",
+      notes = "Start in Termux",
+      restartCommand = "npm start",
+      autoRestart = true
+    )
+    val p2 = com.example.service.MonitoredPortEntry(port = 8000, label = "Python")
+    val p3 = com.example.service.MonitoredPortEntry(port = 8022, label = "SSH")
+    val moved = com.example.service.LocalPortMonitor.movePort(listOf(p1, p2, p3), 2, 0)
+    assertEquals(listOf(8022, 3080, 8000), moved.map { it.port })
+    assertEquals(listOf(3080, 8000, 8022), com.example.service.LocalPortMonitor.movePort(listOf(p1, p2, p3), -1, 1).map { it.port })
+
+    // 4. Persistence and safe JSON export/import keep healthPath & notes while stripping restartCommand
+    com.example.service.LocalPortMonitor.savePorts(context, listOf(p1, p2))
+    val loaded = com.example.service.LocalPortMonitor.loadPorts(context)
+    assertEquals("/health", loaded.first { it.port == 3080 }.healthPath)
+    assertEquals("Start in Termux", loaded.first { it.port == 3080 }.notes)
+
+    val exported = com.example.service.LocalPortMonitor.exportPortsJsonSafe(listOf(p1))
+    org.junit.Assert.assertTrue(exported.contains("/health"))
+    org.junit.Assert.assertTrue(exported.contains("Start in Termux"))
+    org.junit.Assert.assertFalse(exported.contains("npm start"))
+
+    val imported = com.example.service.LocalPortMonitor.importPortsJsonSafe(exported).getOrThrow()
+    assertEquals("/health", imported.ports.first().healthPath)
+    assertEquals("Start in Termux", imported.ports.first().notes)
+    assertEquals("", imported.ports.first().restartCommand)
+    assertEquals(false, imported.ports.first().autoRestart)
+
+    // 5. Shareable summary includes health path and notes
+    val summary = com.example.service.LocalPortMonitor.buildShareableRecoverySummary(
+      memory = com.example.service.DeviceMemorySnapshot(availableRamMb = 2000L, totalRamMb = 6144L),
+      tunnelStatus = com.example.data.TunnelStatus.CONNECTED,
+      activeRelayLabel = "Pinggy Primary",
+      tunnelError = null,
+      ports = listOf(p1),
+      probeResults = emptyMap(),
+      failureStates = emptyMap(),
+      recoveryHistory = emptyList(),
+      recentLogs = emptyList()
+    )
+    org.junit.Assert.assertTrue(summary.contains(":3080 /health"))
+    org.junit.Assert.assertTrue(summary.contains("Start in Termux"))
+
+    // 6. AppStateRegistry live monitored ports summary updates cleanly
+    val live = com.example.data.MonitoredPortsLiveSummary(
+      totalPorts = 3,
+      onlinePorts = 2,
+      offlinePorts = 1,
+      pausedPorts = 1,
+      intervalMs = 30_000L,
+      lastCheckedAtMs = 1_700_000_000_000L
+    )
+    com.example.data.AppStateRegistry.updateMonitoredPortsSummary(live)
+    assertEquals(live, com.example.data.AppStateRegistry.monitoredPortsSummary.value)
+  }
+
+  @Test
+  fun importantSettingsAndFunctionsStartAutomatically() = kotlinx.coroutines.runBlocking {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+
+    // 1. Default ServerConfig enables core reliability, tunnel, monitoring, and automation features
+    val defaultCfg = com.example.data.ServerConfig()
+    org.junit.Assert.assertTrue(defaultCfg.continuousServerEnabled)
+    org.junit.Assert.assertTrue(defaultCfg.startOnBootEnabled)
+    org.junit.Assert.assertTrue(defaultCfg.continuousAccessibilityEnabled)
+    org.junit.Assert.assertTrue(defaultCfg.lockServerUrl)
+    org.junit.Assert.assertTrue(defaultCfg.autoStartTunnelOnLaunch)
+    org.junit.Assert.assertTrue(defaultCfg.autoCheckUpdatesOnLaunch)
+    org.junit.Assert.assertTrue(defaultCfg.autoTurboOnHighWsPing)
+    org.junit.Assert.assertTrue(defaultCfg.autoReconnectOnWsDrop)
+    org.junit.Assert.assertTrue(defaultCfg.autoRetryFailedMacrosOnLatencySpike)
+    org.junit.Assert.assertTrue(defaultCfg.oauthSecurity.autoRotateExpiringTokens)
+    org.junit.Assert.assertTrue(defaultCfg.termuxBridge.enabled)
+
+    // Safe operational boundaries remain intact
+    org.junit.Assert.assertFalse(defaultCfg.readOnlyMode)
+    org.junit.Assert.assertFalse(defaultCfg.oauthSecurity.rotateRefreshTokens)
+
+    // 2. Monitors and auto-sync engines default to enabled out of the box
+    org.junit.Assert.assertTrue(com.example.mcp.TunnelProbeState().autoMonitorEnabled)
+    org.junit.Assert.assertTrue(com.example.mcp.WebSocketPingState().monitoringEnabled)
+    org.junit.Assert.assertTrue(com.example.mcp.WebSocketPingState().autoReconnectEnabled)
+    org.junit.Assert.assertTrue(com.example.data.TermuxBridgeStatus().autoMonitorEnabled)
+    org.junit.Assert.assertTrue(com.example.update.LiveHotSyncSnapshot().autoSyncEnabled)
+
+    // 3. SettingsRepository resolves important automation flags to true when DataStore keys are unset
+    val repoConfig = com.example.data.SettingsRepository(context).configFlow.first()
+    org.junit.Assert.assertTrue(repoConfig.continuousServerEnabled)
+    org.junit.Assert.assertTrue(repoConfig.startOnBootEnabled)
+    org.junit.Assert.assertTrue(repoConfig.continuousAccessibilityEnabled)
+    org.junit.Assert.assertTrue(repoConfig.autoStartTunnelOnLaunch)
+    org.junit.Assert.assertTrue(repoConfig.autoCheckUpdatesOnLaunch)
+    org.junit.Assert.assertTrue(repoConfig.autoTurboOnHighWsPing)
+    org.junit.Assert.assertTrue(repoConfig.termuxBridge.enabled)
+
+    // 4. Fresh ServerPersistenceHelper allows auto-start on boot & keep-alive while respecting explicit stop
+    context.getSharedPreferences("remote_mcp_boot_persistence", android.content.Context.MODE_PRIVATE)
+      .edit().clear().commit()
+    org.junit.Assert.assertFalse(com.example.service.ServerPersistenceHelper.wasExplicitlyStoppedByUser(context))
+    org.junit.Assert.assertTrue(com.example.service.ServerPersistenceHelper.isContinuousEnabled(context))
+    org.junit.Assert.assertTrue(com.example.service.ServerPersistenceHelper.isStartOnBootEnabled(context))
+    org.junit.Assert.assertTrue(com.example.service.ServerPersistenceHelper.isContinuousAccessibilityEnabled(context))
+    org.junit.Assert.assertTrue(com.example.service.ServerPersistenceHelper.shouldAutoStartOnBoot(context))
+    org.junit.Assert.assertTrue(com.example.service.ServerPersistenceHelper.shouldKeepAlive(context))
+
+    // Explicit Stop prevents unwanted auto-resume/boot until resumed or rebooted
+    com.example.service.ServerPersistenceHelper.markExplicitUserStop(context, true)
+    org.junit.Assert.assertTrue(com.example.service.ServerPersistenceHelper.wasExplicitlyStoppedByUser(context))
+    org.junit.Assert.assertFalse(com.example.service.ServerPersistenceHelper.shouldAutoStartOnBoot(context))
+    org.junit.Assert.assertFalse(com.example.service.ServerPersistenceHelper.shouldKeepAlive(context))
+
+    // Reboot resets explicit stop so boot recovery runs automatically again
+    com.example.service.ServerPersistenceHelper.recordBootStart(context)
+    org.junit.Assert.assertFalse(com.example.service.ServerPersistenceHelper.wasExplicitlyStoppedByUser(context))
+    org.junit.Assert.assertTrue(com.example.service.ServerPersistenceHelper.shouldAutoStartOnBoot(context))
+    org.junit.Assert.assertTrue(com.example.service.ServerPersistenceHelper.shouldKeepAlive(context))
+  }
+
+  @Test
+  fun spatial3DEmojisAndImagesRenderAndInteract() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+
+    // 1. All 5 pre-bundled 3D rendered artwork drawables resolve validly
+    val expectedResIds = listOf(
+      R.drawable.img_hero_3d_core,
+      R.drawable.img_3d_emoji_robot,
+      R.drawable.img_3d_media_shield,
+      R.drawable.img_3d_network_relay,
+      R.drawable.img_3d_emoji_squad
+    )
+    expectedResIds.forEach { resId ->
+      org.junit.Assert.assertNotNull(
+        "Expected 3D drawable $resId to load",
+        androidx.core.content.ContextCompat.getDrawable(context, resId)
+      )
+    }
+
+    assertEquals(8, com.example.ui.components.Spatial3DShowcaseCatalog.emojis.size)
+    assertEquals(5, com.example.ui.components.Spatial3DShowcaseCatalog.artworks.size)
+
+    var clickedEmojiId = ""
+    composeTestRule.setContent {
+      com.example.ui.theme.RemoteMcpTheme {
+        androidx.compose.foundation.layout.Column(
+          modifier = Modifier.verticalScroll(rememberScrollState())
+        ) {
+          com.example.ui.components.Hero3DMotionShowcaseCard(
+            isServerLive = true,
+            onOpenPlaybook = {},
+            onOpenVisualizer = {},
+            onOpenUpdates = {}
+          )
+          com.example.ui.components.Emoji3DReactionDock(
+            onEmojiSelected = { clickedEmojiId = it.id }
+          )
+          com.example.ui.components.Spatial3DImageGalleryCard()
+        }
+      }
+    }
+
+    composeTestRule.onNodeWithTag("hero_3d_motion_showcase_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("showcase_3d_squad_orb").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("emoji_3d_reaction_dock").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("spatial_3d_image_gallery_card").assertIsDisplayed()
+
+    // Tapping a 3D emoji figurine updates selected badge and notifies callback
+    composeTestRule.onNodeWithTag("emoji_3d_dock_rocket").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    assertEquals("rocket", clickedEmojiId)
+    composeTestRule.onNodeWithText("Hot-Sync Ready").assertIsDisplayed()
+
+    // Selecting a 3D artwork orb updates the stage caption and tapping stage opens lightbox
+    composeTestRule.onNodeWithTag("gallery_3d_thumb_network_relay").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("3D Quantum Relay").assertIsDisplayed()
+
+    composeTestRule.onNodeWithTag("gallery_3d_active_frame").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("spatial_3d_gallery_lightbox").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("spatial_3d_gallery_lightbox_close").performClick()
+    composeTestRule.waitForIdle()
+  }
+
+  @Test
+  fun dashboardPortRowsReorderViaUpDownAndDragHandles() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+    context.getSharedPreferences("local_port_monitor_prefs", android.content.Context.MODE_PRIVATE)
+      .edit().clear().commit()
+
+    val p1 = com.example.service.MonitoredPortEntry(port = 3080, label = "dsh", healthPath = "/health")
+    val p2 = com.example.service.MonitoredPortEntry(port = 8000, label = "Python")
+    val p3 = com.example.service.MonitoredPortEntry(port = 8022, label = "SSH")
+    com.example.service.LocalPortMonitor.savePorts(context, listOf(p1, p2, p3))
+
+    val initialRevision = com.example.data.AppStateRegistry.monitoredPortsRevision.value
+    var checklistOpened = false
+
+    composeTestRule.setContent {
+      com.example.ui.theme.RemoteMcpTheme {
+        com.example.ui.components.DashboardMonitoredPortsCard(
+          monitoredPortsSummary = com.example.data.MonitoredPortsLiveSummary(
+            totalPorts = 3,
+            onlinePorts = 2,
+            offlinePorts = 1,
+            lastCheckedAtMs = 1_700_000_000_000L
+          ),
+          onOpenSurvivalChecklist = { checklistOpened = true }
+        )
+      }
+    }
+
+    composeTestRule.onNodeWithTag("dashboard_ports_priority_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("dashboard_port_row_3080").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("dashboard_port_row_8000").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("dashboard_port_row_8022").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("dashboard_port_drag_handle_3080").assertIsDisplayed()
+
+    // 1. Tap Down handle on first row (3080) -> moves to index 1
+    composeTestRule.onNodeWithTag("dashboard_port_move_down_3080").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(
+      listOf(8000, 3080, 8022),
+      com.example.service.LocalPortMonitor.loadPorts(context).map { it.port }
+    )
+
+    // 2. Tap Up handle on last row (8022) -> moves to index 1
+    composeTestRule.onNodeWithTag("dashboard_port_move_up_8022").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals(
+      listOf(8000, 8022, 3080),
+      com.example.service.LocalPortMonitor.loadPorts(context).map { it.port }
+    )
+
+    // 3. Drag top port (8000) downward via its drag handle past midpoint -> moves to index 1
+    composeTestRule.onNodeWithTag("dashboard_port_drag_handle_8000").performTouchInput {
+      down(center)
+      moveBy(Offset(0f, 160f))
+      up()
+    }
+    composeTestRule.waitForIdle()
+    assertEquals(
+      listOf(8022, 8000, 3080),
+      com.example.service.LocalPortMonitor.loadPorts(context).map { it.port }
+    )
+    org.junit.Assert.assertTrue(
+      com.example.data.AppStateRegistry.monitoredPortsRevision.value >= initialRevision + 3
+    )
+
+    // 4. Header pill still opens Survival Checklist dialog
+    composeTestRule.onNodeWithTag("dashboard_live_ports_pill").performClick()
+    composeTestRule.waitForIdle()
+    org.junit.Assert.assertTrue(checklistOpened)
+  }
 }

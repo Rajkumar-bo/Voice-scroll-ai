@@ -412,4 +412,27 @@ object AppStateRegistry {
     fun setFloatingHudActive(active: Boolean) {
         _isFloatingHudActive.value = active
     }
+
+    private val _monitoredPortsSummary = MutableStateFlow(MonitoredPortsLiveSummary())
+    val monitoredPortsSummary: StateFlow<MonitoredPortsLiveSummary> = _monitoredPortsSummary.asStateFlow()
+
+    private val _monitoredPortsRevision = MutableStateFlow(0)
+    val monitoredPortsRevision: StateFlow<Int> = _monitoredPortsRevision.asStateFlow()
+
+    fun updateMonitoredPortsSummary(summary: MonitoredPortsLiveSummary) {
+        _monitoredPortsSummary.value = summary
+    }
+
+    fun bumpMonitoredPortsRevision() {
+        _monitoredPortsRevision.value = _monitoredPortsRevision.value + 1
+    }
 }
+
+data class MonitoredPortsLiveSummary(
+    val totalPorts: Int = 0,
+    val onlinePorts: Int = 0,
+    val offlinePorts: Int = 0,
+    val pausedPorts: Int = 0,
+    val intervalMs: Long = 45_000L,
+    val lastCheckedAtMs: Long? = null
+)

@@ -755,7 +755,133 @@ object SamplePlaybooks {
         PHOTO_BACKUP_REEL_STUDIO,
         FOOD_DELIVERY,
         SOCIAL_AI_CURATOR,
-        SYSTEM_HEALTH_BACKUP
+        SYSTEM_HEALTH_BACKUP,
+        Playbook(
+            id = "playbook_gemini_web_sync",
+            name = "Gemini Web MCP Auto-Connect & Clean",
+            description = "Deletes stale remote connectors, opens Gemini Web, pastes live HTTPS MCP URL, and auto-approves all permissions.",
+            category = "Productivity",
+            emoji = "✨",
+            appBadges = listOf("Chrome", "Gemini Web", "Remote MCP", "Accessibility"),
+            accentColorHex = 0xFF3B82F6,
+            estimatedDurationSec = 9,
+            isMultiApp = true,
+            nodes = listOf(
+                PlaybookNode(
+                    id = "gem_1",
+                    type = PlaybookNodeType.LAUNCH_APP,
+                    title = "Launch Gemini Web",
+                    description = "Open extensions management page in browser",
+                    targetPackage = "com.android.chrome",
+                    targetAppLabel = "Chrome",
+                    posX = -120f,
+                    posY = -100f,
+                    posZ = 20f
+                ),
+                PlaybookNode(
+                    id = "gem_2",
+                    type = PlaybookNodeType.TAP_ELEMENT,
+                    title = "Clean Old Connector",
+                    description = "Detect and delete previous stale MCP connector if present",
+                    targetAppLabel = "Gemini Web",
+                    targetSelector = "Remote MCP",
+                    posX = -30f,
+                    posY = -30f,
+                    posZ = 45f
+                ),
+                PlaybookNode(
+                    id = "gem_3",
+                    type = PlaybookNodeType.TYPE_TEXT,
+                    title = "Paste Live HTTPS MCP URL",
+                    description = "Enter connector name and paste universal HTTPS URL into endpoint field",
+                    targetAppLabel = "Gemini Web",
+                    targetSelector = "Add connector",
+                    inputValue = "universal_mcp_url",
+                    posX = 60f,
+                    posY = 40f,
+                    posZ = 65f
+                ),
+                PlaybookNode(
+                    id = "gem_4",
+                    type = PlaybookNodeType.TAP_ELEMENT,
+                    title = "Approve All Permissions",
+                    description = "Tap Connect and auto-click 'Allow all permissions'",
+                    targetAppLabel = "Gemini Web",
+                    targetSelector = "Allow all permissions",
+                    posX = 130f,
+                    posY = 110f,
+                    posZ = 40f
+                )
+            ),
+            edges = listOf(
+                PlaybookEdge(fromNodeId = "gem_1", toNodeId = "gem_2"),
+                PlaybookEdge(fromNodeId = "gem_2", toNodeId = "gem_3"),
+                PlaybookEdge(fromNodeId = "gem_3", toNodeId = "gem_4")
+            )
+        ),
+        Playbook(
+            id = "playbook_claude_web_sync",
+            name = "Claude.ai MCP Auto-Connect & Clean",
+            description = "Deletes stale remote connectors, opens Claude.ai custom connectors modal, pastes live HTTPS MCP URL, and grants access.",
+            category = "Productivity",
+            emoji = "🧠",
+            appBadges = listOf("Chrome", "Claude.ai", "Remote MCP", "Accessibility"),
+            accentColorHex = 0xFF8B5CF6,
+            estimatedDurationSec = 9,
+            isMultiApp = true,
+            nodes = listOf(
+                PlaybookNode(
+                    id = "cld_1",
+                    type = PlaybookNodeType.LAUNCH_APP,
+                    title = "Launch Claude.ai Connectors",
+                    description = "Open custom connectors modal in browser",
+                    targetPackage = "com.android.chrome",
+                    targetAppLabel = "Chrome",
+                    posX = -120f,
+                    posY = -100f,
+                    posZ = 20f
+                ),
+                PlaybookNode(
+                    id = "cld_2",
+                    type = PlaybookNodeType.TAP_ELEMENT,
+                    title = "Clean Old Connector",
+                    description = "Detect and delete previous stale MCP connector if present",
+                    targetAppLabel = "Claude.ai",
+                    targetSelector = "Remote MCP",
+                    posX = -30f,
+                    posY = -30f,
+                    posZ = 45f
+                ),
+                PlaybookNode(
+                    id = "cld_3",
+                    type = PlaybookNodeType.TYPE_TEXT,
+                    title = "Paste Live HTTPS MCP URL",
+                    description = "Enter connector name and paste universal HTTPS URL into endpoint field",
+                    targetAppLabel = "Claude.ai",
+                    targetSelector = "Add custom connector",
+                    inputValue = "universal_mcp_url",
+                    posX = 60f,
+                    posY = 40f,
+                    posZ = 65f
+                ),
+                PlaybookNode(
+                    id = "cld_4",
+                    type = PlaybookNodeType.TAP_ELEMENT,
+                    title = "Approve Permissions",
+                    description = "Tap Connect and auto-click 'Allow all permissions'",
+                    targetAppLabel = "Claude.ai",
+                    targetSelector = "Allow all permissions",
+                    posX = 130f,
+                    posY = 110f,
+                    posZ = 40f
+                )
+            ),
+            edges = listOf(
+                PlaybookEdge(fromNodeId = "cld_1", toNodeId = "cld_2"),
+                PlaybookEdge(fromNodeId = "cld_2", toNodeId = "cld_3"),
+                PlaybookEdge(fromNodeId = "cld_3", toNodeId = "cld_4")
+            )
+        )
     )
 
     val MULTI_APP: List<Playbook>

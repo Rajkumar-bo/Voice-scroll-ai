@@ -73,6 +73,7 @@ import com.example.data.TelemetryLogCategory
 import com.example.security.PiiPrivacyEngine
 import com.example.ui.PrivacySandboxState
 import com.example.ui.components.AnimatedContent3D
+import com.example.ui.components.Emoji3DAnimated
 import com.example.ui.components.SecurityShield3DPrism
 import com.example.ui.components.card3DDepth
 import com.example.ui.components.entrance3D
@@ -147,11 +148,11 @@ fun PrivacyAndLogsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.VpnKey,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
+                    Emoji3DAnimated(
+                        emoji = "🔐",
+                        size = 32.dp,
+                        fontSize = 16.sp,
+                        accentColor = MaterialTheme.colorScheme.primary
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -210,11 +211,11 @@ fun PrivacyAndLogsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.History,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(20.dp)
+                    Emoji3DAnimated(
+                        emoji = "📜",
+                        size = 32.dp,
+                        fontSize = 16.sp,
+                        accentColor = MaterialTheme.colorScheme.secondary
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -279,11 +280,11 @@ fun PrivacyAndLogsScreen(
                             color = MaterialTheme.colorScheme.tertiary
                         )
                     } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Share,
-                            contentDescription = stringResource(R.string.diag_export_action_desc),
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(20.dp)
+                        Emoji3DAnimated(
+                            emoji = "📦",
+                            size = 32.dp,
+                            fontSize = 16.sp,
+                            accentColor = MaterialTheme.colorScheme.tertiary
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {

@@ -611,6 +611,24 @@ object McpToolRegistry {
             sampleArgsJson = """{}"""
         ),
         McpToolDescriptor(
+            name = "gemini_auto_connect_web",
+            title = "Gemini Web Auto-Connect MCP",
+            description = "Launches Gemini Web, deletes any stale previous remote connector, enters connector name and pastes the live universal HTTPS MCP URL, and auto-approves all permissions.",
+            category = ToolCategory.AI_AGENT,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}""",
+            sampleArgsJson = """{}"""
+        ),
+        McpToolDescriptor(
+            name = "claude_auto_connect_web",
+            title = "Claude.ai Auto-Connect MCP",
+            description = "Launches Claude.ai custom connector modal, deletes any stale previous remote connector, enters connector name and pastes the live universal HTTPS MCP URL, and grants access.",
+            category = ToolCategory.AI_AGENT,
+            isWriteAction = true,
+            inputSchemaJson = """{"type":"object","properties":{},"additionalProperties":false}""",
+            sampleArgsJson = """{}"""
+        ),
+        McpToolDescriptor(
             name = "gemini_analyze_screen",
             title = "Gemini Multimodal Screen Analysis",
             description = "Uses on-device Firebase AI (Gemini) to analyze the active Android screen hierarchy (and optional screenshot) to answer a question and recommend exact next MCP actions.",

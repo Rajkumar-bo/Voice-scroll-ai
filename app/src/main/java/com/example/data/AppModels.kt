@@ -298,7 +298,7 @@ data class MountedPhoneFile(
 )
 
 data class TermuxBridgeConfig(
-    val enabled: Boolean = false,
+    val enabled: Boolean = true,
     val port: Int = 8765,
     val authToken: String = "tmx_${UUID.randomUUID().toString().replace("-", "").take(24)}"
 )
@@ -716,7 +716,7 @@ data class ServerConfig(
     val bindAllInterfaces: Boolean = true,
     val continuousServerEnabled: Boolean = true,
     val startOnBootEnabled: Boolean = true,
-    val continuousAccessibilityEnabled: Boolean = false,
+    val continuousAccessibilityEnabled: Boolean = true,
     val lockServerUrl: Boolean = true,
     val autoStartTunnelOnLaunch: Boolean = true,
     val autoCopyClaudeUrlOnConnect: Boolean = true,
@@ -765,7 +765,7 @@ data class ServerConfig(
     val turboRelayHost: String = "",
     val turboRelayIp: String = "",
     val customRelayHost: String = "",
-    val autoTurboOnHighWsPing: Boolean = false,
+    val autoTurboOnHighWsPing: Boolean = true,
     val wsPingWarningThresholdMs: Long = TunnelAutoTurboDefaults.DEFAULT_WS_PING_THRESHOLD_MS,
     val autoReconnectOnWsDrop: Boolean = true,
     val autoRetryFailedMacrosOnLatencySpike: Boolean = true,

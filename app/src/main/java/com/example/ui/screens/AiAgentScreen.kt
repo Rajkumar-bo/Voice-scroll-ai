@@ -85,9 +85,7 @@ import com.example.data.GestureMacro
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
 import com.example.data.ToolCallTrace
-import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.FilledTonalIconButton
@@ -98,6 +96,7 @@ import com.example.ui.components.AgentSpeechIntentHud
 import com.example.ui.components.AiNeural3DSphere
 import com.example.ui.components.Emoji3DAnimated
 import com.example.ui.components.Icon3DAnimated
+import com.example.ui.components.Spatial3DRasterImage
 import com.example.ui.components.Text3DAnimated
 import com.example.ui.components.card3DDepth
 import com.example.ui.components.entrance3D
@@ -262,12 +261,12 @@ fun AiAgentScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(46.dp)
                                     .floating3D(amplitudeDp = 3.dp, maxRotationDeg = 7f)
                                     .clip(CircleShape)
                             ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.img_3d_emoji_robot),
+                                Spatial3DRasterImage(
+                                    drawableResId = R.drawable.img_3d_emoji_robot,
                                     contentDescription = "3D AI Agent Robot",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -285,10 +284,11 @@ fun AiAgentScreen(
                                     depthStepDp = 0.8.dp
                                 )
                                 Emoji3DAnimated(
-                                    emoji = "✨",
-                                    size = 24.dp,
-                                    fontSize = 12.sp,
-                                    accentColor = MaterialTheme.colorScheme.secondary
+                                    emoji = "🤖",
+                                    size = 26.dp,
+                                    fontSize = 13.sp,
+                                    accentColor = MaterialTheme.colorScheme.secondary,
+                                    showOrbitGlow = true
                                 )
                             }
                         }

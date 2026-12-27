@@ -46,7 +46,8 @@ internal fun ControlDestinationBranch(
     onMountPhoneFolder: () -> Unit,
     onOpenSafGuide: () -> Unit,
     onToggleVoiceListening: () -> Unit,
-    onImportGestureMacrosJson: () -> Unit
+    onImportGestureMacrosJson: () -> Unit,
+    onOpenSurvivalChecklist: () -> Unit = {}
 ) {
     val readiness by vm.readiness.collectAsStateWithLifecycle()
     val cloudSyncError by vm.cloudSyncError.collectAsStateWithLifecycle()
@@ -85,6 +86,7 @@ internal fun ControlDestinationBranch(
     val tunnelMetrics by vm.tunnelMetrics.collectAsStateWithLifecycle()
     val authorizedClients by vm.authorizedClients.collectAsStateWithLifecycle()
     val lastOAuthAutoRefreshAtMs by vm.lastOAuthAutoRefreshAtMs.collectAsStateWithLifecycle()
+    val monitoredPortsSummary by com.example.data.AppStateRegistry.monitoredPortsSummary.collectAsStateWithLifecycle()
 
     ControlDashboardScreen(
         config = config,
@@ -256,7 +258,9 @@ internal fun ControlDestinationBranch(
         onRefreshOAuthSession = vm::refreshOAuthSession,
         onRotateOAuthSession = vm::rotateOAuthSessionToken,
         onTriggerExpiringTokenPreview = vm::triggerExpiringTokenPreview,
-        onOpenSecuritySessions = vm::openSecuritySessionsTab
+        onOpenSecuritySessions = vm::openSecuritySessionsTab,
+        monitoredPortsSummary = monitoredPortsSummary,
+        onOpenSurvivalChecklist = onOpenSurvivalChecklist
     )
 }
 

@@ -30,6 +30,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -62,6 +65,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,9 +81,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.AppStateRegistry
+import com.example.data.MonitoredPortsLiveSummary
+import com.example.data.SettingsRepository
 import com.example.data.TelemetryEventLog
 import com.example.data.TunnelStatus
+import com.example.mcp.TermuxBridgeClient
 import com.example.service.DeviceMemorySnapshot
 import com.example.service.LocalPortMonitor
 import com.example.service.McpServerService
@@ -105,6 +114,9 @@ import com.example.ui.theme.glassInnerPanelColor
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
  * Interactive Xiaomi HyperOS & Termux Survival Checklist modal with real Android/vendor deep links,
@@ -127,12 +139,22 @@ fun SurvivalChecklistDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val portsRevision by AppStateRegistry.monitoredPortsRevision.collectAsStateWithLifecycle()
     var monitoredPorts by remember { mutableStateOf(LocalPortMonitor.loadPorts(context)) }
+    LaunchedEffect(portsRevision) {
+        val disk = LocalPortMonitor.loadPorts(context)
+        if (disk != monitoredPorts) {
+            monitoredPorts = disk
+        }
+    }
+    var monitorIntervalMs by remember { mutableStateOf(LocalPortMonitor.loadMonitorIntervalMs(context)) }
     var failureStates by remember { mutableStateOf(LocalPortMonitor.loadFailureStates(context)) }
     var uptimeStats by remember { mutableStateOf(LocalPortMonitor.loadUptimeStats(context)) }
     var recoveryHistory by remember { mutableStateOf(LocalPortMonitor.loadRecoveryHistory(context)) }
     var checkStatus by remember { mutableStateOf(LocalPortMonitor.loadRecoveryCheckStatus(context)) }
     var failoverState by remember { mutableStateOf(TunnelFailoverController.loadState(context)) }
+    var snoozeNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var showImportDialog by remember(startWithImportDialogOpen) { mutableStateOf(startWithImportDialogOpen) }
     var importMode by remember { mutableStateOf(PortImportMode.MERGE) }
     var importDraft by remember { mutableStateOf("") }
@@ -143,6 +165,31 @@ fun SurvivalChecklistDialog(
     var portInput by remember { mutableStateOf("") }
     var labelInput by remember { mutableStateOf("") }
     var portInputError by remember { mutableStateOf<String?>(null) }
+
+    fun publishLiveSummary(
+        portsList: List<MonitoredPortEntry> = monitoredPorts,
+        resultsMap: Map<Int, PortProbeResult> = portResults,
+        failuresMap: Map<Int, PortFailureState> = failureStates,
+        interval: Long = monitorIntervalMs,
+        checkedAtMs: Long? = AppStateRegistry.monitoredPortsSummary.value.lastCheckedAtMs
+    ) {
+        val online = portsList.count { entry ->
+            val st = resultsMap[entry.port]?.state
+            st != null && st != PortProbeState.OFFLINE && st != PortProbeState.CHECKING
+        }
+        val offline = if (checkedAtMs != null) (portsList.size - online).coerceAtLeast(0) else 0
+        val paused = portsList.count { failuresMap[it.port]?.isPaused == true }
+        AppStateRegistry.updateMonitoredPortsSummary(
+            MonitoredPortsLiveSummary(
+                totalPorts = portsList.size,
+                onlinePorts = online,
+                offlinePorts = offline,
+                pausedPorts = paused,
+                intervalMs = interval,
+                lastCheckedAtMs = checkedAtMs
+            )
+        )
+    }
 
     val invalidPortMsg = stringResource(R.string.port_monitor_invalid_port)
     val limitReachedMsg = stringResource(R.string.port_monitor_limit_reached, LocalPortMonitor.MAX_MONITORED_PORTS)
@@ -169,9 +216,12 @@ fun SurvivalChecklistDialog(
         recoveryHistory = LocalPortMonitor.loadRecoveryHistory(context)
         checkStatus = LocalPortMonitor.loadRecoveryCheckStatus(context)
         failoverState = TunnelFailoverController.loadState(context)
+        monitorIntervalMs = LocalPortMonitor.loadMonitorIntervalMs(context)
+        snoozeNowMs = System.currentTimeMillis()
         if (monitoredPorts.isEmpty()) {
             portResults = emptyMap()
             isProbingPorts = false
+            publishLiveSummary(emptyList(), emptyMap(), failureStates, monitorIntervalMs, System.currentTimeMillis())
             return@LaunchedEffect
         }
         isProbingPorts = true
@@ -180,11 +230,48 @@ fun SurvivalChecklistDialog(
         results.filter { it.state != PortProbeState.OFFLINE }.forEach { online ->
             LocalPortMonitor.markPortOnline(context, online.entry.port)
         }
-        portResults = results.associateBy { it.entry.port }
-        failureStates = LocalPortMonitor.loadFailureStates(context)
+        val mapped = results.associateBy { it.entry.port }
+        val loadedFailures = LocalPortMonitor.loadFailureStates(context)
+        portResults = mapped
+        failureStates = loadedFailures
         checkStatus = LocalPortMonitor.loadRecoveryCheckStatus(context)
         failoverState = TunnelFailoverController.loadState(context)
+        snoozeNowMs = System.currentTimeMillis()
+        publishLiveSummary(monitoredPorts, mapped, loadedFailures, monitorIntervalMs, System.currentTimeMillis())
         isProbingPorts = false
+    }
+
+    // Auto-probe monitored ports every 15 seconds while the Survival Checklist modal stays open.
+    LaunchedEffect(portIds) {
+        if (portIds.isEmpty()) return@LaunchedEffect
+        while (isActive) {
+            delay(15_000L)
+            if (!isActive || monitoredPorts.isEmpty()) break
+            val results = LocalPortMonitor.probeAll(monitoredPorts)
+            uptimeStats = LocalPortMonitor.recordProbeStats(context, results)
+            results.filter { it.state != PortProbeState.OFFLINE }.forEach { online ->
+                LocalPortMonitor.markPortOnline(context, online.entry.port)
+            }
+            val mapped = results.associateBy { it.entry.port }
+            val loadedFailures = LocalPortMonitor.loadFailureStates(context)
+            portResults = mapped
+            failureStates = loadedFailures
+            checkStatus = LocalPortMonitor.loadRecoveryCheckStatus(context)
+            failoverState = TunnelFailoverController.loadState(context)
+            snoozeNowMs = System.currentTimeMillis()
+            publishLiveSummary(monitoredPorts, mapped, loadedFailures, monitorIntervalMs, System.currentTimeMillis())
+        }
+    }
+
+    // Keep the alert mute countdown fresh while a 1-hour snooze is active.
+    LaunchedEffect(failoverState.snoozedUntilMs) {
+        val until = failoverState.snoozedUntilMs ?: return@LaunchedEffect
+        while (isActive && System.currentTimeMillis() < until) {
+            snoozeNowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+        snoozeNowMs = System.currentTimeMillis()
+        failoverState = TunnelFailoverController.loadState(context)
     }
 
     fun addMonitoredPort() {
@@ -219,9 +306,94 @@ fun SurvivalChecklistDialog(
     }
 
     fun updateMonitoredPort(updatedEntry: MonitoredPortEntry) {
-        val updated = monitoredPorts.map { if (it.port == updatedEntry.port) updatedEntry else it }
+        val sanitized = updatedEntry.copy(
+            label = updatedEntry.label.take(32),
+            healthPath = LocalPortMonitor.normalizeHealthPath(updatedEntry.healthPath),
+            notes = updatedEntry.notes.take(LocalPortMonitor.MAX_NOTES_LENGTH)
+        )
+        val updated = monitoredPorts.map { if (it.port == sanitized.port) sanitized else it }
         monitoredPorts = updated
         LocalPortMonitor.savePorts(context, updated)
+    }
+
+    fun moveMonitoredPort(fromIndex: Int, toIndex: Int) {
+        val reordered = LocalPortMonitor.movePort(monitoredPorts, fromIndex, toIndex)
+        if (reordered != monitoredPorts) {
+            monitoredPorts = reordered
+            LocalPortMonitor.savePorts(context, reordered)
+        }
+    }
+
+    fun selectMonitorInterval(intervalMs: Long) {
+        val saved = LocalPortMonitor.saveMonitorIntervalMs(context, intervalMs)
+        monitorIntervalMs = saved
+        publishLiveSummary(interval = saved)
+        Toast.makeText(
+            context,
+            context.getString(R.string.port_monitor_interval_toast, LocalPortMonitor.formatIntervalLabel(saved)),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun restartPortNow(entry: MonitoredPortEntry) {
+        val cmd = entry.restartCommand.trim()
+        if (cmd.isEmpty()) {
+            Toast.makeText(context, context.getString(R.string.notif_port_restart_missing_cmd), Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (AppStateRegistry.runtimeStats.value.isRunning) {
+            McpServerService.restartMonitoredPort(context, entry.port)
+            Toast.makeText(
+                context,
+                context.getString(R.string.port_monitor_restart_now_toast, entry.port),
+                Toast.LENGTH_SHORT
+            ).show()
+            scope.launch {
+                delay(2_500L)
+                recoveryHistory = LocalPortMonitor.loadRecoveryHistory(context)
+                failureStates = LocalPortMonitor.loadFailureStates(context)
+                probeTrigger++
+            }
+        } else {
+            Toast.makeText(
+                context,
+                context.getString(R.string.port_monitor_restart_now_toast, entry.port),
+                Toast.LENGTH_SHORT
+            ).show()
+            scope.launch {
+                LocalPortMonitor.resumeAutoRestart(context, entry.port)
+                val cfg = SettingsRepository(context).ensureInitialized()
+                val res = if (!cfg.termuxBridge.enabled) {
+                    LocalPortMonitor.recordRestartOutcome(
+                        context = context,
+                        entry = entry,
+                        success = false,
+                        manual = true,
+                        detail = "Enable Termux Bridge to restart port :${entry.port}"
+                    )
+                } else {
+                    val execResult = TermuxBridgeClient.executeCommand(
+                        config = cfg.termuxBridge,
+                        command = cmd,
+                        timeoutMs = 15_000L,
+                        readOnlyMode = cfg.readOnlyMode
+                    )
+                    LocalPortMonitor.recordRestartOutcome(
+                        context = context,
+                        entry = entry,
+                        success = execResult.success,
+                        manual = true,
+                        detail = execResult.text.ifBlank {
+                            if (execResult.success) "Restart command succeeded" else "Restart command failed"
+                        }
+                    )
+                }
+                Toast.makeText(context, res.lastOutcomeDetail, Toast.LENGTH_SHORT).show()
+                recoveryHistory = LocalPortMonitor.loadRecoveryHistory(context)
+                failureStates = LocalPortMonitor.loadFailureStates(context)
+                probeTrigger++
+            }
+        }
     }
 
     fun resumePortAutoRestart(port: Int) {
@@ -284,6 +456,31 @@ fun SurvivalChecklistDialog(
             context.getString(R.string.failover_switch_backup_toast),
             Toast.LENGTH_SHORT
         ).show()
+    }
+
+    fun toggleAlertSnooze() {
+        val now = System.currentTimeMillis()
+        if (failoverState.isSnoozed(now)) {
+            TunnelFailoverController.clearAlertSnooze(context)
+            Toast.makeText(context, context.getString(R.string.alerts_unmuted_toast), Toast.LENGTH_SHORT).show()
+        } else {
+            TunnelFailoverController.snoozeAlertsFor(context, nowMs = now)
+            Toast.makeText(context, context.getString(R.string.alerts_snoozed_toast), Toast.LENGTH_SHORT).show()
+        }
+        snoozeNowMs = now
+        failoverState = TunnelFailoverController.loadState(context)
+    }
+
+    fun resetUptimeStats() {
+        LocalPortMonitor.clearUptimeStats(context)
+        uptimeStats = emptyMap()
+        Toast.makeText(context, context.getString(R.string.port_stats_reset_toast), Toast.LENGTH_SHORT).show()
+    }
+
+    fun returnToPrimaryRelay() {
+        McpServerService.returnToPrimaryRelay(context)
+        failoverState = TunnelFailoverController.loadState(context)
+        Toast.makeText(context, context.getString(R.string.failover_return_primary_toast), Toast.LENGTH_SHORT).show()
     }
 
     fun exportPortsJson() {
@@ -551,6 +748,8 @@ fun SurvivalChecklistDialog(
                             recoveryHistory = recoveryHistory,
                             checkStatus = checkStatus,
                             failoverState = failoverState,
+                            snoozeNowMs = snoozeNowMs,
+                            monitorIntervalMs = monitorIntervalMs,
                             isProbing = isProbingPorts,
                             portInput = portInput,
                             labelInput = labelInput,
@@ -562,8 +761,12 @@ fun SurvivalChecklistDialog(
                             onLabelInputChange = { labelInput = it },
                             onAddPort = ::addMonitoredPort,
                             onAddPreset = ::addPresetPort,
+                            onSelectInterval = ::selectMonitorInterval,
                             onRunRecoveryCheck = ::runManualRecoveryCheck,
                             onSwitchBackupRelay = ::switchToBackupRelay,
+                            onToggleAlertSnooze = ::toggleAlertSnooze,
+                            onResetUptimeStats = ::resetUptimeStats,
+                            onReturnToPrimaryRelay = ::returnToPrimaryRelay,
                             onExportJson = ::exportPortsJson,
                             onOpenImportJson = {
                                 importError = null
@@ -571,6 +774,8 @@ fun SurvivalChecklistDialog(
                             },
                             onRemovePort = ::removeMonitoredPort,
                             onUpdatePort = ::updateMonitoredPort,
+                            onMovePort = ::moveMonitoredPort,
+                            onRestartPortNow = ::restartPortNow,
                             onResumePort = ::resumePortAutoRestart,
                             onClearHistory = ::clearRecoveryHistory,
                             onShareSummary = ::shareCrashAndRecoverySummary,
@@ -763,6 +968,8 @@ private fun LocalPortMonitorSection(
     recoveryHistory: List<PortRecoveryRecord>,
     checkStatus: RecoveryCheckStatus,
     failoverState: RelayFailoverState,
+    snoozeNowMs: Long,
+    monitorIntervalMs: Long,
     isProbing: Boolean,
     portInput: String,
     labelInput: String,
@@ -771,12 +978,18 @@ private fun LocalPortMonitorSection(
     onLabelInputChange: (String) -> Unit,
     onAddPort: () -> Unit,
     onAddPreset: (PortServicePreset) -> Unit,
+    onSelectInterval: (Long) -> Unit,
     onRunRecoveryCheck: () -> Unit,
     onSwitchBackupRelay: () -> Unit,
+    onToggleAlertSnooze: () -> Unit,
+    onResetUptimeStats: () -> Unit,
+    onReturnToPrimaryRelay: () -> Unit,
     onExportJson: () -> Unit,
     onOpenImportJson: () -> Unit,
     onRemovePort: (Int) -> Unit,
     onUpdatePort: (MonitoredPortEntry) -> Unit,
+    onMovePort: (Int, Int) -> Unit,
+    onRestartPortNow: (MonitoredPortEntry) -> Unit,
     onResumePort: (Int) -> Unit,
     onClearHistory: () -> Unit,
     onShareSummary: () -> Unit,
@@ -804,12 +1017,36 @@ private fun LocalPortMonitorSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.port_monitor_title),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.port_monitor_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("port_monitor_live_badge")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.port_monitor_live_refresh_badge),
+                                fontFamily = MonoFontFamily,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                maxLines = 1
+                            )
+                        }
+                    }
                     Text(
                         text = stringResource(R.string.port_monitor_subtitle),
                         style = MaterialTheme.typography.bodySmall,
@@ -907,8 +1144,27 @@ private fun LocalPortMonitorSection(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
+                    val snoozeSec = TunnelFailoverController.remainingSnoozeSeconds(
+                        failoverState.snoozedUntilMs,
+                        snoozeNowMs
+                    )
+                    if (snoozeSec > 0L) {
+                        Text(
+                            text = stringResource(
+                                R.string.alerts_snoozed_line,
+                                snoozeSec / 60L,
+                                snoozeSec % 60L
+                            ),
+                            fontFamily = MonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("alerts_snoozed_status_line")
+                        )
+                    }
                     val cooldownSec = TunnelFailoverController.remainingAlertCooldownSeconds(
-                        failoverState.lastGroupedAlertAtMs
+                        failoverState.lastGroupedAlertAtMs,
+                        snoozeNowMs
                     )
                     if (cooldownSec > 0L) {
                         Text(
@@ -942,6 +1198,11 @@ private fun LocalPortMonitorSection(
                             color = MaterialTheme.colorScheme.secondary
                         )
                     }
+                    val showReturnPrimary = failoverState.activeBackupRelay.isNotBlank() &&
+                        !failoverState.activeBackupRelay.equals(
+                            TunnelFailoverController.RELIABLE_RELAY_ORDER.first(),
+                            ignoreCase = true
+                        )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -971,6 +1232,83 @@ private fun LocalPortMonitorSection(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        TextButton(
+                            onClick = onToggleAlertSnooze,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("alerts_snooze_btn")
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (snoozeSec > 0L) R.string.alerts_unmute_btn else R.string.alerts_snooze_1h_btn
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (snoozeSec > 0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                        TextButton(
+                            onClick = onResetUptimeStats,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("port_stats_reset_btn")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.port_stats_reset_btn),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (showReturnPrimary) {
+                            TextButton(
+                                onClick = onReturnToPrimaryRelay,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("failover_return_primary_btn")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.failover_return_primary_btn),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                    // Background port check interval picker (30s / 45s / 2m / 5m)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.testTag("port_monitor_interval_row")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.port_monitor_interval_label),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .align(Alignment.CenterVertically)
+                                .padding(end = 2.dp)
+                        )
+                        LocalPortMonitor.MONITOR_INTERVAL_OPTIONS.forEach { (ms, label) ->
+                            FilterChip(
+                                selected = monitorIntervalMs == ms,
+                                onClick = { onSelectInterval(ms) },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        fontFamily = MonoFontFamily,
+                                        fontSize = 10.5.sp,
+                                        maxLines = 1
+                                    )
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("port_monitor_interval_$ms")
                             )
                         }
                     }
@@ -1066,7 +1404,7 @@ private fun LocalPortMonitorSection(
             }
 
             // Monitored ports status rows
-            ports.forEach { entry ->
+            ports.forEachIndexed { index, entry ->
                 val result = results[entry.port]
                 PortMonitorStatusRow(
                     entry = entry,
@@ -1074,6 +1412,11 @@ private fun LocalPortMonitorSection(
                     failureState = failureStates[entry.port],
                     uptime = uptimeStats[entry.port],
                     isProbing = isProbing && result == null,
+                    canMoveUp = index > 0,
+                    canMoveDown = index < ports.lastIndex,
+                    onMoveUp = { onMovePort(index, index - 1) },
+                    onMoveDown = { onMovePort(index, index + 1) },
+                    onRestartNow = { onRestartPortNow(entry) },
                     onCopyUrl = { onCopyPortUrl(entry.port) },
                     onUpdateEntry = onUpdatePort,
                     onResumeAutoRestart = { onResumePort(entry.port) },
@@ -1218,12 +1561,20 @@ private fun PortMonitorStatusRow(
     failureState: PortFailureState?,
     uptime: PortUptimeStats?,
     isProbing: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onRestartNow: () -> Unit,
     onCopyUrl: () -> Unit,
     onUpdateEntry: (MonitoredPortEntry) -> Unit,
     onResumeAutoRestart: () -> Unit,
     onRemove: () -> Unit
 ) {
     var expandedConfig by remember(entry.port) { mutableStateOf(false) }
+    var labelDraft by remember(entry.port, entry.label) { mutableStateOf(entry.label) }
+    var healthPathDraft by remember(entry.port, entry.healthPath) { mutableStateOf(entry.healthPath) }
+    var notesDraft by remember(entry.port, entry.notes) { mutableStateOf(entry.notes) }
     var cmdDraft by remember(entry.port, entry.restartCommand) { mutableStateOf(entry.restartCommand) }
     val state = when {
         isProbing || result == null -> PortProbeState.CHECKING
@@ -1244,8 +1595,9 @@ private fun PortMonitorStatusRow(
         PortProbeState.OFFLINE -> "OFFLINE"
     }
     val latencySuffix = result?.latencyMs?.let { " • ${it}ms" } ?: ""
+    val normalizedPath = LocalPortMonitor.normalizeHealthPath(entry.healthPath)
     val detailText = when (state) {
-        PortProbeState.CHECKING -> "Probing http://127.0.0.1:${entry.port}…"
+        PortProbeState.CHECKING -> "Probing http://127.0.0.1:${entry.port}${normalizedPath.ifEmpty { "/" }}…"
         else -> result?.detail.orEmpty()
     }
 
@@ -1294,6 +1646,22 @@ private fun PortMonitorStatusRow(
                                 maxLines = 1
                             )
                         }
+                        if (normalizedPath.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                            ) {
+                                Text(
+                                    text = normalizedPath,
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 9.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                         if (failureState?.isPaused == true) {
                             Surface(
                                 shape = RoundedCornerShape(50),
@@ -1338,6 +1706,17 @@ private fun PortMonitorStatusRow(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (entry.notes.isNotBlank()) {
+                        Text(
+                            text = entry.notes,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("port_notes_${entry.port}")
+                        )
+                    }
                     val uptimePct = uptime?.uptimePercent
                     if (uptime != null && uptimePct != null) {
                         val seenFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
@@ -1367,20 +1746,46 @@ private fun PortMonitorStatusRow(
                             modifier = Modifier.testTag("port_uptime_${entry.port}")
                         )
                     }
-                    if (failureState?.isPaused == true) {
-                        TextButton(
-                            onClick = onResumeAutoRestart,
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("port_monitor_resume_${entry.port}")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.port_monitor_resume_btn),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.error
-                            )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (entry.restartCommand.isNotBlank()) {
+                            TextButton(
+                                onClick = onRestartNow,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("port_monitor_restart_now_${entry.port}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.RestartAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.size(3.dp))
+                                Text(
+                                    text = stringResource(R.string.port_monitor_restart_now_btn),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        if (failureState?.isPaused == true) {
+                            TextButton(
+                                onClick = onResumeAutoRestart,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("port_monitor_resume_${entry.port}")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.port_monitor_resume_btn),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
                         }
                     }
                 }
@@ -1426,6 +1831,100 @@ private fun PortMonitorStatusRow(
                         .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (canMoveUp || canMoveDown) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Order:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            IconButton(
+                                onClick = onMoveUp,
+                                enabled = canMoveUp,
+                                modifier = Modifier.testTag("port_monitor_move_up_${entry.port}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowUpward,
+                                    contentDescription = stringResource(R.string.port_monitor_move_up_desc, entry.port),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onMoveDown,
+                                enabled = canMoveDown,
+                                modifier = Modifier.testTag("port_monitor_move_down_${entry.port}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowDownward,
+                                    contentDescription = stringResource(R.string.port_monitor_move_down_desc, entry.port),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = labelDraft,
+                        onValueChange = {
+                            labelDraft = it.take(32)
+                            onUpdateEntry(
+                                entry.copy(
+                                    label = it.trim().take(32),
+                                    healthPath = healthPathDraft,
+                                    notes = notesDraft,
+                                    restartCommand = cmdDraft.trim()
+                                )
+                            )
+                        },
+                        label = { Text(stringResource(R.string.port_monitor_edit_label), maxLines = 1) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("port_monitor_edit_label_${entry.port}")
+                    )
+                    OutlinedTextField(
+                        value = healthPathDraft,
+                        onValueChange = {
+                            healthPathDraft = it.take(LocalPortMonitor.MAX_HEALTH_PATH_LENGTH)
+                            onUpdateEntry(
+                                entry.copy(
+                                    label = labelDraft.trim(),
+                                    healthPath = it,
+                                    notes = notesDraft,
+                                    restartCommand = cmdDraft.trim()
+                                )
+                            )
+                        },
+                        label = { Text(stringResource(R.string.port_monitor_health_path_label), maxLines = 1) },
+                        placeholder = { Text(stringResource(R.string.port_monitor_health_path_placeholder)) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("port_monitor_health_path_${entry.port}")
+                    )
+                    OutlinedTextField(
+                        value = notesDraft,
+                        onValueChange = {
+                            notesDraft = it.take(LocalPortMonitor.MAX_NOTES_LENGTH)
+                            onUpdateEntry(
+                                entry.copy(
+                                    label = labelDraft.trim(),
+                                    healthPath = healthPathDraft,
+                                    notes = it,
+                                    restartCommand = cmdDraft.trim()
+                                )
+                            )
+                        },
+                        label = { Text(stringResource(R.string.port_monitor_notes_label), maxLines = 1) },
+                        placeholder = { Text(stringResource(R.string.port_monitor_notes_placeholder)) },
+                        maxLines = 2,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("port_monitor_notes_input_${entry.port}")
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1439,7 +1938,15 @@ private fun PortMonitorStatusRow(
                         Switch(
                             checked = entry.autoRestart,
                             onCheckedChange = { enabled ->
-                                onUpdateEntry(entry.copy(autoRestart = enabled, restartCommand = cmdDraft.trim()))
+                                onUpdateEntry(
+                                    entry.copy(
+                                        label = labelDraft.trim(),
+                                        healthPath = healthPathDraft,
+                                        notes = notesDraft,
+                                        autoRestart = enabled,
+                                        restartCommand = cmdDraft.trim()
+                                    )
+                                )
                             },
                             modifier = Modifier.testTag("port_monitor_autorestart_switch_${entry.port}")
                         )
@@ -1448,7 +1955,14 @@ private fun PortMonitorStatusRow(
                         value = cmdDraft,
                         onValueChange = {
                             cmdDraft = it
-                            onUpdateEntry(entry.copy(restartCommand = it.trim()))
+                            onUpdateEntry(
+                                entry.copy(
+                                    label = labelDraft.trim(),
+                                    healthPath = healthPathDraft,
+                                    notes = notesDraft,
+                                    restartCommand = it.trim()
+                                )
+                            )
                         },
                         label = { Text(stringResource(R.string.port_monitor_restart_cmd_label), maxLines = 1) },
                         placeholder = { Text(stringResource(R.string.port_monitor_restart_cmd_placeholder)) },

@@ -2,6 +2,7 @@ package com.example.service
 
 import android.content.Context
 import android.os.Build
+import com.example.data.AppStateRegistry
 import com.example.data.TelemetryEventLog
 import com.example.data.TelemetryLogSeverity
 import com.example.data.TunnelStatus
@@ -27,7 +28,9 @@ data class MonitoredPortEntry(
     val port: Int,
     val label: String = "",
     val restartCommand: String = "",
-    val autoRestart: Boolean = false
+    val autoRestart: Boolean = false,
+    val healthPath: String = "",
+    val notes: String = ""
 )
 
 enum class PortProbeState {
@@ -117,6 +120,7 @@ object LocalPortMonitor {
     private const val KEY_LAST_REBOOT_RESET_COUNT = "last_reboot_reset_count"
     private const val KEY_LAST_NET_CHECK_MS = "last_network_check_ms"
     private const val KEY_LAST_NET_CHECK_SUMMARY = "last_network_check_summary"
+    private const val KEY_MONITOR_INTERVAL_MS = "background_monitor_interval_ms"
     private const val LOOPBACK_HOST = "127.0.0.1"
     const val MAX_MONITORED_PORTS = 12
     const val MAX_RECOVERY_HISTORY = 25
@@ -124,6 +128,16 @@ object LocalPortMonitor {
     const val DEFAULT_DSH_PORT = 3080
     const val AUTO_RESTART_COOLDOWN_MS = 90_000L
     const val MAX_RESTART_CMD_LENGTH = 240
+    const val MAX_HEALTH_PATH_LENGTH = 120
+    const val MAX_NOTES_LENGTH = 160
+    const val DEFAULT_MONITOR_INTERVAL_MS = 45_000L
+
+    val MONITOR_INTERVAL_OPTIONS: List<Pair<Long, String>> = listOf(
+        30_000L to "30s",
+        45_000L to "45s",
+        120_000L to "2m",
+        300_000L to "5m"
+    )
 
     val SERVICE_PRESETS: List<PortServicePreset> = listOf(
         PortServicePreset("dsh", 3080, "dsh / Local Web", "cd ~/dsh && npm start"),
@@ -135,6 +149,54 @@ object LocalPortMonitor {
     val DEFAULT_PORTS: List<MonitoredPortEntry> = listOf(
         MonitoredPortEntry(port = DEFAULT_DSH_PORT, label = "dsh / Local Web")
     )
+
+    /**
+     * Normalizes an optional loopback HTTP health check path (e.g. "health" -> "/health").
+     * Rejects schemes, host prefixes, backslashes, and control characters to keep probes strictly on 127.0.0.1.
+     */
+    fun normalizeHealthPath(raw: String): String {
+        val cleaned = raw.trim().replace(Regex("[\\r\\n\\t]"), "")
+        if (cleaned.isEmpty()) return ""
+        if (cleaned.contains("://") || cleaned.startsWith("//") || cleaned.contains("\\") || cleaned.contains("@")) {
+            return ""
+        }
+        val withSlash = if (cleaned.startsWith("/")) cleaned else "/$cleaned"
+        if (withSlash.startsWith("//")) return ""
+        return withSlash.take(MAX_HEALTH_PATH_LENGTH)
+    }
+
+    fun formatIntervalLabel(intervalMs: Long): String =
+        MONITOR_INTERVAL_OPTIONS.firstOrNull { it.first == intervalMs }?.second ?: "45s"
+
+    fun loadMonitorIntervalMs(context: Context): Long {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_MONITOR_INTERVAL_MS, DEFAULT_MONITOR_INTERVAL_MS)
+        return MONITOR_INTERVAL_OPTIONS.firstOrNull { it.first == raw }?.first ?: DEFAULT_MONITOR_INTERVAL_MS
+    }
+
+    fun saveMonitorIntervalMs(context: Context, intervalMs: Long): Long {
+        val valid = MONITOR_INTERVAL_OPTIONS.firstOrNull { it.first == intervalMs }?.first
+            ?: DEFAULT_MONITOR_INTERVAL_MS
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_MONITOR_INTERVAL_MS, valid)
+            .apply()
+        return valid
+    }
+
+    fun movePort(
+        ports: List<MonitoredPortEntry>,
+        fromIndex: Int,
+        toIndex: Int
+    ): List<MonitoredPortEntry> {
+        if (fromIndex !in ports.indices || toIndex !in ports.indices || fromIndex == toIndex) {
+            return ports
+        }
+        val mutable = ports.toMutableList()
+        val item = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, item)
+        return mutable
+    }
 
     fun localHttpUrl(port: Int): String = "http://$LOOPBACK_HOST:$port"
 
@@ -231,12 +293,15 @@ object LocalPortMonitor {
                     .put("label", entry.label.trim().take(32))
                     .put("restartCommand", entry.restartCommand.trim().take(MAX_RESTART_CMD_LENGTH))
                     .put("autoRestart", entry.autoRestart)
+                    .put("healthPath", normalizeHealthPath(entry.healthPath))
+                    .put("notes", entry.notes.trim().take(MAX_NOTES_LENGTH))
             )
         }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_PORTS_JSON, array.toString())
             .apply()
+        AppStateRegistry.bumpMonitoredPortsRevision()
     }
 
     fun loadFailureStates(context: Context): Map<Int, PortFailureState> {
@@ -627,7 +692,9 @@ object LocalPortMonitor {
                         " [uptime $pct% (${up.onlineProbes}/${up.totalProbes})$seen]"
                     }.orEmpty()
                     val lbl = entry.label.ifBlank { "127.0.0.1" }
-                    appendLine("- :${entry.port} ($lbl): $stateLabel$latency$pausedFlag$uptimePart")
+                    val pathPart = normalizeHealthPath(entry.healthPath).takeIf { it.isNotEmpty() }?.let { " $it" }.orEmpty()
+                    val notesPart = entry.notes.trim().takeIf { it.isNotEmpty() }?.let { " — ${it.take(80)}" }.orEmpty()
+                    appendLine("- :${entry.port}$pathPart ($lbl): $stateLabel$latency$pausedFlag$uptimePart$notesPart")
                 }
             }
             appendLine()
@@ -671,6 +738,8 @@ object LocalPortMonitor {
                         .put("label", entry.label.trim().take(32))
                         .put("restartCommand", "")
                         .put("autoRestart", false)
+                        .put("healthPath", normalizeHealthPath(entry.healthPath))
+                        .put("notes", entry.notes.trim().take(MAX_NOTES_LENGTH))
                 )
             }
         return JSONObject()
@@ -720,11 +789,15 @@ object LocalPortMonitor {
                     disabledAuto++
                 }
                 val label = obj.optString("label", "").trim().take(32)
+                val healthPath = normalizeHealthPath(obj.optString("healthPath", ""))
+                val notes = obj.optString("notes", "").trim().take(MAX_NOTES_LENGTH)
                 parsed += MonitoredPortEntry(
                     port = port,
                     label = label,
                     restartCommand = "",
-                    autoRestart = false
+                    autoRestart = false,
+                    healthPath = healthPath,
+                    notes = notes
                 )
             }
             if (parsed.isEmpty()) {
@@ -749,12 +822,16 @@ object LocalPortMonitor {
                         val label = obj.optString("label", "").trim().take(32)
                         val restartCmd = obj.optString("restartCommand", "").trim().take(MAX_RESTART_CMD_LENGTH)
                         val autoRestart = obj.optBoolean("autoRestart", false)
+                        val healthPath = normalizeHealthPath(obj.optString("healthPath", ""))
+                        val notes = obj.optString("notes", "").trim().take(MAX_NOTES_LENGTH)
                         add(
                             MonitoredPortEntry(
                                 port = port,
                                 label = label,
                                 restartCommand = restartCmd,
-                                autoRestart = autoRestart
+                                autoRestart = autoRestart,
+                                healthPath = healthPath,
+                                notes = notes
                             )
                         )
                     }
@@ -816,11 +893,13 @@ object LocalPortMonitor {
             )
         }
 
+        val targetPath = normalizeHealthPath(entry.healthPath).ifEmpty { "/" }
+        val pathSuffix = if (targetPath != "/") " ($targetPath)" else ""
         val httpStartNs = System.nanoTime()
         val httpCode = runCatching {
-            val code = sendLoopbackHttpRequest(entry.port, "HEAD", connectTimeoutMs, readTimeoutMs)
+            val code = sendLoopbackHttpRequest(entry.port, targetPath, "HEAD", connectTimeoutMs, readTimeoutMs)
             if (code == 405 || code == 501) {
-                sendLoopbackHttpRequest(entry.port, "GET", connectTimeoutMs, readTimeoutMs)
+                sendLoopbackHttpRequest(entry.port, targetPath, "GET", connectTimeoutMs, readTimeoutMs)
             } else {
                 code
             }
@@ -830,12 +909,12 @@ object LocalPortMonitor {
         if (httpCode.isSuccess) {
             val code = httpCode.getOrThrow()
             val (state, detail) = when {
-                code in 200..299 -> PortProbeState.HTTP_OK to "Plain HTTP $code ready"
-                code in 300..399 -> PortProbeState.HTTP_OK to "Plain HTTP $code redirect"
-                code in 400..499 -> PortProbeState.HTTP_ERROR to "HTTP $code — service alive"
-                code == 502 -> PortProbeState.HTTP_ERROR to "HTTP 502 — upstream closed"
-                code in 500..599 -> PortProbeState.HTTP_ERROR to "HTTP $code — server error"
-                else -> PortProbeState.TCP_OPEN to "HTTP $code response"
+                code in 200..299 -> PortProbeState.HTTP_OK to "Plain HTTP $code ready$pathSuffix"
+                code in 300..399 -> PortProbeState.HTTP_OK to "Plain HTTP $code redirect$pathSuffix"
+                code in 400..499 -> PortProbeState.HTTP_ERROR to "HTTP $code — service alive$pathSuffix"
+                code == 502 -> PortProbeState.HTTP_ERROR to "HTTP 502 — upstream closed$pathSuffix"
+                code in 500..599 -> PortProbeState.HTTP_ERROR to "HTTP $code — server error$pathSuffix"
+                else -> PortProbeState.TCP_OPEN to "HTTP $code response$pathSuffix"
             }
             PortProbeResult(
                 entry = entry,
@@ -846,9 +925,9 @@ object LocalPortMonitor {
             )
         } else {
             val detail = when (httpCode.exceptionOrNull()) {
-                is SocketTimeoutException -> "TCP open — HTTP read timed out"
-                is IOException -> "TCP open — non-HTTP or reset"
-                else -> "TCP open on 127.0.0.1:${entry.port}"
+                is SocketTimeoutException -> "TCP open — HTTP read timed out$pathSuffix"
+                is IOException -> "TCP open — non-HTTP or reset$pathSuffix"
+                else -> "TCP open on 127.0.0.1:${entry.port}$pathSuffix"
             }
             PortProbeResult(
                 entry = entry,
@@ -861,11 +940,13 @@ object LocalPortMonitor {
 
     private fun sendLoopbackHttpRequest(
         port: Int,
+        path: String,
         method: String,
         connectTimeoutMs: Int,
         readTimeoutMs: Int
     ): Int {
-        val url = URL("http://$LOOPBACK_HOST:$port/")
+        val safePath = normalizeHealthPath(path).ifEmpty { "/" }
+        val url = URL("http://$LOOPBACK_HOST:$port$safePath")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = method
             instanceFollowRedirects = false

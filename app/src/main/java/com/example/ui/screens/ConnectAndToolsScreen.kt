@@ -117,7 +117,10 @@ import com.example.mcp.WebSocketPingState
 import com.example.service.GestureVisualType
 import com.example.ui.components.AiClientConnectorsCard
 import com.example.ui.components.AnimatedContent3D
+import com.example.ui.components.Emoji3DAnimated
+import com.example.ui.components.Media3DAnimatedFrame
 import com.example.ui.components.Terminal3DWaveGrid
+import com.example.ui.components.Text3DAnimated
 import com.example.ui.components.ThemeGlassSwitcherCard
 import com.example.ui.components.TouchFeedbackCustomizerCard
 import com.example.ui.components.TunnelLiveMonitorChart
@@ -443,6 +446,66 @@ private fun ClientsAndTunnelTab(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 0. 3D Quantum Network Relay Banner
+        item(key = "connect_3d_network_banner") {
+            val tunnelAccent = if (isHttpsLive) {
+                MaterialTheme.colorScheme.secondary
+            } else {
+                MaterialTheme.colorScheme.primary
+            }
+            Media3DAnimatedFrame(
+                drawableResId = R.drawable.img_3d_network_relay,
+                contentDescription = "3D glass network relay bridge",
+                height = 122.dp,
+                cornerRadius = 20.dp,
+                accentColor = tunnelAccent,
+                secondaryColor = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.testTag("connect_3d_network_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text3DAnimated(
+                            text = "3D Quantum Relay Bridge",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
+                            color = androidx.compose.ui.graphics.Color.White,
+                            depthColor = tunnelAccent.copy(alpha = 0.7f),
+                            layers = 2,
+                            depthStepDp = 0.9.dp
+                        )
+                        Text(
+                            text = if (isHttpsLive) {
+                                "HTTPS Live • ${authorizedClients.size} Linked Clients"
+                            } else {
+                                "Local Port ${config.port} • Auto-Failover Ready"
+                            },
+                            fontFamily = MonoFontFamily,
+                            fontSize = 11.sp,
+                            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.88f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Emoji3DAnimated(
+                        emoji = "🌐",
+                        size = 34.dp,
+                        fontSize = 17.sp,
+                        accentColor = tunnelAccent,
+                        showOrbitGlow = isHttpsLive
+                    )
+                }
+            }
+        }
+
         // 1. Universal Single MCP URL & Instant Connector Hub (Top Priority)
         item {
             ClaudeQuickConnectCard(

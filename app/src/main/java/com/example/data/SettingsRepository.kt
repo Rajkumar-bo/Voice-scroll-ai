@@ -212,7 +212,7 @@ class SettingsRepository(private val context: Context) {
             bindAllInterfaces = prefs[Keys.BIND_ALL] ?: true,
             continuousServerEnabled = prefs[Keys.CONTINUOUS_SERVER_ENABLED] ?: true,
             startOnBootEnabled = prefs[Keys.START_ON_BOOT_ENABLED] ?: true,
-            continuousAccessibilityEnabled = prefs[Keys.CONTINUOUS_ACCESSIBILITY_ENABLED] ?: false,
+            continuousAccessibilityEnabled = prefs[Keys.CONTINUOUS_ACCESSIBILITY_ENABLED] ?: true,
             lockServerUrl = prefs[Keys.LOCK_SERVER_URL] ?: true,
             autoStartTunnelOnLaunch = prefs[Keys.AUTO_START_TUNNEL_ON_LAUNCH] ?: true,
             autoCopyClaudeUrlOnConnect = prefs[Keys.AUTO_COPY_CLAUDE_URL_ON_CONNECT] ?: true,
@@ -269,7 +269,7 @@ class SettingsRepository(private val context: Context) {
             mountedPhoneFolders = parseMountedFolders(prefs[Keys.MOUNTED_PHONE_FOLDERS_JSON].orEmpty()),
             mountedPhoneFiles = parseMountedFiles(prefs[Keys.MOUNTED_PHONE_FILES_JSON].orEmpty()),
             termuxBridge = TermuxBridgeConfig(
-                enabled = prefs[Keys.TERMUX_BRIDGE_ENABLED] ?: false,
+                enabled = prefs[Keys.TERMUX_BRIDGE_ENABLED] ?: true,
                 port = (prefs[Keys.TERMUX_BRIDGE_PORT] ?: 8765).coerceIn(1024, 65535),
                 authToken = prefs[Keys.TERMUX_BRIDGE_TOKEN]?.takeIf { it.isNotBlank() } ?: generateTermuxToken()
             ),
@@ -289,7 +289,7 @@ class SettingsRepository(private val context: Context) {
             turboRelayHost = prefs[Keys.TURBO_RELAY_HOST] ?: "",
             turboRelayIp = prefs[Keys.TURBO_RELAY_IP] ?: "",
             customRelayHost = prefs[Keys.CUSTOM_RELAY_HOST] ?: "",
-            autoTurboOnHighWsPing = prefs[Keys.AUTO_TURBO_ON_HIGH_WS_PING] ?: false,
+            autoTurboOnHighWsPing = prefs[Keys.AUTO_TURBO_ON_HIGH_WS_PING] ?: true,
             wsPingWarningThresholdMs = TunnelAutoTurboDefaults.normalize(
                 prefs[Keys.WS_PING_WARNING_THRESHOLD_MS] ?: TunnelAutoTurboDefaults.DEFAULT_WS_PING_THRESHOLD_MS
             ),
