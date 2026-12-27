@@ -108,7 +108,7 @@ class McpServerService : Service() {
         private const val OAUTH_EXPIRY_NOTIFICATION_ID = 4203
         private const val RELIABILITY_ALERT_GROUP_KEY = "remote_mcp_reliability_alerts"
         private const val BACKGROUND_MONITOR_INTERVAL_MS = 45_000L
-        private const val PORT_LOG_COOLDOWN_MS = 120_000L
+        private const val PORT_LOG_COOLDOWN_MS = 30 * 60_000L
         private const val OAUTH_NOTIF_COOLDOWN_MS = 10 * 60_000L
 
         fun start(context: Context) {
@@ -269,6 +269,8 @@ class McpServerService : Service() {
     private var backgroundMonitorJob: Job? = null
     private val lastPortRestartAttemptMs = ConcurrentHashMap<Int, Long>()
     private val lastPortOfflineLogMs = ConcurrentHashMap<Int, Long>()
+    private val reportedPortOffline = ConcurrentHashMap<Int, Boolean>()
+    private val portSeenOnline = ConcurrentHashMap<Int, Boolean>()
     private val lastOAuthExpiryNotifMs = ConcurrentHashMap<String, Long>()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var sleepWakeReceiver: BroadcastReceiver? = null
@@ -1407,7 +1409,10 @@ class McpServerService : Service() {
                         )
                     }
                     is TunnelClientEvent.Connected -> {
-                        TunnelFailoverController.recordConnected(applicationContext, effectiveRelayHost)
+                        val actualRelayHost = event.relayHost.ifBlank { effectiveRelayHost }
+                        val actualRelayLabel = TunnelFailoverController.labelForRelay(actualRelayHost)
+                            .ifBlank { effectiveRelayLabel }
+                        TunnelFailoverController.recordConnected(applicationContext, actualRelayHost)
                         val isRecovery = event.wasReconnect || AppStateRegistry.tunnelMetrics.value.reconnectCount > 0
                         val connectedSub = UniversalSshTunnelClient.extractSubdomain(event.publicUrl)
                             .ifBlank { pinnedSub }
@@ -1417,8 +1422,8 @@ class McpServerService : Service() {
                                 activeUrl = event.publicUrl,
                                 lockedSubdomain = if (event.isTemporaryFallback) pinnedSub else connectedSub,
                                 isUrlLocked = config.lockServerUrl,
-                                relayHost = event.relayHost,
-                                relayLabel = effectiveRelayLabel,
+                                relayHost = actualRelayHost,
+                                relayLabel = actualRelayLabel,
                                 resolvedRelayIp = event.resolvedRelayIp,
                                 transportProtocol = event.transportProtocol,
                                 transportProfileLabel = event.transportProfileLabel,
@@ -1439,7 +1444,7 @@ class McpServerService : Service() {
                             TunnelReconnectEvent(
                                 kind = TunnelEventKind.CONNECTED,
                                 title = if (event.wasReconnect) "Tunnel reconnected" else "Tunnel connected",
-                                detail = "${event.transportProtocol} • ${event.resolvedRelayIp ?: "anycast"} • ${event.workerCount} stream",
+                                detail = "${event.transportProtocol} • $actualRelayLabel • ${event.resolvedRelayIp ?: "anycast"} • ${event.workerCount} stream",
                                 latencyMs = event.handshakeLatencyMs
                             )
                         )
@@ -1451,7 +1456,7 @@ class McpServerService : Service() {
                                     title = "HTTPS tunnel reconnected",
                                     message = "Restored ${event.publicUrl} in ${event.handshakeLatencyMs}ms.",
                                     source = "UniversalSshTunnelClient",
-                                    detail = "Route: $effectiveRelayLabel (${event.transportProtocol}) • IP: ${event.resolvedRelayIp ?: "auto"}"
+                                    detail = "Route: $actualRelayLabel (${event.transportProtocol}) • IP: ${event.resolvedRelayIp ?: "auto"}"
                                 )
                             )
                         }
@@ -1761,7 +1766,22 @@ class McpServerService : Service() {
         val results = LocalPortMonitor.probeAll(ports, connectTimeoutMs = 900, readTimeoutMs = 1100)
         LocalPortMonitor.recordProbeStats(applicationContext, results)
         results.filter { it.state != PortProbeState.OFFLINE }.forEach { online ->
-            LocalPortMonitor.markPortOnline(applicationContext, online.entry.port)
+            val p = online.entry.port
+            LocalPortMonitor.markPortOnline(applicationContext, p)
+            portSeenOnline[p] = true
+            if (reportedPortOffline.remove(p) == true) {
+                lastPortOfflineLogMs.remove(p)
+                AppStateRegistry.recordTelemetryEvent(
+                    TelemetryEventLog(
+                        category = TelemetryLogCategory.WARNING_ALERT,
+                        severity = TelemetryLogSeverity.INFO,
+                        title = "Monitored port :$p online",
+                        message = "127.0.0.1:$p is reachable again (${online.detail}).",
+                        source = "LocalPortMonitor",
+                        detail = if (online.entry.label.isNotBlank()) online.entry.label else "127.0.0.1:$p"
+                    )
+                )
+            }
         }
         val failureStates = LocalPortMonitor.loadFailureStates(applicationContext)
         val onlineCount = results.count { it.state != PortProbeState.OFFLINE }
@@ -1800,17 +1820,27 @@ class McpServerService : Service() {
         }
         val firstOffline = offline.first()
         val now = System.currentTimeMillis()
-        val lastLogAt = lastPortOfflineLogMs[firstOffline.entry.port] ?: 0L
-        if (now - lastLogAt >= PORT_LOG_COOLDOWN_MS) {
-            lastPortOfflineLogMs[firstOffline.entry.port] = now
+        val offlinePort = firstOffline.entry.port
+        val lastLogAt = lastPortOfflineLogMs[offlinePort] ?: 0L
+        val alreadyReported = reportedPortOffline[offlinePort] == true
+        val shouldEmitOfflineLog = !alreadyReported || (now - lastLogAt >= PORT_LOG_COOLDOWN_MS)
+        if (shouldEmitOfflineLog) {
+            lastPortOfflineLogMs[offlinePort] = now
+            reportedPortOffline[offlinePort] = true
+            val wasPreviouslyOnline = portSeenOnline[offlinePort] == true
+            val diagnosticMessage = if (!wasPreviouslyOnline && firstOffline.entry.restartCommand.isBlank()) {
+                "Nothing listening on 127.0.0.1:$offlinePort yet — start it in Termux or remove unused port from Control monitor."
+            } else {
+                firstOffline.detail.ifBlank { "127.0.0.1:$offlinePort is closed." }
+            }
             AppStateRegistry.recordTelemetryEvent(
                 TelemetryEventLog(
                     category = TelemetryLogCategory.WARNING_ALERT,
                     severity = TelemetryLogSeverity.WARNING,
-                    title = "Monitored port :${firstOffline.entry.port} offline",
-                    message = firstOffline.detail.ifBlank { "127.0.0.1:${firstOffline.entry.port} is closed." },
+                    title = "Monitored port :$offlinePort offline",
+                    message = diagnosticMessage,
                     source = "LocalPortMonitor",
-                    detail = if (firstOffline.entry.label.isNotBlank()) firstOffline.entry.label else "127.0.0.1:${firstOffline.entry.port}"
+                    detail = if (firstOffline.entry.label.isNotBlank()) firstOffline.entry.label else "127.0.0.1:$offlinePort"
                 )
             )
         }

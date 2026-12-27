@@ -210,13 +210,23 @@ class McpToolExecutor(private val context: Context) {
                 "gemini_auto_connect_web" -> {
                     val config = AppStateRegistry.config.value
                     val stats = AppStateRegistry.runtimeStats.value
-                    val res = com.example.automation.GeminiWebConnectorAutomator.executeAutoConnect(context, config, stats)
+                    val res = com.example.automation.GeminiWebConnectorAutomator.executeAutoConnect(
+                        context = context,
+                        config = config,
+                        stats = stats,
+                        waitForAccessibilityMs = 0L
+                    )
                     ToolExecutionResult(res.success, JSONObject().put("success", res.success).put("message", res.message).put("deleted_previous", res.deletedPrevious).put("url", res.url).toString())
                 }
                 "claude_auto_connect_web" -> {
                     val config = AppStateRegistry.config.value
                     val stats = AppStateRegistry.runtimeStats.value
-                    val res = com.example.automation.ClaudeWebConnectorAutomator.executeAutoConnect(context, config, stats)
+                    val res = com.example.automation.ClaudeWebConnectorAutomator.executeAutoConnect(
+                        context = context,
+                        config = config,
+                        stats = stats,
+                        waitForAccessibilityMs = 0L
+                    )
                     ToolExecutionResult(res.success, JSONObject().put("success", res.success).put("message", res.message).put("deleted_previous", res.deletedPrevious).put("url", res.url).toString())
                 }
 

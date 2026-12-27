@@ -883,15 +883,14 @@ data class ServerConfig(
 
     /**
      * Internal OkHttp / WebSocket monitor target URL. Uses the live public `https://` tunnel URL
-     * whenever active, and falls back to the unencrypted `http://127.0.0.1:<port>` loopback socket
-     * only while waiting for the tunnel or in local-only mode.
+     * whenever active, and falls back to the on-device `http://127.0.0.1:<port>` loopback socket
+     * so carrier CLAT IPs (e.g. `192.0.0.8`) never break local self-checks.
      */
     fun probeTargetBaseUrl(localIp: String, liveTunnelUrl: String = ""): String {
         if (hasPublicHttpsUrl(liveTunnelUrl)) {
             return effectiveBaseUrl(localIp, liveTunnelUrl)
         }
-        val host = if (bindAllInterfaces && localIp.isNotBlank()) localIp else "127.0.0.1"
-        return "http://$host:$port"
+        return "http://127.0.0.1:$port"
     }
 
     fun hasPublicHttpsUrl(liveTunnelUrl: String = ""): Boolean {

@@ -77,9 +77,9 @@ class UniversalSshTunnelClient {
         private const val ROUTE_BAD_GATEWAY_COOLDOWN_MS = 3 * 60_000L
         internal const val SERVEO_BAD_GATEWAY_COOLDOWN_MS = 10 * 60_000L
         private const val WAKE_KEEPALIVE_MAX_STRIKES = 3
-        private const val SSH_CONNECT_TIMEOUT_MS = 7_500
-        private const val SSH_CHANNEL_TIMEOUT_MS = 6_000
-        private const val URL_WAIT_TIMEOUT_MS = 9_500L
+        private const val SSH_CONNECT_TIMEOUT_MS = 10_000
+        private const val SSH_CHANNEL_TIMEOUT_MS = 8_000
+        private const val URL_WAIT_TIMEOUT_MS = 13_500L
 
         private val ANSI_ESCAPE_REGEX = Regex("\\u001B\\[[;\\d]*[A-Za-z]")
         private val PUBLIC_HTTPS_URL_REGEX = Regex(
@@ -471,12 +471,13 @@ class UniversalSshTunnelClient {
                 )
 
                 var connectedDuringCycle = false
-                var cycleError: String? = null
+                val routeErrors = mutableListOf<String>()
 
                 for ((routeIdx, route) in routes.withIndex()) {
                     if (!running.get() || !isActive) break
-                    val routeProgressMsg = if (cycleError != null) {
-                        "$cycleError • Trying ${route.label} (${routeIdx + 1}/${routes.size})…"
+                    val prevErr = routeErrors.lastOrNull()
+                    val routeProgressMsg = if (prevErr != null) {
+                        "$prevErr • Trying ${route.label} (${routeIdx + 1}/${routes.size})…"
                     } else {
                         "Trying ${route.label} (${routeIdx + 1}/${routes.size})…"
                     }
@@ -506,12 +507,16 @@ class UniversalSshTunnelClient {
                         )
                         if (!running.get() || !isActive) break
                         if (sessionResult.wasProactiveRenew) {
-                            cycleError = "Proactive tunnel session refresh"
+                            routeErrors.clear()
+                            routeErrors.add("Proactive tunnel session refresh")
                             break
                         }
                         if (sessionResult.errorMessage != null) {
-                            cycleError = sessionResult.errorMessage
-                            lastFailureMsg = cycleError
+                            if (route.kind == ProviderKind.SERVEO) {
+                                routeCooldowns[route.id] = System.currentTimeMillis() + SERVEO_BAD_GATEWAY_COOLDOWN_MS
+                            }
+                            routeErrors.add(sessionResult.errorMessage)
+                            lastFailureMsg = sessionResult.errorMessage
                         }
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
@@ -519,8 +524,12 @@ class UniversalSshTunnelClient {
                         val rawMsg = t.localizedMessage ?: t.javaClass.simpleName
                         val jschDetail = lastJschLog.get()?.takeIf { it.isNotBlank() && !rawMsg.contains(it, ignoreCase = true) }
                         val fullMsg = if (jschDetail != null) "$rawMsg [$jschDetail]" else rawMsg
-                        cycleError = "${route.label}: $fullMsg"
-                        lastFailureMsg = cycleError
+                        if (route.kind == ProviderKind.SERVEO) {
+                            routeCooldowns[route.id] = System.currentTimeMillis() + SERVEO_BAD_GATEWAY_COOLDOWN_MS
+                        }
+                        val formatted = "${route.label}: $fullMsg"
+                        routeErrors.add(formatted)
+                        lastFailureMsg = formatted
                         Log.w(TAG, "Route ${route.id} failed: $fullMsg")
                     } finally {
                         closeActiveSession()
@@ -529,6 +538,11 @@ class UniversalSshTunnelClient {
                 }
 
                 if (!running.get() || !isActive) break
+                val cycleError = when {
+                    routeErrors.isEmpty() -> null
+                    routeErrors.size == 1 -> routeErrors.first()
+                    else -> routeErrors.take(2).joinToString(" | ")
+                }
 
                 attempt++
                 val delayMs = if (wakeSignal.getAndSet(false)) {
@@ -1170,6 +1184,16 @@ class UniversalSshTunnelClient {
             protocolTag = "SSH-22 HTTPS",
             useDohIpv4 = useDoh
         )
+        val lhr443 = SshTunnelRoute(
+            id = "localhost_run_443",
+            kind = ProviderKind.LOCALHOST_RUN,
+            host = "localhost.run",
+            port = 443,
+            username = "nokey",
+            label = "localhost.run TLS (443)",
+            protocolTag = "SSH-443 HTTPS",
+            useDohIpv4 = useDoh
+        )
         val serveo22 = SshTunnelRoute(
             id = "serveo_22",
             kind = ProviderKind.SERVEO,
@@ -1182,16 +1206,19 @@ class UniversalSshTunnelClient {
         )
 
         val preferredHost = runCatching { URI(relayHost.trim()).host }.getOrNull()?.lowercase(Locale.US).orEmpty()
+        val nowMs = System.currentTimeMillis()
+        val serveoCooldownUntil = routeCooldowns[serveo22.id] ?: 0L
+        val includeServeoFallback = serveoCooldownUntil <= nowMs || preferredHost.contains("serveo")
         val baseOrder = when {
             preferredHost.contains("localhost.run") || transportProfile == TunnelTransportProfile.TLS_1_2_STRICT -> {
-                listOf(lhr22, pinggyPrimary, pinggyFree, serveo22)
+                listOfNotNull(lhr22, lhr443, pinggyPrimary, pinggyFree, serveo22.takeIf { includeServeoFallback })
             }
             preferredHost.contains("free.pinggy.io") || transportProfile == TunnelTransportProfile.ALT_SNI_LOCA_LT -> {
-                listOf(pinggyFree, pinggyPrimary, lhr22, serveo22)
+                listOfNotNull(pinggyFree, pinggyPrimary, lhr443, lhr22, serveo22.takeIf { includeServeoFallback })
             }
             else -> {
-                // Always prefer longest-lived splash-free routes (Pinggy -> localhost.run) over flaky Serveo.
-                listOf(pinggyPrimary, lhr22, pinggyFree, serveo22)
+                // Always prefer longest-lived splash-free port-443/22 routes (Pinggy -> localhost.run) over Serveo.
+                listOfNotNull(pinggyPrimary, lhr443, lhr22, pinggyFree, serveo22.takeIf { includeServeoFallback })
             }
         }
         val byId = baseOrder.associateBy { it.id }
@@ -1199,7 +1226,7 @@ class UniversalSshTunnelClient {
             baseOrderIds = baseOrder.map { it.id },
             stickyHealthyId = lastHealthyRouteId,
             cooldownUntilMs = routeCooldowns,
-            nowMs = System.currentTimeMillis()
+            nowMs = nowMs
         )
         return orderedIds.mapNotNull { byId[it] }
     }

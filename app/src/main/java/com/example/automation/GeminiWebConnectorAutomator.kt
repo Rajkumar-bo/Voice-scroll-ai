@@ -198,7 +198,8 @@ object GeminiWebConnectorAutomator {
     suspend fun executeAutoConnect(
         context: Context,
         config: ServerConfig,
-        stats: ServerRuntimeStats
+        stats: ServerRuntimeStats,
+        waitForAccessibilityMs: Long = 35_000L
     ): GeminiConnectResult = withContext(Dispatchers.Default) {
         val appContext = context.applicationContext
 
@@ -214,7 +215,7 @@ object GeminiWebConnectorAutomator {
         val universalUrl = ClientConfigGenerator.universalMcpUrl(config, stats.localIp, stats.liveTunnelUrl)
         copyToClipboard(appContext, universalUrl)
 
-        // Stage 2: Verify Accessibility Service Readiness
+        // Stage 2: Verify Accessibility Service Readiness (open Settings & wait if inactive)
         _progress.update {
             it.copy(
                 stage = GeminiConnectStage.CHECKING_ACCESSIBILITY,
@@ -223,9 +224,31 @@ object GeminiWebConnectorAutomator {
             )
         }
 
-        val svc = RemoteControlAccessibilityService.instance
+        var svc = RemoteControlAccessibilityService.instance
         if (svc == null) {
-            val msg = "Accessibility Service not enabled. Please enable Remote MCP Control in Accessibility Settings."
+            runCatching {
+                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                appContext.startActivity(intent)
+            }
+            if (waitForAccessibilityMs > 0L) {
+                _progress.update {
+                    it.copy(
+                        stage = GeminiConnectStage.CHECKING_ACCESSIBILITY,
+                        message = "MCP URL copied! Enable Remote MCP in Accessibility Settings to continue automatically…",
+                        progressPercent = 0.22f
+                    )
+                }
+                val deadline = System.currentTimeMillis() + waitForAccessibilityMs
+                while (svc == null && System.currentTimeMillis() < deadline) {
+                    delay(500L)
+                    svc = RemoteControlAccessibilityService.instance
+                }
+            }
+        }
+
+        if (svc == null) {
+            val msg = "Accessibility Service not enabled — MCP URL copied! Turn on Remote MCP Control in Accessibility Settings, then tap Auto-Connect."
             _progress.update {
                 it.copy(
                     stage = GeminiConnectStage.FAILED,
@@ -234,17 +257,12 @@ object GeminiWebConnectorAutomator {
                     error = msg
                 )
             }
-            runCatching {
-                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                appContext.startActivity(intent)
-            }
             AppStateRegistry.recordTelemetryEvent(
                 TelemetryEventLog(
                     category = TelemetryLogCategory.WARNING_ALERT,
                     severity = TelemetryLogSeverity.WARNING,
-                    title = "Gemini Auto-Connect Aborted",
-                    message = "Remote MCP accessibility service is not active.",
+                    title = "Gemini Auto-Connect Waiting for Accessibility",
+                    message = "Remote MCP accessibility service is not active yet. MCP URL copied to clipboard.",
                     source = "GeminiWebAutomator"
                 )
             )
