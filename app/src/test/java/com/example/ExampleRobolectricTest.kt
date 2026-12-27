@@ -3587,4 +3587,97 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
     org.junit.Assert.assertTrue(checklistOpened)
   }
+
+  @Test
+  fun `verify DownloadsBridgeHelper listBridgeFiles and scanDeviceDownloads satisfy strict weak ordering across edge files`() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+    val bridgeDir = com.example.mcp.DownloadsBridgeHelper.getSharedBridgeDir(context)
+    bridgeDir.listFiles()?.forEach { it.deleteRecursively() }
+
+    val apkOlder = java.io.File(bridgeDir, "alpha-1.0.apk").apply {
+      writeBytes(byteArrayOf(1, 2, 3))
+      setLastModified(1_700_000_000_000L)
+    }
+    val apkSameTsUpper = java.io.File(bridgeDir, "Beta-2.0.apk").apply {
+      writeBytes(byteArrayOf(4, 5))
+      setLastModified(1_700_000_500_000L)
+    }
+    val apkSameTsLower = java.io.File(bridgeDir, "beta-2.0.apk").apply {
+      writeBytes(byteArrayOf(6, 7))
+      setLastModified(1_700_000_500_000L)
+    }
+    val dotfile = java.io.File(bridgeDir, ".mcp_env").apply {
+      writeText("TOKEN=1")
+      setLastModified(1_700_000_500_000L)
+    }
+    val zeroByteZeroTs = java.io.File(bridgeDir, "empty.bin").apply {
+      createNewFile()
+      setLastModified(0L)
+    }
+    val subdir = java.io.File(bridgeDir, "nested_dir").apply { mkdirs() }
+
+    // Create a broken symlink and a valid symlink when supported by the JVM filesystem
+    runCatching {
+      val brokenTarget = java.nio.file.Paths.get(bridgeDir.absolutePath, "missing_target.apk")
+      val brokenLink = java.nio.file.Paths.get(bridgeDir.absolutePath, "broken_link.apk")
+      java.nio.file.Files.createSymbolicLink(brokenLink, brokenTarget)
+
+      val validLink = java.nio.file.Paths.get(bridgeDir.absolutePath, "alias_latest.apk")
+      java.nio.file.Files.createSymbolicLink(validLink, apkSameTsUpper.toPath())
+    }
+
+    // Mutate timestamps concurrently on a background thread while repeatedly sorting
+    val stopMutating = java.util.concurrent.atomic.AtomicBoolean(false)
+    val mutator = Thread {
+      var tick = 1_700_000_500_001L
+      while (!stopMutating.get()) {
+        apkOlder.setLastModified(tick++)
+        zeroByteZeroTs.setLastModified(if (tick % 2L == 0L) 0L else 1_700_000_100_000L)
+        Thread.yield()
+      }
+    }
+    mutator.start()
+    try {
+      repeat(40) {
+        val listed = com.example.mcp.DownloadsBridgeHelper.listBridgeFiles(context)
+        org.junit.Assert.assertFalse(listed.any { it.name == subdir.name })
+        org.junit.Assert.assertFalse(listed.any { it.name == "broken_link.apk" })
+        org.junit.Assert.assertTrue(listed.any { it.name == dotfile.name })
+        org.junit.Assert.assertTrue(listed.any { it.name == zeroByteZeroTs.name })
+        org.junit.Assert.assertTrue(listed.any { it.name == apkSameTsUpper.name })
+        org.junit.Assert.assertTrue(listed.any { it.name == apkSameTsLower.name })
+      }
+    } finally {
+      stopMutating.set(true)
+      mutator.join(2_000L)
+    }
+
+    // Stop mutator and verify deterministic order on equal timestamps:
+    // .mcp_env < Beta-2.0.apk / beta-2.0.apk (normalized case-insensitive tie -> raw uppercase first)
+    apkOlder.setLastModified(1_700_000_000_000L)
+    zeroByteZeroTs.setLastModified(0L)
+    val finalNames = com.example.mcp.DownloadsBridgeHelper.listBridgeFiles(context).map { it.name }
+    org.junit.Assert.assertTrue(finalNames.indexOf(".mcp_env") < finalNames.indexOf("Beta-2.0.apk"))
+    org.junit.Assert.assertTrue(finalNames.indexOf("alpha-1.0.apk") < finalNames.indexOf("empty.bin"))
+
+    // Verify scanDeviceDownloads handles sentinel negative timestamps & deterministic tie-breaking
+    val mounted = listOf(
+      com.example.data.MountedPhoneFile(
+        uri = "content://downloads/sentinel",
+        displayName = "SentinelNeg.apk",
+        sizeBytes = 0L,
+        addedAtMs = -1L,
+        lastModifiedMs = -100L
+      )
+    )
+    val scanned = com.example.mcp.DownloadsBridgeHelper.scanDeviceDownloads(
+      context = context,
+      mountedFolders = emptyList(),
+      mountedFiles = mounted
+    )
+    org.junit.Assert.assertTrue(scanned.any { it.displayName == "SentinelNeg.apk" })
+    org.junit.Assert.assertTrue(scanned.any { it.displayName == ".mcp_env" })
+
+    bridgeDir.listFiles()?.forEach { it.deleteRecursively() }
+  }
 }

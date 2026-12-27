@@ -17,6 +17,7 @@ import com.example.data.DeviceDownloadSource
 import com.example.data.MountedPhoneFile
 import com.example.data.MountedPhoneFolder
 import java.io.File
+import java.util.Locale
 
 /**
  * Play-Policy-compliant helper that bridges Android's Downloads section to Claude & MCP clients
@@ -111,13 +112,76 @@ object DownloadsBridgeHelper {
         }.getOrNull()
     }
 
+    private data class FileSortSnapshot(
+        val file: File,
+        val lastModifiedMs: Long,
+        val normalizedName: String,
+        val rawName: String,
+        val pathKey: String
+    )
+
+    private val BRIDGE_FILE_SNAPSHOT_COMPARATOR = Comparator<FileSortSnapshot> { a, b ->
+        val modCmp = java.lang.Long.compare(b.lastModifiedMs, a.lastModifiedMs)
+        if (modCmp != 0) return@Comparator modCmp
+        val normNameCmp = a.normalizedName.compareTo(b.normalizedName)
+        if (normNameCmp != 0) return@Comparator normNameCmp
+        val rawNameCmp = a.rawName.compareTo(b.rawName)
+        if (rawNameCmp != 0) return@Comparator rawNameCmp
+        a.pathKey.compareTo(b.pathKey)
+    }
+
+    private val DEVICE_DOWNLOAD_COMPARATOR = Comparator<DeviceDownloadEntry> { a, b ->
+        val aMod = if (a.lastModifiedMs > 0L) a.lastModifiedMs else 0L
+        val bMod = if (b.lastModifiedMs > 0L) b.lastModifiedMs else 0L
+        val modCmp = java.lang.Long.compare(bMod, aMod)
+        if (modCmp != 0) return@Comparator modCmp
+        val normCmp = a.displayName.trim().lowercase(Locale.ROOT)
+            .compareTo(b.displayName.trim().lowercase(Locale.ROOT))
+        if (normCmp != 0) return@Comparator normCmp
+        val nameCmp = a.displayName.compareTo(b.displayName)
+        if (nameCmp != 0) return@Comparator nameCmp
+        val pathCmp = a.relativePath.lowercase(Locale.ROOT)
+            .compareTo(b.relativePath.lowercase(Locale.ROOT))
+        if (pathCmp != 0) return@Comparator pathCmp
+        val uriCmp = a.uri.compareTo(b.uri)
+        if (uriCmp != 0) return@Comparator uriCmp
+        a.id.compareTo(b.id)
+    }
+
+    private fun snapshotAndSortFilesNewestFirst(rawFiles: Array<File>?): List<File> {
+        val snapshot = rawFiles
+            ?.toList()
+            .orEmpty()
+            .mapNotNull { file ->
+                val isRegularFile = runCatching { file.isFile }.getOrDefault(false)
+                if (!isRegularFile) return@mapNotNull null
+                val modifiedMs = runCatching { file.lastModified() }
+                    .getOrDefault(0L)
+                    .let { if (it > 0L) it else 0L }
+                val rawName = runCatching { file.name }.getOrDefault("")
+                val pathKey = runCatching { file.absolutePath }.getOrElse { file.path.orEmpty() }
+                FileSortSnapshot(
+                    file = file,
+                    lastModifiedMs = modifiedMs,
+                    normalizedName = rawName.trim().lowercase(Locale.ROOT),
+                    rawName = rawName,
+                    pathKey = pathKey
+                )
+            }
+            .toList()
+        if (snapshot.size <= 1) return snapshot.map { it.file }
+        val sorted = try {
+            snapshot.sortedWith(BRIDGE_FILE_SNAPSHOT_COMPARATOR)
+        } catch (_: IllegalArgumentException) {
+            snapshot
+        }
+        return sorted.map { it.file }
+    }
+
     /** Lists all durably cached files currently held in the Downloads Vault, newest first. */
     fun listBridgeFiles(context: Context): List<File> {
-        return getSharedBridgeDir(context)
-            .listFiles()
-            .orEmpty()
-            .filter { it.isFile }
-            .sortedByDescending { it.lastModified() }
+        val rawFiles = runCatching { getSharedBridgeDir(context).listFiles() }.getOrNull()
+        return snapshotAndSortFilesNewestFirst(rawFiles)
     }
 
     /** Safely removes a cached file from downloads_bridge/ if it exists inside the vault boundary. */
@@ -443,10 +507,7 @@ object DownloadsBridgeHelper {
                 @Suppress("DEPRECATION")
                 val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                 if (dlDir.exists() && dlDir.canRead()) {
-                    dlDir.listFiles()
-                        .orEmpty()
-                        .filter { it.isFile }
-                        .sortedByDescending { it.lastModified() }
+                    snapshotAndSortFilesNewestFirst(runCatching { dlDir.listFiles() }.getOrNull())
                         .take(120)
                         .forEach { f ->
                             val uriStr = Uri.fromFile(f).toString()
@@ -468,10 +529,13 @@ object DownloadsBridgeHelper {
             }
         }
 
-        return results.sortedWith(
-            compareByDescending<DeviceDownloadEntry> { it.lastModifiedMs }
-                .thenBy { it.displayName.lowercase() }
-        )
+        val snapshot = results.toList()
+        if (snapshot.size <= 1) return snapshot
+        return try {
+            snapshot.sortedWith(DEVICE_DOWNLOAD_COMPARATOR)
+        } catch (_: IllegalArgumentException) {
+            snapshot
+        }
     }
 }
 

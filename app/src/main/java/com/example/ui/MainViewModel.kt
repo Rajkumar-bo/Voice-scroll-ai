@@ -2434,16 +2434,15 @@ class MainViewModel(
     }
 
     fun refreshDeviceDownloads() {
-        if (_isScanningDownloads.value) return
+        if (!_isScanningDownloads.compareAndSet(expect = false, update = true)) return
         viewModelScope.launch {
-            _isScanningDownloads.value = true
             try {
                 val cfg = config.value
                 val scanned = withContext(Dispatchers.IO) {
                     DownloadsBridgeHelper.scanDeviceDownloads(
                         context = appContext,
-                        mountedFolders = cfg.mountedPhoneFolders,
-                        mountedFiles = cfg.mountedPhoneFiles
+                        mountedFolders = cfg.mountedPhoneFolders.toList(),
+                        mountedFiles = cfg.mountedPhoneFiles.toList()
                     )
                 }
                 _deviceDownloads.value = scanned
@@ -2451,6 +2450,10 @@ class MainViewModel(
                 withContext(Dispatchers.IO) {
                     settingsRepo.savePersistedDownloadsIndex(scanned)
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "refreshDeviceDownloads failed safely", e)
             } finally {
                 _isScanningDownloads.value = false
             }
