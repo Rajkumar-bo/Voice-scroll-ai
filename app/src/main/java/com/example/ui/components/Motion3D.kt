@@ -50,12 +50,14 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -210,7 +212,11 @@ fun Modifier.card3DDepth(
 ): Modifier = composed {
     val tilt = LocalTilt3D.current
     val glassTheme = LocalGlassThemeStyle.current
+    val isDark = glassTheme.isDark
     val resolvedAccent = accentColor ?: MaterialTheme.colorScheme.primary
+    val baseSurface = MaterialTheme.colorScheme.surface
+    val wallColor = blenderExtrusionWallColor(baseSurface, resolvedAccent, isDark)
+    val rimBounce = lerp(resolvedAccent, Color(0xFF93C5FD), 0.35f)
 
     this
         .graphicsLayer {
@@ -218,23 +224,59 @@ fun Modifier.card3DDepth(
             rotationX = (-tilt.pitch * maxTiltDeg * tiltMultiplier).coerceIn(-10f, 10f)
             rotationY = (tilt.roll * maxTiltDeg * tiltMultiplier).coerceIn(-10f, 10f)
         }
+        .drawBehind {
+            if (size.width <= 1f || size.height <= 1f) return@drawBehind
+            val radiusPx = cornerRadius.toPx()
+            val cr = CornerRadius(radiusPx, radiusPx)
+            val depthPx = 3.6.dp.toPx()
+            val shiftX = (-tilt.roll * 1.8.dp.toPx() * tiltMultiplier).coerceIn(-3.5.dp.toPx(), 3.5.dp.toPx())
+            val shiftY = (tilt.pitch * 1.1.dp.toPx() * tiltMultiplier).coerceIn(-1.8.dp.toPx(), 1.8.dp.toPx())
+
+            // Ambient occlusion contact shadow grounding the card in the Blender studio stage
+            drawRoundRect(
+                color = if (isDark) Color.Black.copy(alpha = 0.44f) else Color(0xFF0F172A).copy(alpha = 0.14f),
+                topLeft = Offset(shiftX, depthPx + 2.8.dp.toPx() + shiftY),
+                size = Size(size.width, size.height),
+                cornerRadius = cr
+            )
+            // Solidify + Bevel extruded lower thickness wall
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        lerp(wallColor, resolvedAccent, 0.24f).copy(alpha = if (isDark) 0.90f else 0.72f),
+                        wallColor.copy(alpha = if (isDark) 0.96f else 0.80f)
+                    )
+                ),
+                topLeft = Offset(shiftX * 0.35f, depthPx),
+                size = Size(size.width, size.height),
+                cornerRadius = cr
+            )
+            // Subtle bottom bevel rim edge catchlight
+            drawRoundRect(
+                color = resolvedAccent.copy(alpha = if (isDark) 0.24f else 0.20f),
+                topLeft = Offset(shiftX * 0.35f, depthPx - 0.5.dp.toPx()),
+                size = Size(size.width, size.height),
+                cornerRadius = cr,
+                style = Stroke(width = 0.75.dp.toPx())
+            )
+        }
         .drawWithContent {
             drawContent()
             if (size.width <= 1f || size.height <= 1f) return@drawWithContent
             val radiusPx = cornerRadius.toPx()
             val cr = CornerRadius(radiusPx, radiusPx)
-            val specScale = (glassTheme.specularAlpha / 0.12f).coerceIn(0.25f, 2.2f)
-            val rimScale = (glassTheme.borderGlowAlpha / 0.44f).coerceIn(0.4f, 1.85f)
+            val specScale = (glassTheme.specularAlpha / 0.12f).coerceIn(0.30f, 2.2f)
+            val rimScale = (glassTheme.borderGlowAlpha / 0.44f).coerceIn(0.45f, 1.9f)
 
             if (enableSpecular) {
-                val lightX = size.width * (0.5f + tilt.roll * 0.42f)
-                val lightY = size.height * (0.28f - tilt.pitch * 0.35f)
-                val gradRadius = (size.maxDimension * 0.85f).coerceAtLeast(1f)
+                val lightX = size.width * (0.34f + tilt.roll * 0.38f)
+                val lightY = size.height * (0.18f - tilt.pitch * 0.30f)
+                val gradRadius = (size.maxDimension * 0.9f).coerceAtLeast(1f)
                 drawRoundRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            resolvedAccent.copy(alpha = (0.11f * specScale).coerceIn(0.02f, 0.28f)),
-                            Color.White.copy(alpha = (0.045f * specScale).coerceIn(0.01f, 0.16f)),
+                            Color.White.copy(alpha = ((if (isDark) 0.10f else 0.28f) * specScale).coerceIn(0.02f, 0.34f)),
+                            resolvedAccent.copy(alpha = (0.09f * specScale).coerceIn(0.02f, 0.24f)),
                             Color.Transparent
                         ),
                         center = Offset(lightX, lightY),
@@ -244,19 +286,20 @@ fun Modifier.card3DDepth(
                 )
             }
 
-            // Extruded 3D bevel highlight along top-left & subtle shadow rim along bottom-right
+            // 3-point studio bevel: bright key light top-left -> subtle clear mid -> Fresnel rim bottom-right
             drawRoundRect(
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        resolvedAccent.copy(alpha = (0.36f * rimScale).coerceIn(0.12f, 0.80f)),
-                        Color.White.copy(alpha = (0.10f * specScale).coerceIn(0.03f, 0.35f)),
-                        resolvedAccent.copy(alpha = (0.20f * rimScale).coerceIn(0.08f, 0.55f))
+                        Color.White.copy(alpha = ((if (isDark) 0.34f else 0.80f) * rimScale).coerceIn(0.14f, 0.88f)),
+                        resolvedAccent.copy(alpha = (0.30f * rimScale).coerceIn(0.10f, 0.72f)),
+                        Color.Transparent,
+                        rimBounce.copy(alpha = (0.32f * rimScale).coerceIn(0.10f, 0.65f))
                     ),
                     start = Offset(0f, 0f),
                     end = Offset(size.width, size.height)
                 ),
                 cornerRadius = cr,
-                style = Stroke(width = 1.1.dp.toPx())
+                style = Stroke(width = 1.2.dp.toPx())
             )
         }
 }
@@ -419,39 +462,45 @@ fun Floating3DDepthCard(
                 val cr = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx())
                 val strokePx = 1.dp.toPx()
 
-                // Plane -2: Deep floating ambient shadow & glowing backplate
+                // Plane -2: Grounded Blender Cycles AO contact shadow & deep floating slab
                 val p2Dx = (-roll * 8.dp.toPx() * tiltMultiplier)
-                val p2Dy = (pitch * 8.dp.toPx() * tiltMultiplier) + (6.dp.toPx() * (1f - press * 0.35f))
+                val p2Dy = (pitch * 8.dp.toPx() * tiltMultiplier) + (7.5.dp.toPx() * (1f - press * 0.45f))
                 val p2Alpha = if (glassTheme.isDark) {
-                    (0.54f * glassTheme.panelAlpha).coerceIn(0.20f, 0.60f)
+                    (0.62f * glassTheme.panelAlpha).coerceIn(0.24f, 0.68f)
                 } else {
-                    (0.18f * glassTheme.panelAlpha).coerceIn(0.08f, 0.24f)
+                    (0.22f * glassTheme.panelAlpha).coerceIn(0.10f, 0.28f)
                 }
                 drawRoundRect(
                     color = shadowSlabColor.copy(alpha = p2Alpha),
-                    topLeft = Offset(p2Dx, p2Dy),
+                    topLeft = Offset(p2Dx, p2Dy + 2.dp.toPx()),
                     size = size,
                     cornerRadius = cr
                 )
                 drawRoundRect(
-                    color = accentColor.copy(alpha = (glassTheme.borderGlowAlpha * 0.45f).coerceIn(0.08f, 0.42f)),
+                    color = accentColor.copy(alpha = (glassTheme.borderGlowAlpha * 0.52f).coerceIn(0.10f, 0.48f)),
                     topLeft = Offset(p2Dx, p2Dy),
                     size = size,
                     cornerRadius = cr,
                     style = Stroke(width = strokePx)
                 )
 
-                // Plane -1: Mid-extruded holographic glass stratum
-                val p1Dx = (-roll * 3.8.dp.toPx() * tiltMultiplier)
-                val p1Dy = (pitch * 3.8.dp.toPx() * tiltMultiplier) + (2.8.dp.toPx() * (1f - press * 0.35f))
+                // Plane -1: Solidified 3D extrusion bevel stratum
+                val p1Dx = (-roll * 3.6.dp.toPx() * tiltMultiplier)
+                val p1Dy = (pitch * 3.6.dp.toPx() * tiltMultiplier) + (3.8.dp.toPx() * (1f - press * 0.42f))
+                val slabWall = blenderExtrusionWallColor(resolvedContainerColor, accentColor, glassTheme.isDark)
                 drawRoundRect(
-                    color = resolvedContainerColor.copy(alpha = (glassTheme.innerPanelAlpha * 0.56f).coerceIn(0.18f, 0.58f)),
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            lerp(slabWall, accentColor, 0.26f).copy(alpha = if (glassTheme.isDark) 0.90f else 0.72f),
+                            slabWall.copy(alpha = if (glassTheme.isDark) 0.95f else 0.80f)
+                        )
+                    ),
                     topLeft = Offset(p1Dx, p1Dy),
                     size = size,
                     cornerRadius = cr
                 )
                 drawRoundRect(
-                    color = accentColor.copy(alpha = (glassTheme.borderGlowAlpha * 0.64f).coerceIn(0.12f, 0.58f)),
+                    color = accentColor.copy(alpha = (glassTheme.borderGlowAlpha * 0.72f).coerceIn(0.16f, 0.66f)),
                     topLeft = Offset(p1Dx, p1Dy),
                     size = size,
                     cornerRadius = cr,
@@ -518,13 +567,14 @@ fun Floating3DDepthCard(
                         cornerRadius = cr
                     )
 
-                    // Crisp 3D rim light bezel
+                    // Crisp 3D Blender key-light-to-Fresnel-rim bevel
                     drawRoundRect(
                         brush = Brush.linearGradient(
                             colors = listOf(
-                                accentColor.copy(alpha = (0.52f * rimScale).coerceIn(0.16f, 0.88f)),
-                                Color.White.copy(alpha = (0.18f * specScale).coerceIn(0.04f, 0.45f)),
-                                accentColor.copy(alpha = (0.28f * rimScale).coerceIn(0.10f, 0.65f))
+                                Color.White.copy(alpha = ((if (glassTheme.isDark) 0.48f else 0.90f) * rimScale).coerceIn(0.18f, 0.94f)),
+                                accentColor.copy(alpha = (0.58f * rimScale).coerceIn(0.18f, 0.90f)),
+                                Color.Transparent,
+                                lerp(accentColor, Color(0xFF93C5FD), 0.35f).copy(alpha = (0.44f * rimScale).coerceIn(0.14f, 0.78f))
                             ),
                             start = Offset(
                                 x = if (roll >= 0f) 0f else size.width,
@@ -536,7 +586,7 @@ fun Floating3DDepthCard(
                             )
                         ),
                         cornerRadius = cr,
-                        style = Stroke(width = 1.25.dp.toPx())
+                        style = Stroke(width = 1.4.dp.toPx())
                     )
                 },
             shape = shape,
@@ -707,12 +757,12 @@ fun Modifier.press3D(
         }
         .graphicsLayer {
             val p = pressProgress.value.coerceIn(0f, 1.05f)
-            cameraDistance = (12f * density).coerceAtLeast(8f)
-            val s = (1f + (pressScale - 1f) * p).coerceIn(0.85f, 1.15f)
+            cameraDistance = (11f * density).coerceAtLeast(8f)
+            val s = (1f + (pressScale - 1f) * p).coerceIn(0.84f, 1.15f)
             scaleX = s
             scaleY = s
-            rotationX = pressRotationX * p
-            translationY = pressTranslationY * p
+            rotationX = (pressRotationX * 1.25f) * p
+            translationY = (pressTranslationY + 1.5f) * p
         }
 }
 
@@ -776,12 +826,13 @@ fun Modifier.selected3DNavIcon(selected: Boolean): Modifier = composed {
     )
 
     this.graphicsLayer {
-        cameraDistance = (10f * density).coerceAtLeast(8f)
-        val s = scaleState.value.coerceIn(0.85f, 1.3f)
+        cameraDistance = (9f * density).coerceAtLeast(8f)
+        val s = scaleState.value.coerceIn(0.85f, 1.35f)
         scaleX = s
         scaleY = s
         rotationY = rotYState.value
-        translationY = liftYState.value
+        translationY = liftYState.value * 1.35f
+        shadowElevation = if (selected) 8.dp.toPx() else 0f
     }
 }
 

@@ -161,6 +161,17 @@ fun CyberGrid3DBackground(
         // Base deep obsidian or luminous prism-light backdrop
         drawRect(color = bgColor)
 
+        // Studio cyclorama overhead softbox lighting wash
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    (if (glassTheme.isDark) Color(0xFF1B2B4B) else Color.White).copy(alpha = if (glassTheme.isDark) 0.26f else 0.55f),
+                    Color.Transparent,
+                    (if (glassTheme.isDark) Color.Black else Color(0xFFCBD5E1)).copy(alpha = if (glassTheme.isDark) 0.34f else 0.18f)
+                )
+            )
+        )
+
         // Dynamic ambient 3D nebula / prism aurora glow shifting with tilt
         val horizonY = h * 0.54f + pitchShift
         val vanishX = w * 0.5f + rollShift
@@ -168,8 +179,8 @@ fun CyberGrid3DBackground(
         drawRect(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    activeAccent.copy(alpha = ((if (isServerLive) 0.16f else 0.11f) * auroraBoost).coerceIn(0f, 0.32f)),
-                    secondaryAccent.copy(alpha = (0.06f * auroraBoost).coerceIn(0f, 0.14f)),
+                    activeAccent.copy(alpha = ((if (isServerLive) 0.18f else 0.13f) * auroraBoost).coerceIn(0f, 0.34f)),
+                    secondaryAccent.copy(alpha = (0.07f * auroraBoost).coerceIn(0f, 0.16f)),
                     Color.Transparent
                 ),
                 center = Offset(vanishX, horizonY * 0.78f),
@@ -181,7 +192,7 @@ fun CyberGrid3DBackground(
         drawRect(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    secondaryAccent.copy(alpha = (0.09f * auroraBoost).coerceIn(0f, 0.18f)),
+                    secondaryAccent.copy(alpha = (0.10f * auroraBoost).coerceIn(0f, 0.20f)),
                     Color.Transparent
                 ),
                 center = Offset(w * 0.85f - rollShift, h * 0.16f + pitchShift),
@@ -208,7 +219,7 @@ fun CyberGrid3DBackground(
             }
         }
 
-        // 3D Perspective Neon Horizon Floor Grid (lower half)
+        // 3D Perspective Blender Viewport Floor Grid (lower half)
         val gridTopY = horizonY + h * 0.04f
         val gridHeight = (h - gridTopY).coerceAtLeast(1f)
         val numDepthLines = 11
@@ -218,7 +229,6 @@ fun CyberGrid3DBackground(
         // Horizontal Z-depth grid lines scrolling continuously toward the camera
         for (i in 0 until numDepthLines) {
             val t = ((i.toFloat() + scrollZ) / numDepthLines.toFloat()).coerceIn(0f, 1f)
-            // Exponential perspective spacing (t^2.2)
             val perspectiveT = t * t * (0.65f + 0.35f * t)
             val y = gridTopY + perspectiveT * gridHeight
             val alpha = (perspectiveT * 0.24f * gridBoost).coerceIn(0.01f, 0.30f)
@@ -235,35 +245,103 @@ fun CyberGrid3DBackground(
             val spread = i.toFloat() / (numRadialLines / 2f)
             val topX = vanishX + spread * w * 0.18f
             val bottomX = vanishX + spread * w * 1.65f
+            val isCenterYAxis = i == 0
             drawLine(
                 brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        activeAccent.copy(alpha = 0.06f * gridBoost),
-                        activeAccent.copy(alpha = (0.22f * gridBoost).coerceIn(0f, 0.28f))
-                    ),
+                    colors = if (isCenterYAxis) {
+                        listOf(
+                            Color.Transparent,
+                            Color(0xFF4ADE80).copy(alpha = 0.28f),
+                            Color(0xFF4ADE80).copy(alpha = 0.42f)
+                        )
+                    } else {
+                        listOf(
+                            Color.Transparent,
+                            activeAccent.copy(alpha = 0.06f * gridBoost),
+                            activeAccent.copy(alpha = (0.22f * gridBoost).coerceIn(0f, 0.28f))
+                        )
+                    },
                     startY = gridTopY,
                     endY = h
                 ),
                 start = Offset(topX, gridTopY),
                 end = Offset(bottomX, h),
-                strokeWidth = 1.0f
+                strokeWidth = if (isCenterYAxis) 1.6f else 1.0f
             )
         }
 
-        // Soft glowing horizon line
+        // Blender X-axis origin red horizon line
         drawLine(
             brush = Brush.horizontalGradient(
                 colors = listOf(
                     Color.Transparent,
-                    activeAccent.copy(alpha = 0.22f),
-                    secondaryAccent.copy(alpha = 0.18f),
+                    Color(0xFFFB7185).copy(alpha = 0.24f),
+                    activeAccent.copy(alpha = 0.34f),
+                    Color(0xFFFB7185).copy(alpha = 0.24f),
                     Color.Transparent
                 )
             ),
             start = Offset(0f, gridTopY),
             end = Offset(w, gridTopY),
-            strokeWidth = 1.4f
+            strokeWidth = 1.6f
+        )
+
+        // Orbiting Blender Studio 3D Props (softly drawn behind UI cards for depth without hurting legibility)
+        val propPhase = starPhase * (2.0 * PI).toFloat()
+        val propAlpha = if (glassTheme.isDark) 0.42f else 0.32f
+        val minDim = w.coerceAtMost(h)
+
+        // 1. Floating faceted Blender default cube (upper right)
+        drawBlenderShadedCube(
+            center = Offset(
+                x = w * 0.84f - rollShift * 1.4f,
+                y = h * 0.21f + pitchShift * 1.2f + sin(propPhase) * 14f
+            ),
+            halfSize = minDim * 0.065f,
+            rx = propPhase * 0.9f + tilt.pitch * 0.8f,
+            ry = propPhase * 1.2f + tilt.roll * 0.9f,
+            rz = 0.35f,
+            baseColor = activeAccent,
+            rimColor = secondaryAccent,
+            alpha = propAlpha
+        )
+
+        // 2. Floating glossy 3D torus ring (lower left)
+        drawBlenderShadedTorus(
+            center = Offset(
+                x = w * 0.16f + rollShift * 1.5f,
+                y = h * 0.72f - pitchShift * 1.1f + cos(propPhase) * 12f
+            ),
+            majorRadius = minDim * 0.095f,
+            tubeRadius = minDim * 0.022f,
+            rx = 1.05f + tilt.pitch * 0.5f,
+            ry = propPhase * 0.85f + tilt.roll * 0.6f,
+            rz = 0.4f,
+            baseColor = secondaryAccent,
+            highlightColor = Color.White,
+            alpha = propAlpha * 0.92f
+        )
+
+        // 3. Soft clay/metallic Blender studio spheres (depth counter-balance)
+        drawBlenderShadedSphere(
+            center = Offset(
+                x = w * 0.14f - rollShift * 0.9f,
+                y = h * 0.30f + pitchShift * 0.8f + sin(propPhase + 1.8f) * 10f
+            ),
+            radius = minDim * 0.048f,
+            baseColor = secondaryAccent,
+            rimColor = activeAccent,
+            alpha = propAlpha * 0.85f
+        )
+        drawBlenderShadedSphere(
+            center = Offset(
+                x = w * 0.86f + rollShift * 1.1f,
+                y = h * 0.76f - pitchShift * 0.9f + cos(propPhase + 0.9f) * 10f
+            ),
+            radius = minDim * 0.056f,
+            baseColor = activeAccent,
+            rimColor = tertiary,
+            alpha = propAlpha * 0.80f
         )
     }
 }
@@ -400,6 +478,15 @@ fun McpCore3DOrb(
             val satAlpha = ((satProj.z + 1.3f) / 2.3f).coerceIn(0.3f, 1f)
             drawGlowNode(Offset(satProj.x, satProj.y), 2.8f * satProj.scale, rColor, satAlpha)
         }
+
+        // Volumetric ray-traced-style Blender shaded sphere nucleus inside wireframe cage
+        drawBlenderShadedSphere(
+            center = Offset(cx, cy),
+            radius = radius * 0.42f * pulse,
+            baseColor = coreColor,
+            rimColor = ringColor,
+            alpha = if (isLive) 0.88f else 0.72f
+        )
 
         // Inner counter-rotating octahedron core
         val (octVerts, octEdges) = geometry.third

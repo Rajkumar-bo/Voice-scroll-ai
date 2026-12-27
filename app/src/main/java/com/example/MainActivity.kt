@@ -112,6 +112,7 @@ import com.example.ui.components.SurvivalChecklistDialog
 import com.example.ui.components.ThemeGlassQuickDialog
 import com.example.ui.components.TunnelStatusHeaderBar
 import com.example.ui.components.UpdatePromptDialog
+import com.example.ui.components.blenderStudioChromeBar
 import com.example.ui.components.press3D
 import com.example.ui.components.selected3DNavIcon
 import com.example.ui.search.GlobalSearchSnapshot
@@ -1050,6 +1051,7 @@ private fun RemoteMcpAppShell(
             bottomBar = {
                 if (!useRail) {
                     NavigationBar(
+                        modifier = Modifier.blenderStudioChromeBar(isTopBar = false),
                         containerColor = glassChromeContainerColor()
                     ) {
                         NAV_ITEMS.forEach { item ->
@@ -1085,6 +1087,7 @@ private fun RemoteMcpAppShell(
             ) {
                 if (useRail) {
                     NavigationRail(
+                        modifier = Modifier.blenderStudioChromeBar(isTopBar = false),
                         containerColor = glassChromeContainerColor()
                     ) {
                         NAV_ITEMS.forEach { item ->

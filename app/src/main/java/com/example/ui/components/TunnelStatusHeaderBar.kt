@@ -168,7 +168,9 @@ fun TunnelStatusHeaderBar(
     }
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .blenderStudioChromeBar(isTopBar = true),
         color = glassChromeContainerColor(),
         tonalElevation = 2.dp
     ) {

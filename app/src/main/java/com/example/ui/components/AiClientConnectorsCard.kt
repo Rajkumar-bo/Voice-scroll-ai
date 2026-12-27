@@ -918,7 +918,7 @@ fun AiClientConnectorsCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .press3D()
+                                .blenderKeycapButton(cornerRadius = 24.dp, extrusionDp = 3.5.dp)
                                 .testTag("gemini_auto_connect_btn"),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (isAutoConnecting) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
@@ -977,7 +977,7 @@ fun AiClientConnectorsCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .press3D()
+                                .blenderKeycapButton(cornerRadius = 24.dp, extrusionDp = 3.5.dp)
                                 .testTag("claude_auto_connect_btn"),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (isClaudeAutoConnecting) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary

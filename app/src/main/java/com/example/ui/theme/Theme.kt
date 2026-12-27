@@ -163,19 +163,19 @@ fun glassBorderStroke(
 ): BorderStroke {
     val glass = LocalGlassThemeStyle.current
     val baseBorder = if (isHighlighted) {
-        accent.copy(alpha = (glass.borderGlowAlpha * 1.15f).coerceIn(0.28f, 0.92f))
+        accent.copy(alpha = (glass.borderGlowAlpha * 1.25f).coerceIn(0.32f, 0.96f))
     } else {
-        val edgeFrost = if (glass.isDark) Color.White else Color.White
+        val edgeFrost = if (glass.isDark) Color(0xFFF8FAFF) else Color.White
         val neutral = MaterialTheme.colorScheme.outlineVariant
-        val rimMix = lerp(neutral, edgeFrost, (glass.borderGlowAlpha * 0.42f).coerceIn(0f, 0.45f))
-        val accentMix = lerp(rimMix, accent, (glass.accentTintAlpha * 1.6f).coerceIn(0f, 0.42f))
-        accentMix.copy(alpha = (0.28f + glass.borderGlowAlpha * 0.48f).coerceIn(0.22f, 0.86f))
+        val rimMix = lerp(neutral, edgeFrost, (glass.borderGlowAlpha * 0.56f).coerceIn(0f, 0.58f))
+        val accentMix = lerp(rimMix, accent, (glass.accentTintAlpha * 1.7f).coerceIn(0f, 0.46f))
+        accentMix.copy(alpha = (0.32f + glass.borderGlowAlpha * 0.52f).coerceIn(0.24f, 0.90f))
     }
     return BorderStroke(width = width, color = baseBorder)
 }
 
 /**
- * Adds a live diagonal frosted-glass refraction wash and specular top-left rim highlight
+ * Adds a live 3-point studio Principled BSDF sheen, softbox key reflection, and Fresnel rim bevel
  * to any M3 Card or Surface, adapting automatically to Dark/Light and [GlassmorphismStyle].
  */
 fun Modifier.glassPanelOverlay(
@@ -184,7 +184,8 @@ fun Modifier.glassPanelOverlay(
 ): Modifier = composed {
     val glass = LocalGlassThemeStyle.current
     val accent = accentColor ?: MaterialTheme.colorScheme.primary
-    val topGlintColor = if (glass.isDark) Color.White else Color.White
+    val topGlintColor = if (glass.isDark) Color(0xFFF8FAFF) else Color.White
+    val rimBounce = lerp(accent, Color(0xFF93C5FD), 0.35f)
 
     this.drawWithContent {
         drawContent()
@@ -192,32 +193,44 @@ fun Modifier.glassPanelOverlay(
         if (glass.glassStyle == GlassmorphismStyle.SOLID_SLATE) return@drawWithContent
 
         val cr = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx())
-        // Soft top-to-bottom glass reflection sheen
+        // 3-point studio key light radial wash (top-left overhead softbox)
         drawRoundRect(
-            brush = Brush.linearGradient(
+            brush = Brush.radialGradient(
                 colors = listOf(
-                    topGlintColor.copy(alpha = (glass.specularAlpha * 0.72f).coerceIn(0f, 0.28f)),
-                    accent.copy(alpha = (glass.accentTintAlpha * 0.45f).coerceIn(0f, 0.14f)),
+                    topGlintColor.copy(alpha = (glass.specularAlpha * 0.92f).coerceIn(0f, if (glass.isDark) 0.16f else 0.36f)),
+                    accent.copy(alpha = (glass.accentTintAlpha * 0.48f).coerceIn(0f, 0.12f)),
                     Color.Transparent
                 ),
-                start = Offset(0f, 0f),
-                end = Offset(size.width * 0.85f, size.height * 0.85f)
+                center = Offset(size.width * 0.22f, size.height * 0.08f),
+                radius = (size.maxDimension * 0.88f).coerceAtLeast(1f)
             ),
             cornerRadius = cr
         )
-        // Crisp inner frost rim bevel
+        // Subtle lower bounce shade for volumetric curvature
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    Color.Transparent,
+                    Color.Black.copy(alpha = if (glass.isDark) 0.18f else 0.05f)
+                )
+            ),
+            cornerRadius = cr
+        )
+        // Crisp machined studio bevel: bright key top-left, colored Fresnel rim bottom-right
         drawRoundRect(
             brush = Brush.linearGradient(
                 colors = listOf(
-                    topGlintColor.copy(alpha = (glass.borderGlowAlpha * 0.48f).coerceIn(0.06f, 0.55f)),
-                    accent.copy(alpha = (glass.borderGlowAlpha * 0.52f).coerceIn(0.08f, 0.58f)),
-                    accent.copy(alpha = (glass.borderGlowAlpha * 0.22f).coerceIn(0.04f, 0.28f))
+                    topGlintColor.copy(alpha = (glass.borderGlowAlpha * 0.72f).coerceIn(0.14f, if (glass.isDark) 0.56f else 0.88f)),
+                    accent.copy(alpha = (glass.borderGlowAlpha * 0.46f).coerceIn(0.08f, 0.50f)),
+                    Color.Transparent,
+                    rimBounce.copy(alpha = (glass.borderGlowAlpha * 0.52f).coerceIn(0.08f, 0.48f))
                 ),
                 start = Offset(0f, 0f),
                 end = Offset(size.width, size.height)
             ),
             cornerRadius = cr,
-            style = Stroke(width = 1.dp.toPx())
+            style = Stroke(width = 1.15.dp.toPx())
         )
     }
 }

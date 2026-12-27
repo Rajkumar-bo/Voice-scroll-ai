@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -122,10 +123,15 @@ fun Text3DAnimated(
             translationY = bob
         }
     ) {
-        // Back extruded 3D layers (non-semantic)
+        // Back AO-darkened Blender extrusion stack (non-semantic)
+        val deepBackColor = lerp(Color(0xFF040814), depthColor, 0.42f)
         for (layerIdx in safeLayers downTo 1) {
             val frac = layerIdx.toFloat() / safeLayers.toFloat()
-            val layerColor = if (layerIdx == safeLayers) highlightColor else depthColor.copy(alpha = (0.55f - frac * 0.22f).coerceIn(0.18f, 0.65f))
+            val layerColor = if (layerIdx == safeLayers) {
+                highlightColor.copy(alpha = 0.50f)
+            } else {
+                lerp(depthColor, deepBackColor, frac * 0.72f).copy(alpha = (0.86f - frac * 0.24f).coerceIn(0.32f, 0.90f))
+            }
             Text(
                 text = text,
                 style = resolvedStyle,
@@ -136,11 +142,26 @@ fun Text3DAnimated(
                     .clearAndSetSemantics { }
                     .graphicsLayer {
                         val stepPx = depthStepDp.toPx() * layerIdx
-                        translationX = stepPx * 0.7f - tilt.roll * stepPx * 0.55f
-                        translationY = stepPx + tilt.pitch * stepPx * 0.55f
+                        translationX = stepPx * 0.65f - tilt.roll * stepPx * 0.60f
+                        translationY = stepPx * 1.15f + tilt.pitch * stepPx * 0.60f
                     }
             )
         }
+
+        // Subtle crisp top-left studio bevel highlight rim (non-semantic)
+        Text(
+            text = text,
+            style = resolvedStyle,
+            color = Color.White.copy(alpha = 0.28f),
+            maxLines = maxLines,
+            overflow = overflow,
+            modifier = Modifier
+                .clearAndSetSemantics { }
+                .graphicsLayer {
+                    translationX = -0.6.dp.toPx() + tilt.roll * 0.8.dp.toPx()
+                    translationY = -0.6.dp.toPx() - tilt.pitch * 0.8.dp.toPx()
+                }
+        )
 
         // Primary crisp front face
         Text(
@@ -195,46 +216,38 @@ fun Icon3DAnimated(
             },
         contentAlignment = Alignment.Center
     ) {
-        // Extruded backplate shadow + rotating orbital neon ring drawn purely on GPU
+        // Extruded backplate shadow + Blender shaded 3D sphere puck + orbital sheen ring
         Canvas(modifier = Modifier.fillMaxSize()) {
             val r = size.minDimension / 2f
             val center = Offset(size.width / 2f, size.height / 2f)
 
-            // Plane -1 extruded depth slab
+            // Extruded darker 3D cylinder/puck edge wall
             drawCircle(
-                color = accentColor.copy(alpha = 0.24f),
+                color = lerp(Color(0xFF030712), accentColor, 0.35f).copy(alpha = 0.78f),
                 radius = r * 0.86f,
                 center = Offset(
-                    center.x - tilt.roll * 2.2.dp.toPx(),
-                    center.y + 2.8.dp.toPx() + tilt.pitch * 2.dp.toPx()
+                    center.x - tilt.roll * 1.8.dp.toPx(),
+                    center.y + 3.0.dp.toPx() + tilt.pitch * 1.8.dp.toPx()
                 )
             )
 
-            // Volumetric core sphere radial glow
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        accentColor.copy(alpha = 0.32f),
-                        secondaryColor.copy(alpha = 0.14f),
-                        Color.Transparent
-                    ),
-                    center = Offset(
-                        center.x - r * 0.28f + tilt.roll * 2.dp.toPx(),
-                        center.y - r * 0.32f - tilt.pitch * 2.dp.toPx()
-                    ),
-                    radius = r * 0.98f
-                ),
-                radius = r * 0.90f,
-                center = center
+            // Ray-traced-look 3-point shaded Blender sphere badge
+            drawBlenderShadedSphere(
+                center = center,
+                radius = r * 0.86f,
+                baseColor = accentColor.copy(alpha = 0.82f),
+                rimColor = lerp(secondaryColor, Color(0xFF93C5FD), 0.35f),
+                alpha = 0.88f,
+                castShadowOffset = Offset(-tilt.roll * 1.4.dp.toPx(), 4.2.dp.toPx())
             )
 
-            // Glossy beveled rim
+            // Crisp beveled rim catchlight
             drawCircle(
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.55f),
-                        accentColor.copy(alpha = 0.72f),
-                        secondaryColor.copy(alpha = 0.38f)
+                        Color.White.copy(alpha = 0.78f),
+                        accentColor.copy(alpha = 0.55f),
+                        secondaryColor.copy(alpha = 0.52f)
                     )
                 ),
                 radius = r * 0.84f,
@@ -249,15 +262,16 @@ fun Icon3DAnimated(
                         brush = Brush.sweepGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                secondaryColor.copy(alpha = 0.85f),
+                                secondaryColor.copy(alpha = 0.90f),
+                                Color.White.copy(alpha = 0.78f),
                                 accentColor,
                                 Color.Transparent
                             )
                         ),
                         startAngle = 0f,
-                        sweepAngle = 210f,
+                        sweepAngle = 215f,
                         useCenter = false,
-                        style = Stroke(width = 1.5.dp.toPx())
+                        style = Stroke(width = 1.6.dp.toPx())
                     )
                 }
             }
@@ -277,11 +291,11 @@ fun Icon3DAnimated(
                 }
         )
 
-        // Crisp front 3D Icon
+        // Crisp front 3D Icon (white studio contrast over shaded sphere)
         Icon(
             imageVector = imageVector,
             contentDescription = contentDescription,
-            tint = accentColor,
+            tint = Color.White,
             modifier = Modifier
                 .size(iconSize)
                 .graphicsLayer {
@@ -359,57 +373,71 @@ fun Emoji3DAnimated(
                 scaleY = popScale.value
             }
             .drawBehind {
-                val r = 11.dp.toPx()
+                val r = 11.5.dp.toPx()
                 val cr = CornerRadius(r, r)
 
-                // Extruded 3D bottom slab
+                // Soft AO contact shadow on studio floor
                 drawRoundRect(
-                    color = accentColor.copy(alpha = 0.28f),
+                    color = Color.Black.copy(alpha = 0.34f),
                     topLeft = Offset(
-                        -tilt.roll * 1.6.dp.toPx(),
-                        3.dp.toPx() + tilt.pitch * 1.2.dp.toPx()
+                        -tilt.roll * 1.4.dp.toPx(),
+                        5.2.dp.toPx() + tilt.pitch * 1.4.dp.toPx()
                     ),
                     size = this.size,
                     cornerRadius = cr
                 )
 
-                // Volumetric glass squircle body
+                // Solidified darker 3D squircle extrusion wall (Blender clay/glass keycap pedestal)
                 drawRoundRect(
-                    brush = Brush.verticalGradient(
+                    color = lerp(Color(0xFF040814), accentColor, 0.38f).copy(alpha = 0.88f),
+                    topLeft = Offset(
+                        -tilt.roll * 1.2.dp.toPx(),
+                        3.2.dp.toPx() + tilt.pitch * 1.1.dp.toPx()
+                    ),
+                    size = this.size,
+                    cornerRadius = cr
+                )
+
+                // Volumetric Principled BSDF glossy squircle dome
+                drawRoundRect(
+                    brush = Brush.radialGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.20f),
-                            accentColor.copy(alpha = 0.16f),
-                            Color.Black.copy(alpha = 0.28f)
-                        )
+                            Color.White.copy(alpha = 0.42f),
+                            accentColor.copy(alpha = 0.34f),
+                            lerp(Color(0xFF060B18), accentColor, 0.28f).copy(alpha = 0.72f)
+                        ),
+                        center = Offset(this.size.width * 0.28f, this.size.height * 0.20f),
+                        radius = this.size.maxDimension * 0.95f
                     ),
                     cornerRadius = cr
                 )
 
-                // Glossy top-left dome specular glint
+                // Softbox rectangular-feel catchlight highlight dot
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.45f),
+                            Color.White.copy(alpha = 0.72f),
                             Color.Transparent
                         ),
-                        center = Offset(this.size.width * 0.30f, this.size.height * 0.22f),
-                        radius = this.size.minDimension * 0.48f
+                        center = Offset(this.size.width * 0.28f, this.size.height * 0.22f),
+                        radius = this.size.minDimension * 0.34f
                     ),
-                    radius = this.size.minDimension * 0.42f,
-                    center = Offset(this.size.width * 0.30f, this.size.height * 0.22f)
+                    radius = this.size.minDimension * 0.30f,
+                    center = Offset(this.size.width * 0.28f, this.size.height * 0.22f)
                 )
 
-                // Crisp rim bevel
+                // Crisp studio key-to-Fresnel bevel rim
                 drawRoundRect(
                     brush = Brush.linearGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = if (showOrbitGlow) 0.78f else 0.48f),
-                            accentColor.copy(alpha = if (showOrbitGlow) 0.85f else 0.52f),
-                            Color.Transparent
+                            Color.White.copy(alpha = if (showOrbitGlow) 0.88f else 0.62f),
+                            accentColor.copy(alpha = if (showOrbitGlow) 0.88f else 0.56f),
+                            Color.Transparent,
+                            lerp(accentColor, Color(0xFF93C5FD), 0.35f).copy(alpha = 0.55f)
                         )
                     ),
                     cornerRadius = cr,
-                    style = Stroke(width = if (showOrbitGlow) 1.5.dp.toPx() else 1.dp.toPx())
+                    style = Stroke(width = if (showOrbitGlow) 1.6.dp.toPx() else 1.2.dp.toPx())
                 )
 
                 // Ambient volumetric aura halo when highlighted
@@ -417,11 +445,11 @@ fun Emoji3DAnimated(
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                accentColor.copy(alpha = 0.28f),
+                                accentColor.copy(alpha = 0.34f),
                                 Color.Transparent
                             )
                         ),
-                        radius = this.size.maxDimension * 0.72f,
+                        radius = this.size.maxDimension * 0.78f,
                         center = Offset(this.size.width / 2f, this.size.height / 2f)
                     )
                 }
@@ -509,12 +537,22 @@ fun Media3DAnimatedFrame(
             }
             .drawBehind {
                 val cr = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx())
-                // Floating 3D extruded ambient drop slab
+                // Grounded AO contact shadow
                 drawRoundRect(
-                    color = accentColor.copy(alpha = 0.25f),
+                    color = Color.Black.copy(alpha = 0.42f),
                     topLeft = Offset(
                         -tilt.roll * 5.dp.toPx(),
-                        7.dp.toPx() + tilt.pitch * 4.dp.toPx()
+                        10.5.dp.toPx() + tilt.pitch * 4.dp.toPx()
+                    ),
+                    size = this.size,
+                    cornerRadius = cr
+                )
+                // Machined Solidify 3D frame extrusion wall
+                drawRoundRect(
+                    color = lerp(Color(0xFF040814), accentColor, 0.34f).copy(alpha = 0.90f),
+                    topLeft = Offset(
+                        -tilt.roll * 3.2.dp.toPx(),
+                        6.2.dp.toPx() + tilt.pitch * 2.5.dp.toPx()
                     ),
                     size = this.size,
                     cornerRadius = cr
@@ -526,14 +564,27 @@ fun Media3DAnimatedFrame(
                 drawContent()
                 val cr = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx())
 
+                // Softbox top-left static glass glare for tangible lens thickness
+                drawRoundRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.16f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.18f, size.height * 0.12f),
+                        radius = size.maxDimension * 0.65f
+                    ),
+                    cornerRadius = cr
+                )
+
                 // Sweeping holographic glass sheen across the 3D image/video plane
                 val sPos = shimmerState.value * size.width
                 drawRoundRect(
                     brush = Brush.linearGradient(
                         colors = listOf(
                             Color.Transparent,
-                            Color.White.copy(alpha = 0.14f),
-                            secondaryColor.copy(alpha = 0.12f),
+                            Color.White.copy(alpha = 0.18f),
+                            secondaryColor.copy(alpha = 0.14f),
                             Color.Transparent
                         ),
                         start = Offset(sPos - size.width * 0.28f, 0f),
@@ -542,17 +593,25 @@ fun Media3DAnimatedFrame(
                     cornerRadius = cr
                 )
 
-                // Crisp 3D rim border
+                // Inner recessed AO shadow border
+                drawRoundRect(
+                    color = Color.Black.copy(alpha = 0.35f),
+                    cornerRadius = cr,
+                    style = Stroke(width = 3.2.dp.toPx())
+                )
+
+                // Crisp machined Blender studio rim bevel
                 drawRoundRect(
                     brush = Brush.linearGradient(
                         colors = listOf(
+                            Color.White.copy(alpha = 0.72f),
                             accentColor.copy(alpha = 0.85f),
-                            Color.White.copy(alpha = 0.26f),
-                            secondaryColor.copy(alpha = 0.72f)
+                            Color.Transparent,
+                            secondaryColor.copy(alpha = 0.80f)
                         )
                     ),
                     cornerRadius = cr,
-                    style = Stroke(width = 1.6.dp.toPx())
+                    style = Stroke(width = 1.8.dp.toPx())
                 )
             }
     ) {
