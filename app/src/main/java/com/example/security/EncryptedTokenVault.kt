@@ -73,6 +73,32 @@ object EncryptedTokenVault {
         }.getOrNull()
     }
 
+    private const val ENCRYPTED_SECRET_PREFIX = "enc:"
+
+    /**
+     * Encrypts a sensitive credential (tunnel auth token, bearer token, API key) using the
+     * Android Keystore AES-256-GCM key. Blank strings remain blank.
+     */
+    fun encryptSecretIfNeeded(plaintext: String, keyVersion: Int = 1): String {
+        val clean = plaintext.trim()
+        if (clean.isEmpty()) return ""
+        if (clean.startsWith(ENCRYPTED_SECRET_PREFIX)) return clean
+        val (blob, _) = encrypt(clean, keyVersion)
+        return "$ENCRYPTED_SECRET_PREFIX$blob"
+    }
+
+    /**
+     * Decrypts a prefixed secret blob stored in Preferences; transparently falls back to
+     * raw plaintext if migrating from an older unencrypted preference entry.
+     */
+    fun decryptSecretOrPlaintext(stored: String?): String {
+        val clean = stored?.trim().orEmpty()
+        if (clean.isEmpty()) return ""
+        if (!clean.startsWith(ENCRYPTED_SECRET_PREFIX)) return clean
+        val blob = clean.removePrefix(ENCRYPTED_SECRET_PREFIX)
+        return decrypt(blob).orEmpty()
+    }
+
     /**
      * Rotates the vault master key to [currentVersion + 1], re-encrypts [sessions],
      * removes the retired Keystore alias, and returns (newEncryptedBlob, newVersion, hardwareBacked).

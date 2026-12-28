@@ -427,6 +427,8 @@ class UniversalSshTunnelClient {
         transportProfile: TunnelTransportProfile = TunnelTransportProfile.AUTO_ADAPTIVE,
         proxyConfig: TunnelProxyConfig = TunnelProxyConfig(),
         backoffPolicy: TunnelBackoffPolicy = TunnelBackoffPolicy(),
+        singleProviderOnly: Boolean = true,
+        authToken: String = "",
         onLocalServerUnreachable: ((Int) -> Unit)? = null,
         onMetricsEvent: (TunnelClientEvent) -> Unit = {},
         onStateChanged: (status: TunnelStatus, publicUrl: String, activeCount: Int, error: String?) -> Unit
@@ -443,12 +445,14 @@ class UniversalSshTunnelClient {
         supervisorJob = scope.launch {
             var attempt = 0
             var everConnected = false
-            var lastFailureMsg = "Establishing universal HTTPS SSH tunnel..."
+            var lastFailureMsg = "Establishing single-provider HTTPS SSH tunnel..."
 
             while (running.get() && isActive) {
                 val routes = buildRouteCascade(
                     relayHost = relayHost,
-                    transportProfile = transportProfile
+                    transportProfile = transportProfile,
+                    singleProviderOnly = singleProviderOnly,
+                    authToken = authToken
                 )
                 val primaryRoute = routes.first()
                 onMetricsEvent(
@@ -1149,17 +1153,20 @@ class UniversalSshTunnelClient {
 
     private fun buildRouteCascade(
         relayHost: String,
-        transportProfile: TunnelTransportProfile
+        transportProfile: TunnelTransportProfile,
+        singleProviderOnly: Boolean = true,
+        authToken: String = ""
     ): List<SshTunnelRoute> {
         val useDoh = transportProfile == TunnelTransportProfile.DIRECT_DOH_IPV4 ||
             transportProfile == TunnelTransportProfile.PORT_80_LEASE
+        val cleanToken = authToken.trim().takeIf { it.isNotBlank() && !it.contains(':') && !it.contains('@') }
 
         val pinggyPrimary = SshTunnelRoute(
             id = "pinggy_a_443",
             kind = ProviderKind.PINGGY,
             host = "a.pinggy.io",
             port = 443,
-            username = "free",
+            username = cleanToken ?: "free",
             label = "Pinggy HTTPS (443)",
             protocolTag = "SSH-443 HTTPS",
             useDohIpv4 = useDoh
@@ -1169,7 +1176,7 @@ class UniversalSshTunnelClient {
             kind = ProviderKind.PINGGY,
             host = "free.pinggy.io",
             port = 443,
-            username = "free",
+            username = cleanToken ?: "free",
             label = "Pinggy Edge (443)",
             protocolTag = "SSH-443 HTTPS",
             useDohIpv4 = useDoh
@@ -1206,6 +1213,15 @@ class UniversalSshTunnelClient {
         )
 
         val preferredHost = runCatching { URI(relayHost.trim()).host }.getOrNull()?.lowercase(Locale.US).orEmpty()
+        if (singleProviderOnly) {
+            val single = when {
+                preferredHost.contains("localhost.run") || transportProfile == TunnelTransportProfile.TLS_1_2_STRICT -> lhr22
+                preferredHost.contains("free.pinggy.io") || transportProfile == TunnelTransportProfile.ALT_SNI_LOCA_LT -> pinggyFree
+                preferredHost.contains("serveo") -> serveo22
+                else -> pinggyPrimary
+            }
+            return listOf(single)
+        }
         val nowMs = System.currentTimeMillis()
         val serveoCooldownUntil = routeCooldowns[serveo22.id] ?: 0L
         val includeServeoFallback = serveoCooldownUntil <= nowMs || preferredHost.contains("serveo")
@@ -1217,7 +1233,6 @@ class UniversalSshTunnelClient {
                 listOfNotNull(pinggyFree, pinggyPrimary, lhr443, lhr22, serveo22.takeIf { includeServeoFallback })
             }
             else -> {
-                // Always prefer longest-lived splash-free port-443/22 routes (Pinggy -> localhost.run) over Serveo.
                 listOfNotNull(pinggyPrimary, lhr443, lhr22, pinggyFree, serveo22.takeIf { includeServeoFallback })
             }
         }

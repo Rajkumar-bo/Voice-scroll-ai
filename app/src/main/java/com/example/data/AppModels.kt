@@ -420,8 +420,8 @@ object MacroLatencyThresholdDefaults {
 
 object TunnelAutoTurboDefaults {
     const val MIN_WS_PING_THRESHOLD_MS = 100L
-    const val MAX_WS_PING_THRESHOLD_MS = 3000L
-    const val DEFAULT_WS_PING_THRESHOLD_MS = 450L
+    const val MAX_WS_PING_THRESHOLD_MS = 10_000L
+    const val DEFAULT_WS_PING_THRESHOLD_MS = 4000L
 
     fun normalize(ms: Long): Long = ms.coerceIn(MIN_WS_PING_THRESHOLD_MS, MAX_WS_PING_THRESHOLD_MS)
 }
@@ -712,7 +712,7 @@ data class NetworkLatencyTelemetry(
 )
 
 data class ServerConfig(
-    val port: Int = 8080,
+    val port: Int = 3080,
     val bindAllInterfaces: Boolean = true,
     val continuousServerEnabled: Boolean = true,
     val startOnBootEnabled: Boolean = true,
@@ -730,6 +730,7 @@ data class ServerConfig(
     val tunnelSubdomain: String = "",
     val persistentRelayUrl: String = "",
     val persistentRelaySecret: String = "",
+    val tunnelAuthToken: String = "",
     val tokenOptimization: TokenOptimizationLevel = TokenOptimizationLevel.BALANCED,
     val readOnlyMode: Boolean = false,
     val disabledTools: Set<String> = emptySet(),
@@ -765,7 +766,7 @@ data class ServerConfig(
     val turboRelayHost: String = "",
     val turboRelayIp: String = "",
     val customRelayHost: String = "",
-    val autoTurboOnHighWsPing: Boolean = true,
+    val autoTurboOnHighWsPing: Boolean = false,
     val wsPingWarningThresholdMs: Long = TunnelAutoTurboDefaults.DEFAULT_WS_PING_THRESHOLD_MS,
     val autoReconnectOnWsDrop: Boolean = true,
     val autoRetryFailedMacrosOnLatencySpike: Boolean = true,

@@ -6,12 +6,14 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import com.example.ai.AutonomousWorkflowEngine
+import com.example.data.AppErrorCode
 import com.example.data.AppStateRegistry
 import com.example.data.AuditLogEntry
 import com.example.data.GestureMacro
 import com.example.data.GestureMacroCodec
 import com.example.data.GestureMacroStep
 import com.example.data.GestureMacroStepType
+import com.example.data.ReliabilitySanitizer
 import com.example.data.SettingsRepository
 import com.example.data.TokenOptimizationLevel
 import com.example.data.ToolCategory
@@ -23,7 +25,11 @@ import com.example.service.GesturePoint
 import com.example.service.GestureStrokeSpec
 import com.example.service.RemoteControlAccessibilityService
 import com.example.shizuku.ShizukuAdbBridge
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -36,6 +42,81 @@ data class ToolExecutionResult(
     val estimatedTokensSaved: Int = 0,
     val durationMs: Long = 0L
 )
+
+/**
+ * Enforces tool execution timeouts (10s) and safe retry rules:
+ * - Read-only tools may retry up to 3 times with exponential backoff (1s, 2s, 4s).
+ * - Write tools must NEVER auto-retry; on timeout, capture and return current screen state.
+ */
+object ToolExecutionPolicy {
+    const val TOOL_TIMEOUT_MS: Long = 10_000L
+    val READ_RETRY_DELAYS_MS: List<Long> = listOf(1_000L, 2_000L, 4_000L)
+
+    fun isNonRetryableFailure(resultText: String): Boolean {
+        val lower = resultText.lowercase(Locale.US)
+        return lower.contains("accessibility service is off") ||
+            lower.contains("accessibility service is not enabled") ||
+            lower.contains("blocked by read-only mode") ||
+            lower.contains("unknown tool:") ||
+            lower.contains("unhandled tool:") ||
+            lower.contains("is required") ||
+            lower.contains("missing required") ||
+            lower.contains("parameter '")
+    }
+
+    suspend fun executeWithPolicy(
+        isWriteAction: Boolean,
+        timeoutMs: Long = TOOL_TIMEOUT_MS,
+        delayFn: suspend (Long) -> Unit = { delay(it) },
+        captureScreenStateOnTimeout: () -> String = { "" },
+        block: suspend () -> ToolExecutionResult
+    ): ToolExecutionResult {
+        val retryDelays = if (isWriteAction) emptyList() else READ_RETRY_DELAYS_MS
+        val maxAttempts = 1 + retryDelays.size
+        var lastResult = ToolExecutionResult(false, "Tool execution did not complete.")
+
+        for (attemptIdx in 0 until maxAttempts) {
+            val result = try {
+                withTimeout(timeoutMs) {
+                    block()
+                }
+            } catch (_: TimeoutCancellationException) {
+                val timeoutMsg = AppErrorCode.TIMEOUT.formatMessage()
+                val text = if (isWriteAction) {
+                    val snapshot = runCatching { captureScreenStateOnTimeout() }.getOrNull().orEmpty().trim()
+                    if (snapshot.isNotEmpty()) {
+                        "$timeoutMsg\n\n[Current Screen State After Write Timeout]\n$snapshot"
+                    } else {
+                        timeoutMsg
+                    }
+                } else {
+                    timeoutMsg
+                }
+                ToolExecutionResult(false, text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ToolExecutionResult(
+                    false,
+                    ReliabilitySanitizer.sanitizeUiMessage(
+                        rawMessage = e.localizedMessage ?: e.javaClass.simpleName,
+                        fallbackCode = null
+                    )
+                )
+            }
+
+            if (result.success) return result
+            lastResult = result
+            if (isWriteAction || isNonRetryableFailure(result.text)) {
+                return result
+            }
+            if (attemptIdx < retryDelays.size) {
+                delayFn(retryDelays[attemptIdx])
+            }
+        }
+        return lastResult
+    }
+}
 
 /**
  * Executes all MCP tools natively on Android with Privacy Mode redaction/restoration,
@@ -98,7 +179,19 @@ class McpToolExecutor(private val context: Context) {
             )
         }
 
-        val rawResult = try {
+        val rawResult = ToolExecutionPolicy.executeWithPolicy(
+            isWriteAction = isWrite,
+            timeoutMs = ToolExecutionPolicy.TOOL_TIMEOUT_MS,
+            captureScreenStateOnTimeout = {
+                val svc = RemoteControlAccessibilityService.instance
+                if (svc != null) {
+                    val snapshot = svc.readScreenTree(TokenOptimizationLevel.BALANCED, includeAllWindows = true)
+                    "[Screen: ${snapshot.packageName} | ${snapshot.nodeCount} nodes]\n${snapshot.compactText}"
+                } else {
+                    AppErrorCode.ACCESSIBILITY_DISABLED.formatMessage()
+                }
+            }
+        ) {
             when (toolName) {
                 // Screen & Live Interaction
                 "batch_actions" -> handleBatchActions(args)
@@ -275,8 +368,6 @@ class McpToolExecutor(private val context: Context) {
 
                 else -> ToolExecutionResult(false, "Unhandled tool: $toolName")
             }
-        } catch (e: Exception) {
-            ToolExecutionResult(false, "Error executing $toolName: ${e.localizedMessage ?: e.javaClass.simpleName}")
         }
 
         // Keep workspace source code, APK inspection, and shell output verbatim so paths/JSON/code aren't mangled
@@ -303,7 +394,7 @@ class McpToolExecutor(private val context: Context) {
 
     private fun missingA11yResult(): ToolExecutionResult = ToolExecutionResult(
         success = false,
-        text = "Accessibility Service is not enabled. Open Remote MCP -> Control -> Enable Accessibility Control in Android Settings."
+        text = AppErrorCode.ACCESSIBILITY_DISABLED.formatMessage()
     )
 
     private fun handleReadScreen(args: JSONObject): ToolExecutionResult {

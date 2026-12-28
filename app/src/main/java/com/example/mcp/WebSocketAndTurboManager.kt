@@ -1,7 +1,10 @@
 package com.example.mcp
 
 import android.os.SystemClock
+import com.example.data.AppErrorCode
 import com.example.data.AppStateRegistry
+import com.example.data.DropIncidentRecord
+import com.example.data.ReliabilitySanitizer
 import com.example.data.TelemetryEventLog
 import com.example.data.TelemetryLogCategory
 import com.example.data.TelemetryLogSeverity
@@ -38,6 +41,7 @@ import java.net.Socket
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -87,10 +91,10 @@ data class WebSocketPingState(
 class WebSocketPingMonitor {
     companion object {
         internal fun pingIntervalMsFor(isPublicWss: Boolean): Long =
-            if (isPublicWss) 12_000L else 2_000L
+            if (isPublicWss) 10_000L else 2_000L
 
         internal fun staleTimeoutNsFor(isPublicWss: Boolean): Long =
-            if (isPublicWss) 28_000_000_000L else 8_000_000_000L
+            if (isPublicWss) 9_500_000_000L else 8_000_000_000L
 
         internal fun reconnectDelayMsFor(attempt: Int, isPublicWss: Boolean): Long {
             val safeAttempt = attempt.coerceAtLeast(1)
@@ -117,6 +121,7 @@ class WebSocketPingMonitor {
     private val seqGenerator = AtomicLong(1L)
     private val consecutiveTimeouts = AtomicInteger(0)
     private val consecutiveReconnectAttempts = AtomicInteger(0)
+    private val dropIncidentLogged = AtomicBoolean(false)
     private val pendingTimestamps = ConcurrentHashMap<Long, Pair<Long, Long>>() // seq -> (elapsedRealtimeNanos, wallMs)
 
     @Volatile
@@ -297,6 +302,7 @@ class WebSocketPingMonitor {
                 }
                 consecutiveTimeouts.set(0)
                 consecutiveReconnectAttempts.set(0)
+                dropIncidentLogged.set(false)
                 pendingTimestamps.clear()
                 val wasRecovered = hadDropSinceConnect || _state.value.reconnectCount > 0
                 hadDropSinceConnect = false
@@ -345,8 +351,12 @@ class WebSocketPingMonitor {
                 activeSocket = null
                 pingLoopJob?.cancel()
                 hadDropSinceConnect = true
-                val msg = response?.let { "HTTP ${it.code}: ${t.localizedMessage ?: it.message}" }
+                val rawMsg = response?.let { "HTTP ${it.code}: ${t.localizedMessage ?: it.message}" }
                     ?: (t.localizedMessage ?: "WebSocket connection failed")
+                val msg = ReliabilitySanitizer.sanitizeUiMessage(
+                    rawMessage = rawMsg,
+                    fallbackCode = AppErrorCode.TUNNEL_DOWN
+                )
                 val shouldAutoReconnect = autoReconnectEnabled && _state.value.monitoringEnabled && currentTargetUrl.isNotBlank()
                 val nextCount = _state.value.reconnectCount + 1
                 _state.update {
@@ -356,16 +366,26 @@ class WebSocketPingMonitor {
                         statusDetail = if (shouldAutoReconnect) "$msg — auto-reconnecting..." else "$msg (auto-reconnect off — tap Ping Now)"
                     )
                 }
-                AppStateRegistry.recordTelemetryEvent(
-                    TelemetryEventLog(
-                        category = TelemetryLogCategory.WS_RECONNECT,
-                        severity = if (shouldAutoReconnect) TelemetryLogSeverity.WARNING else TelemetryLogSeverity.ERROR,
-                        title = if (shouldAutoReconnect) "WebSocket dropped — auto-reconnecting" else "WebSocket dropped (auto-reconnect off)",
-                        message = "$msg (drop #$nextCount).",
-                        source = "WebSocketPingMonitor",
-                        detail = "Transport: $currentTransportLabel • Endpoint: $currentTargetUrl"
+                if (dropIncidentLogged.compareAndSet(false, true)) {
+                    AppStateRegistry.recordDropIncident(
+                        DropIncidentRecord(
+                            source = "WebSocketPingMonitor",
+                            errorCode = AppErrorCode.TUNNEL_DOWN,
+                            cause = AppErrorCode.TUNNEL_DOWN.formatMessage(detail = msg),
+                            endpoint = ReliabilitySanitizer.redactTokens(currentTargetUrl)
+                        )
                     )
-                )
+                    AppStateRegistry.recordTelemetryEvent(
+                        TelemetryEventLog(
+                            category = TelemetryLogCategory.WS_RECONNECT,
+                            severity = if (shouldAutoReconnect) TelemetryLogSeverity.WARNING else TelemetryLogSeverity.ERROR,
+                            title = if (shouldAutoReconnect) "WebSocket dropped — auto-reconnecting" else "WebSocket dropped (auto-reconnect off)",
+                            message = "$msg (drop #$nextCount).",
+                            source = "WebSocketPingMonitor",
+                            detail = "Transport: $currentTransportLabel • Endpoint: ${ReliabilitySanitizer.redactTokens(currentTargetUrl)}"
+                        )
+                    )
+                }
                 if (shouldAutoReconnect) {
                     scheduleReconnect()
                 }
@@ -379,6 +399,10 @@ class WebSocketPingMonitor {
                     hadDropSinceConnect = true
                     val shouldAutoReconnect = autoReconnectEnabled
                     val nextCount = _state.value.reconnectCount + 1
+                    val cleanReason = ReliabilitySanitizer.sanitizeUiMessage(
+                        rawMessage = reason.ifBlank { "Connection closed ($code)" },
+                        fallbackCode = AppErrorCode.TUNNEL_DOWN
+                    )
                     _state.update {
                         it.copy(
                             status = if (shouldAutoReconnect) WebSocketMonitorStatus.RECONNECTING else WebSocketMonitorStatus.ERROR,
@@ -390,16 +414,26 @@ class WebSocketPingMonitor {
                             }
                         )
                     }
-                    AppStateRegistry.recordTelemetryEvent(
-                        TelemetryEventLog(
-                            category = TelemetryLogCategory.WS_RECONNECT,
-                            severity = if (shouldAutoReconnect) TelemetryLogSeverity.WARNING else TelemetryLogSeverity.ERROR,
-                            title = if (shouldAutoReconnect) "WebSocket closed ($code) — auto-reconnecting" else "WebSocket closed ($code)",
-                            message = "${reason.ifBlank { "Connection closed" }} (drop #$nextCount).",
-                            source = "WebSocketPingMonitor",
-                            detail = "Transport: $currentTransportLabel • Endpoint: $currentTargetUrl • Auto-reconnect: $shouldAutoReconnect"
+                    if (dropIncidentLogged.compareAndSet(false, true)) {
+                        AppStateRegistry.recordDropIncident(
+                            DropIncidentRecord(
+                                source = "WebSocketPingMonitor",
+                                errorCode = AppErrorCode.TUNNEL_DOWN,
+                                cause = AppErrorCode.TUNNEL_DOWN.formatMessage(detail = cleanReason),
+                                endpoint = ReliabilitySanitizer.redactTokens(currentTargetUrl)
+                            )
                         )
-                    )
+                        AppStateRegistry.recordTelemetryEvent(
+                            TelemetryEventLog(
+                                category = TelemetryLogCategory.WS_RECONNECT,
+                                severity = if (shouldAutoReconnect) TelemetryLogSeverity.WARNING else TelemetryLogSeverity.ERROR,
+                                title = if (shouldAutoReconnect) "WebSocket closed ($code) — auto-reconnecting" else "WebSocket closed ($code)",
+                                message = "$cleanReason (drop #$nextCount).",
+                                source = "WebSocketPingMonitor",
+                                detail = "Transport: $currentTransportLabel • Endpoint: ${ReliabilitySanitizer.redactTokens(currentTargetUrl)} • Auto-reconnect: $shouldAutoReconnect"
+                            )
+                        )
+                    }
                     if (shouldAutoReconnect) {
                         scheduleReconnect()
                     }
@@ -456,7 +490,7 @@ class WebSocketPingMonitor {
                 }
             }
             val missedCount = consecutiveTimeouts.addAndGet(expired.size)
-            if (missedCount >= 2 && _state.value.monitoringEnabled && currentTargetUrl.isNotBlank()) {
+            if (missedCount >= 3 && _state.value.monitoringEnabled && currentTargetUrl.isNotBlank()) {
                 consecutiveTimeouts.set(0)
                 hadDropSinceConnect = true
                 closeSocketOnly()
@@ -473,16 +507,27 @@ class WebSocketPingMonitor {
                         }
                     )
                 }
-                AppStateRegistry.recordTelemetryEvent(
-                    TelemetryEventLog(
-                        category = TelemetryLogCategory.WS_RECONNECT,
-                        severity = if (shouldAutoReconnect) TelemetryLogSeverity.WARNING else TelemetryLogSeverity.ERROR,
-                        title = if (shouldAutoReconnect) "WebSocket ping timeout — auto-reconnecting" else "WebSocket ping timeout detected",
-                        message = "Connection dropped after $missedCount consecutive missed pings (drop #$nextCount).",
-                        source = "WebSocketPingMonitor",
-                        detail = "Transport: $currentTransportLabel • Endpoint: $currentTargetUrl"
+                if (dropIncidentLogged.compareAndSet(false, true)) {
+                    val causeMsg = "Connection dropped after $missedCount consecutive failed pings spaced 10s apart."
+                    AppStateRegistry.recordDropIncident(
+                        DropIncidentRecord(
+                            source = "WebSocketPingMonitor",
+                            errorCode = AppErrorCode.TUNNEL_DOWN,
+                            cause = AppErrorCode.TUNNEL_DOWN.formatMessage(detail = causeMsg),
+                            endpoint = ReliabilitySanitizer.redactTokens(currentTargetUrl)
+                        )
                     )
-                )
+                    AppStateRegistry.recordTelemetryEvent(
+                        TelemetryEventLog(
+                            category = TelemetryLogCategory.WS_RECONNECT,
+                            severity = if (shouldAutoReconnect) TelemetryLogSeverity.WARNING else TelemetryLogSeverity.ERROR,
+                            title = if (shouldAutoReconnect) "WebSocket ping timeout — auto-reconnecting" else "WebSocket ping timeout detected",
+                            message = "$causeMsg (drop #$nextCount).",
+                            source = "WebSocketPingMonitor",
+                            detail = "Transport: $currentTransportLabel • Endpoint: ${ReliabilitySanitizer.redactTokens(currentTargetUrl)}"
+                        )
+                    )
+                }
                 if (shouldAutoReconnect) {
                     scheduleReconnect()
                 }

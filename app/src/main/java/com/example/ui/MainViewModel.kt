@@ -25,11 +25,16 @@ import com.example.ai.AutonomousWorkflowEngine
 import com.example.ai.FirebaseRuntimeConfig
 import com.example.ai.ParsedSpeechIntent
 import com.example.data.AiProvider
+import com.example.data.AppErrorCode
 import com.example.data.AppStateRegistry
 import com.example.data.AppThemeMode
 import com.example.data.AuditLogEntry
 import com.example.data.AuthMode
+import com.example.data.DropIncidentRecord
 import com.example.data.GlassmorphismStyle
+import com.example.data.ReliabilitySanitizer
+import com.example.data.ReliabilitySelfTestReport
+import com.example.data.SelfTestStepResult
 import com.example.data.ThemeGlassDefaults
 import com.example.playbook.FlowchartAudioConfig
 import com.example.playbook.FlowchartAudioDefaults
@@ -161,6 +166,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URL
 import java.util.UUID
 
 private const val TAG = "MainViewModel"
@@ -445,6 +454,12 @@ class MainViewModel(
     private val _isRunningSelfTest = MutableStateFlow(false)
     val isRunningSelfTest: StateFlow<Boolean> = _isRunningSelfTest.asStateFlow()
 
+    val dropIncidents: StateFlow<List<DropIncidentRecord>> = AppStateRegistry.dropIncidents
+    val reliabilitySelfTestReport: StateFlow<ReliabilitySelfTestReport?> = AppStateRegistry.selfTestReport
+
+    private val _isRunningReliabilitySelfTest = MutableStateFlow(false)
+    val isRunningReliabilitySelfTest: StateFlow<Boolean> = _isRunningReliabilitySelfTest.asStateFlow()
+
     private val _connectorDiagnostics = MutableStateFlow(ConnectorDiagnosticsUiState())
     val connectorDiagnostics: StateFlow<ConnectorDiagnosticsUiState> = _connectorDiagnostics.asStateFlow()
 
@@ -723,24 +738,20 @@ class MainViewModel(
 
                 _turboTunnelState.update {
                     it.copy(
-                        statusMessage = "Auto-Turbo triggered: WS ping ${lastRtt}ms > ${thresholdMs}ms threshold"
+                        statusMessage = "WS ping ${lastRtt}ms > ${thresholdMs}ms threshold — reconnecting fixed tunnel domain"
                     )
                 }
                 AppStateRegistry.recordTelemetryEvent(
                     TelemetryEventLog(
                         category = TelemetryLogCategory.WARNING_ALERT,
                         severity = if (severeSpike) TelemetryLogSeverity.ERROR else TelemetryLogSeverity.WARNING,
-                        title = "High WS ping triggered Auto-Turbo",
+                        title = "High WS ping triggered fixed-domain reconnect",
                         message = "Live WS ping ${lastRtt}ms exceeded ${thresholdMs}ms threshold.",
                         source = "TunnelAutoTurbo",
-                        detail = "Endpoint: ${wsState.wsEndpointUrl} • Turbo active: ${cfg.turboTunnelEnabled}"
+                        detail = "Endpoint: ${wsState.wsEndpointUrl} • Reconnecting same domain"
                     )
                 )
-                if (!cfg.turboTunnelEnabled) {
-                    activateTurboTunnelAndSwitch()
-                } else {
-                    rescanTurboRelays()
-                }
+                McpServerService.reconnectTunnel(appContext)
             }
         }
 
@@ -811,16 +822,14 @@ class MainViewModel(
                         category = TelemetryLogCategory.WS_RECONNECT,
                         severity = TelemetryLogSeverity.INFO,
                         title = "Tunnel auto-recovery started",
-                        message = "Reconnecting HTTPS tunnel relay after 3 failed health probes following WS drop #$dropCount.",
+                        message = AppErrorCode.TUNNEL_DOWN.formatMessage(
+                            detail = "3 failed health probes after WS drop #$dropCount"
+                        ),
                         source = "TunnelAutoReconnect",
-                        detail = "Auto-Turbo on high ping: ${cfg.autoTurboOnHighWsPing} • Turbo active: ${cfg.turboTunnelEnabled}"
+                        detail = "Keeping same fixed domain/route"
                     )
                 )
-                if (cfg.autoTurboOnHighWsPing && !cfg.turboTunnelEnabled) {
-                    activateTurboTunnelAndSwitch()
-                } else {
-                    McpServerService.switchTunnelRelay(appContext)
-                }
+                McpServerService.reconnectTunnel(appContext)
             }
         }
 
@@ -3827,6 +3836,155 @@ class MainViewModel(
         }
     }
 
+    fun clearDropIncidents() {
+        AppStateRegistry.clearDropIncidents()
+    }
+
+    fun runReliabilitySelfTest() {
+        if (_isRunningReliabilitySelfTest.value) return
+        viewModelScope.launch {
+            _isRunningReliabilitySelfTest.value = true
+            val suiteStartMs = System.currentTimeMillis()
+            val cfg = config.value
+            val st = runtimeStats.value
+            val port = cfg.port
+            val steps = mutableListOf<SelfTestStepResult>()
+
+            // Step 1: Local server port is listening
+            val s1Start = System.currentTimeMillis()
+            val portListeningResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    Socket().use { sock ->
+                        sock.connect(InetSocketAddress("127.0.0.1", port), 2_000)
+                    }
+                    true to "TCP 127.0.0.1:$port is listening."
+                }.getOrElse { err ->
+                    val detail = ReliabilitySanitizer.sanitizeUiMessage(err.message, port = port)
+                    false to "Port $port not listening ($detail)."
+                }
+            }
+            steps.add(
+                SelfTestStepResult(
+                    stepNumber = 1,
+                    title = "Local server port listening",
+                    passed = portListeningResult.first,
+                    detail = portListeningResult.second,
+                    durationMs = (System.currentTimeMillis() - s1Start).coerceAtLeast(1L)
+                )
+            )
+
+            // Step 2: /health returns HTTP 200 locally
+            val s2Start = System.currentTimeMillis()
+            val healthResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val conn = (URL("http://127.0.0.1:$port/health").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 2_000
+                        readTimeout = 2_000
+                    }
+                    try {
+                        val code = conn.responseCode
+                        if (code == 200) {
+                            true to "Local /health returned HTTP 200."
+                        } else {
+                            false to "Local /health returned HTTP $code."
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                }.getOrElse { err ->
+                    val detail = ReliabilitySanitizer.sanitizeUiMessage(err.message, port = port)
+                    false to "Local /health failed ($detail)."
+                }
+            }
+            steps.add(
+                SelfTestStepResult(
+                    stepNumber = 2,
+                    title = "Local /health returns HTTP 200",
+                    passed = healthResult.first,
+                    detail = healthResult.second,
+                    durationMs = (System.currentTimeMillis() - s2Start).coerceAtLeast(1L)
+                )
+            )
+
+            // Step 3: Accessibility service is enabled
+            val s3Start = System.currentTimeMillis()
+            val a11yLive = RemoteControlAccessibilityService.instance != null
+            val a11yEnabledInSettings = ServerPersistenceHelper.isAccessibilityEnabledInSystem(appContext)
+            val a11yOk = a11yLive || a11yEnabledInSettings
+            steps.add(
+                SelfTestStepResult(
+                    stepNumber = 3,
+                    title = "Accessibility service enabled",
+                    passed = a11yOk,
+                    detail = when {
+                        a11yLive -> "Remote MCP accessibility service is active and bound."
+                        a11yEnabledInSettings -> "Accessibility enabled in Android Settings (reconnecting binder)."
+                        else -> AppErrorCode.ACCESSIBILITY_DISABLED.formatMessage()
+                    },
+                    durationMs = (System.currentTimeMillis() - s3Start).coerceAtLeast(1L)
+                )
+            )
+
+            // Step 4: Fixed tunnel URL is reachable from outside
+            val s4Start = System.currentTimeMillis()
+            val hasPublicHttps = cfg.hasPublicHttpsUrl(st.liveTunnelUrl)
+            val publicBase = cfg.effectiveBaseUrl(st.localIp, st.liveTunnelUrl).trimEnd('/')
+            val tunnelProbe = if (hasPublicHttps && publicBase.startsWith("https://", ignoreCase = true)) {
+                val probe = TunnelLatencyTester.probeEndpoint(publicBase)
+                if (probe.reachable && (probe.httpCode ?: 0) in 200..299) {
+                    true to "Public URL $publicBase/health returned HTTP ${probe.httpCode} (${probe.latencyMs ?: 0}ms)."
+                } else {
+                    false to AppErrorCode.TUNNEL_DOWN.formatMessage(detail = probe.detail)
+                }
+            } else {
+                false to AppErrorCode.TUNNEL_DOWN.formatMessage(detail = "No public HTTPS tunnel URL is active.")
+            }
+            steps.add(
+                SelfTestStepResult(
+                    stepNumber = 4,
+                    title = "Tunnel URL reachable externally",
+                    passed = tunnelProbe.first,
+                    detail = tunnelProbe.second,
+                    durationMs = (System.currentTimeMillis() - s4Start).coerceAtLeast(1L)
+                )
+            )
+
+            // Step 5: One read_screen tool call succeeds
+            val s5Start = System.currentTimeMillis()
+            val readResult = runCatching {
+                toolExecutor.execute("read_screen", JSONObject(), "self-test")
+            }.getOrElse { err ->
+                com.example.mcp.ToolExecutionResult(
+                    success = false,
+                    text = ReliabilitySanitizer.sanitizeUiMessage(err.message, port = port)
+                )
+            }
+            steps.add(
+                SelfTestStepResult(
+                    stepNumber = 5,
+                    title = "read_screen tool call succeeds",
+                    passed = readResult.success,
+                    detail = if (readResult.success) {
+                        readResult.text.lineSequence().firstOrNull().orEmpty().ifBlank { "read_screen succeeded." }.take(160)
+                    } else {
+                        ReliabilitySanitizer.sanitizeUiMessage(readResult.text, port = port)
+                    },
+                    durationMs = (System.currentTimeMillis() - s5Start).coerceAtLeast(1L)
+                )
+            )
+
+            AppStateRegistry.updateSelfTestReport(
+                ReliabilitySelfTestReport(
+                    ranAtMs = System.currentTimeMillis(),
+                    steps = steps,
+                    totalDurationMs = (System.currentTimeMillis() - suiteStartMs).coerceAtLeast(1L)
+                )
+            )
+            _isRunningReliabilitySelfTest.value = false
+        }
+    }
+
     fun runConnectorHandshakeSimulation(startServerIfStopped: Boolean = false) {
         if (_connectorDiagnostics.value.isRunning) return
         viewModelScope.launch {
@@ -4817,6 +4975,18 @@ class MainViewModel(
                 } else {
                     McpServerService.stopTunnel(appContext)
                 }
+            }
+        }
+    }
+
+    fun updateTunnelAuthToken(token: String) {
+        viewModelScope.launch {
+            val clean = token.trim()
+            settingsRepo.saveConfig { current ->
+                current.copy(tunnelAuthToken = clean)
+            }
+            if (runtimeStats.value.isRunning && config.value.tunnelMode != TunnelMode.LOCAL_LAN) {
+                McpServerService.reconnectTunnel(appContext)
             }
         }
     }

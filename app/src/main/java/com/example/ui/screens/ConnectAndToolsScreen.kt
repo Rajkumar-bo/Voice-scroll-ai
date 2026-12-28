@@ -50,6 +50,8 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.AlertDialog
@@ -87,6 +89,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -98,6 +101,7 @@ import com.example.data.GlassmorphismStyle
 import com.example.data.MacroRetryDefaults
 import com.example.data.McpToolDescriptor
 import com.example.data.OAuthAuthorizedClient
+import com.example.data.ReliabilitySanitizer
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
 import com.example.data.ToolCategory
@@ -167,6 +171,7 @@ fun ConnectAndToolsScreen(
     onStartTunnel: (String?) -> Unit,
     onStopTunnel: () -> Unit,
     onUpdateTunnel: (TunnelMode, String, String) -> Unit,
+    onUpdateTunnelAuthToken: (String) -> Unit = {},
     onUpdateTunnelTransportSettings: (TunnelTransportProfile, TunnelProxyType, String, Int, Long, Long, Int) -> Unit = { _, _, _, _, _, _, _ -> },
     onUpdatePersistentRelayConfig: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onRegeneratePersistentRelaySecret: () -> Unit = {},
@@ -321,6 +326,7 @@ fun ConnectAndToolsScreen(
                         onStartTunnel = onStartTunnel,
                         onStopTunnel = onStopTunnel,
                         onUpdateTunnel = onUpdateTunnel,
+                        onUpdateTunnelAuthToken = onUpdateTunnelAuthToken,
                         onUpdateTunnelTransportSettings = onUpdateTunnelTransportSettings,
                         onUpdatePersistentRelayConfig = onUpdatePersistentRelayConfig,
                         onRegeneratePersistentRelaySecret = onRegeneratePersistentRelaySecret,
@@ -396,6 +402,7 @@ private fun ClientsAndTunnelTab(
     onStartTunnel: (String?) -> Unit,
     onStopTunnel: () -> Unit,
     onUpdateTunnel: (TunnelMode, String, String) -> Unit,
+    onUpdateTunnelAuthToken: (String) -> Unit,
     onUpdateTunnelTransportSettings: (TunnelTransportProfile, TunnelProxyType, String, Int, Long, Long, Int) -> Unit,
     onUpdatePersistentRelayConfig: (String, String, Boolean) -> Unit,
     onRegeneratePersistentRelaySecret: () -> Unit,
@@ -436,6 +443,8 @@ private fun ClientsAndTunnelTab(
     var portInput by remember(config.port) { mutableStateOf(config.port.toString()) }
     var publicUrlInput by remember(config.customPublicUrl) { mutableStateOf(config.customPublicUrl) }
     var subdomainInput by remember(config.tunnelSubdomain) { mutableStateOf(config.tunnelSubdomain) }
+    var tunnelAuthTokenInput by remember(config.tunnelAuthToken) { mutableStateOf(config.tunnelAuthToken) }
+    var showTunnelAuthToken by rememberSaveable { mutableStateOf(false) }
     var claudeKeyInput by remember(config.claudeApiKey) { mutableStateOf(config.claudeApiKey) }
     var claudeModelInput by remember(config.claudeModel) { mutableStateOf(config.claudeModel) }
     var openAiKeyInput by remember(config.openAiApiKey) { mutableStateOf(config.openAiApiKey) }
@@ -677,6 +686,25 @@ private fun ClientsAndTunnelTab(
                                 )
                             }
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val connectorUrl = config.universalConnectorUrl(stats.localIp, stats.liveTunnelUrl)
+                            copyText(context, "Claude Connector URL", connectorUrl)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("copy_connector_url_connect_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Copy connector URL")
                     }
 
                     Row(
@@ -929,6 +957,78 @@ private fun ClientsAndTunnelTab(
                         }
                     }
 
+                    if (config.tunnelMode != TunnelMode.LOCAL_LAN && config.tunnelMode != TunnelMode.PERSISTENT_RELAY) {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Tunnel Auth Token (Keystore Encrypted)",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                OutlinedTextField(
+                                    value = tunnelAuthTokenInput,
+                                    onValueChange = { tunnelAuthTokenInput = it },
+                                    label = { Text("ngrok / Cloudflare / Tunnel Auth Token") },
+                                    placeholder = { Text("Paste reserved tunnel token (encrypted in Android Keystore)") },
+                                    supportingText = {
+                                        Text(
+                                            text = "Stored: ${ReliabilitySanitizer.maskSecret(config.tunnelAuthToken)}",
+                                            fontFamily = MonoFontFamily
+                                        )
+                                    },
+                                    visualTransformation = if (showTunnelAuthToken) {
+                                        VisualTransformation.None
+                                    } else {
+                                        PasswordVisualTransformation()
+                                    },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                    trailingIcon = {
+                                        IconButton(
+                                            onClick = { showTunnelAuthToken = !showTunnelAuthToken },
+                                            modifier = Modifier.testTag("toggle_tunnel_auth_token_visibility_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (showTunnelAuthToken) {
+                                                    Icons.Rounded.VisibilityOff
+                                                } else {
+                                                    Icons.Rounded.Visibility
+                                                },
+                                                contentDescription = if (showTunnelAuthToken) "Hide token" else "Show token"
+                                            )
+                                        }
+                                    },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("tunnel_auth_token_input")
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    Button(
+                                        onClick = { onUpdateTunnelAuthToken(tunnelAuthTokenInput) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("save_tunnel_auth_token_btn")
+                                    ) {
+                                        Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Save Encrypted Token")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     TunnelLiveMonitorChart(
                         activeUrl = config.effectiveBaseUrl(stats.localIp, stats.liveTunnelUrl),
                         tunnelStatus = stats.tunnelStatus,
@@ -1027,7 +1127,7 @@ private fun ClientsAndTunnelTab(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                listOf(250L, 450L, 800L, 1500L).forEach { presetMs ->
+                                listOf(2000L, 3000L, 4000L, 6000L).forEach { presetMs ->
                                     FilterChip(
                                         selected = wsWarnThreshold == presetMs,
                                         onClick = { onUpdateAutoTurboSettings(config.autoTurboOnHighWsPing, presetMs) },
@@ -1052,15 +1152,13 @@ private fun ClientsAndTunnelTab(
                                     onClick = {
                                         onUpdateAutoTurboSettings(
                                             config.autoTurboOnHighWsPing,
-                                            (wsWarnThreshold - 50L).coerceAtLeast(TunnelAutoTurboDefaults.MIN_WS_PING_THRESHOLD_MS)
+                                            (wsWarnThreshold - 250L).coerceAtLeast(TunnelAutoTurboDefaults.MIN_WS_PING_THRESHOLD_MS)
                                         )
                                     },
                                     enabled = wsWarnThreshold > TunnelAutoTurboDefaults.MIN_WS_PING_THRESHOLD_MS,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("connect_auto_turbo_minus")
+                                    modifier = Modifier.testTag("connect_auto_turbo_minus")
                                 ) {
-                                    Icon(Icons.Rounded.Remove, contentDescription = "-50 ms")
+                                    Icon(Icons.Rounded.Remove, contentDescription = "-250 ms")
                                 }
                                 Slider(
                                     value = wsWarnThreshold.toFloat(),
@@ -1081,15 +1179,13 @@ private fun ClientsAndTunnelTab(
                                     onClick = {
                                         onUpdateAutoTurboSettings(
                                             config.autoTurboOnHighWsPing,
-                                            (wsWarnThreshold + 50L).coerceAtMost(TunnelAutoTurboDefaults.MAX_WS_PING_THRESHOLD_MS)
+                                            (wsWarnThreshold + 250L).coerceAtMost(TunnelAutoTurboDefaults.MAX_WS_PING_THRESHOLD_MS)
                                         )
                                     },
                                     enabled = wsWarnThreshold < TunnelAutoTurboDefaults.MAX_WS_PING_THRESHOLD_MS,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("connect_auto_turbo_plus")
+                                    modifier = Modifier.testTag("connect_auto_turbo_plus")
                                 ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = "+50 ms")
+                                    Icon(Icons.Rounded.Add, contentDescription = "+250 ms")
                                 }
                             }
                         }

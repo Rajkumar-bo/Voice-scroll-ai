@@ -15,6 +15,7 @@ object AppStateRegistry {
     private const val MAX_TERMUX_PACKETS = 100
     private const val MAX_TERMUX_HISTORY = 50
     private const val MAX_TELEMETRY_EVENT_LOGS = 200
+    const val MAX_DROP_INCIDENTS = 10
 
     private val _config = MutableStateFlow(ServerConfig())
     val config: StateFlow<ServerConfig> = _config.asStateFlow()
@@ -87,6 +88,12 @@ object AppStateRegistry {
 
     private val _tunnelMetrics = MutableStateFlow(TunnelConnectionMetrics())
     val tunnelMetrics: StateFlow<TunnelConnectionMetrics> = _tunnelMetrics.asStateFlow()
+
+    private val _dropIncidents = MutableStateFlow<List<DropIncidentRecord>>(emptyList())
+    val dropIncidents: StateFlow<List<DropIncidentRecord>> = _dropIncidents.asStateFlow()
+
+    private val _selfTestReport = MutableStateFlow<ReliabilitySelfTestReport?>(null)
+    val selfTestReport: StateFlow<ReliabilitySelfTestReport?> = _selfTestReport.asStateFlow()
 
     fun updateConfig(newConfig: ServerConfig) {
         _config.value = newConfig
@@ -385,6 +392,39 @@ object AppStateRegistry {
                 recentEvents = (listOf(event) + current.recentEvents.filterNot { it.id == event.id }).take(16)
             )
         }
+    }
+
+    fun recordDropIncident(record: DropIncidentRecord): List<DropIncidentRecord> {
+        val knownSecrets = listOf(
+            _config.value.bearerToken,
+            _config.value.persistentRelaySecret,
+            _config.value.tunnelAuthToken,
+            _config.value.claudeApiKey,
+            _config.value.openAiApiKey
+        )
+        val sanitized = record.copy(
+            cause = ReliabilitySanitizer.sanitizeUiMessage(
+                rawMessage = record.cause,
+                fallbackCode = record.errorCode,
+                port = _config.value.port,
+                knownSecrets = knownSecrets
+            ),
+            endpoint = ReliabilitySanitizer.redactTokens(record.endpoint, knownSecrets)
+        )
+        _dropIncidents.update { current ->
+            (listOf(sanitized) + current.filterNot { it.id == sanitized.id })
+                .sortedByDescending { it.timestampMs }
+                .take(MAX_DROP_INCIDENTS)
+        }
+        return _dropIncidents.value
+    }
+
+    fun clearDropIncidents() {
+        _dropIncidents.value = emptyList()
+    }
+
+    fun updateSelfTestReport(report: ReliabilitySelfTestReport?) {
+        _selfTestReport.value = report
     }
 
     private val _isAutomationPaused = MutableStateFlow(false)

@@ -80,6 +80,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.AppErrorCode
+import com.example.data.DropIncidentRecord
+import com.example.data.ReliabilitySelfTestReport
+import com.example.data.SelfTestStepResult
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
 import com.example.mcp.CheckSeverity
@@ -89,6 +93,7 @@ import com.example.mcp.ConnectorSimulationReport
 import com.example.mcp.DiagnosticPhase
 import com.example.mcp.DiagnosticStepResult
 import com.example.mcp.ParsedUrlSnapshot
+import com.example.mcp.WebSocketPingState
 import com.example.ui.ConnectorDiagnosticsUiState
 import com.example.ui.components.Floating3DDepthCard
 import com.example.ui.components.Terminal3DWaveGrid
@@ -111,6 +116,14 @@ fun ConnectorDiagnosticsScreen(
     state: ConnectorDiagnosticsUiState,
     config: ServerConfig,
     stats: ServerRuntimeStats,
+    accessibilityEnabled: Boolean = false,
+    wsPingState: WebSocketPingState = WebSocketPingState(),
+    dropIncidents: List<DropIncidentRecord> = emptyList(),
+    selfTestReport: ReliabilitySelfTestReport? = null,
+    isRunningSelfTest: Boolean = false,
+    onRunSelfTest: () -> Unit = {},
+    onClearDropIncidents: () -> Unit = {},
+    onOpenAccessibilitySettings: () -> Unit = {},
     onSelectProfile: (ConnectorClientProfile) -> Unit,
     onTargetUrlChange: (String) -> Unit,
     onRunSimulation: (Boolean) -> Unit,
@@ -162,6 +175,43 @@ fun ConnectorDiagnosticsScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // 0. Live Reliability Status + Fixed Connector URL + 5-Step Self-Test
+                item(key = "live_reliability_card") {
+                    LiveReliabilityStatusCard(
+                        config = config,
+                        stats = stats,
+                        accessibilityEnabled = accessibilityEnabled,
+                        activeUniversalUrl = activeUniversalUrl,
+                        wsPingState = wsPingState,
+                        selfTestReport = selfTestReport,
+                        isRunningSelfTest = isRunningSelfTest,
+                        onCopyConnectorUrl = {
+                            copyToClipboard(
+                                "Claude Connector URL",
+                                activeUniversalUrl,
+                                "Connector URL copied"
+                            )
+                        },
+                        onCopySelfTestSummary = { reportSummary ->
+                            copyToClipboard(
+                                "Remote MCP Self-Test",
+                                reportSummary,
+                                reportCopiedToast
+                            )
+                        },
+                        onRunSelfTest = onRunSelfTest,
+                        onOpenAccessibilitySettings = onOpenAccessibilitySettings
+                    )
+                }
+
+                // 0b. Last 10 Drops Log
+                item(key = "last_10_drops_card") {
+                    LastDropsIncidentCard(
+                        incidents = dropIncidents,
+                        onClearIncidents = onClearDropIncidents
+                    )
+                }
+
                 // 1. Simulated Client Profile Selector
                 item(key = "profile_selector") {
                     ProfileSelectorCard(
@@ -1222,4 +1272,384 @@ private fun severityColor(severity: CheckSeverity): Color = when (severity) {
     CheckSeverity.WARN -> MaterialTheme.colorScheme.tertiary
     CheckSeverity.FAIL -> MaterialTheme.colorScheme.error
     CheckSeverity.SKIPPED -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+@Composable
+private fun LiveReliabilityStatusCard(
+    config: ServerConfig,
+    stats: ServerRuntimeStats,
+    accessibilityEnabled: Boolean,
+    activeUniversalUrl: String,
+    wsPingState: WebSocketPingState,
+    selfTestReport: ReliabilitySelfTestReport?,
+    isRunningSelfTest: Boolean,
+    onCopyConnectorUrl: () -> Unit,
+    onCopySelfTestSummary: (String) -> Unit,
+    onRunSelfTest: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit
+) {
+    val accent = if (stats.isRunning && accessibilityEnabled) {
+        MaterialTheme.colorScheme.secondary
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    Floating3DDepthCard(
+        modifier = Modifier
+            .entrance3D(index = 0)
+            .testTag("diagnostics_live_status_card"),
+        accentColor = accent,
+        borderColor = accent.copy(alpha = 0.55f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "LIVE DIAGNOSTICS & 5-STEP SELF-TEST",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = MonoFontFamily,
+                color = accent
+            )
+
+            // Server State, Accessibility State, Current WS Ping
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = glassInnerPanelColor(),
+                border = glassBorderStroke()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DiagnosticKeyValueRow(
+                        label = "Server state",
+                        value = if (stats.isRunning) "ONLINE (port ${config.port})" else "STOPPED (port ${config.port})",
+                        isGood = stats.isRunning
+                    )
+                    DiagnosticKeyValueRow(
+                        label = "Accessibility state",
+                        value = if (accessibilityEnabled) "ENABLED" else "OFF — Enable in Settings → Accessibility → Remote MCP",
+                        isGood = accessibilityEnabled
+                    )
+                    val pingText = wsPingState.lastRttMs?.let { "${it}ms (${wsPingState.status.label})" }
+                        ?: wsPingState.status.label
+                    DiagnosticKeyValueRow(
+                        label = "Current WS ping",
+                        value = pingText,
+                        isGood = wsPingState.lastRttMs != null && wsPingState.lastRttMs < 4000L
+                    )
+                }
+            }
+
+            if (!accessibilityEnabled) {
+                OutlinedButton(
+                    onClick = onOpenAccessibilitySettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("diagnostics_enable_a11y_btn")
+                ) {
+                    Text(AppErrorCode.ACCESSIBILITY_DISABLED.formatMessage())
+                }
+            }
+
+            // Fixed Tunnel / Connector URL + Copy button
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "FIXED CONNECTOR URL",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = MonoFontFamily,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = activeUniversalUrl,
+                        fontFamily = MonoFontFamily,
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    OutlinedButton(
+                        onClick = onCopyConnectorUrl,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("diagnostics_copy_connector_url_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Copy connector URL")
+                    }
+                }
+            }
+
+            // Run self-test button
+            Button(
+                onClick = onRunSelfTest,
+                enabled = !isRunningSelfTest,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .press3D()
+                    .testTag("diagnostics_run_self_test_btn")
+            ) {
+                if (isRunningSelfTest) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Running 5-Step Self-Test...")
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Run self-test")
+                }
+            }
+
+            if (selfTestReport != null) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selfTestReport.allPassed) {
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                        } else {
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                        }
+                    ),
+                    modifier = Modifier.testTag("diagnostics_self_test_results")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (selfTestReport.allPassed) {
+                                    "SELF-TEST: ALL 5 CHECKS PASS (${selfTestReport.totalDurationMs}ms)"
+                                } else {
+                                    "SELF-TEST: CHECK FAILED STEPS (${selfTestReport.totalDurationMs}ms)"
+                                },
+                                fontFamily = MonoFontFamily,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selfTestReport.allPassed) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { onCopySelfTestSummary(selfTestReport.toCopyableSummary()) },
+                                modifier = Modifier.testTag("diagnostics_copy_self_test_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy self-test summary",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        selfTestReport.steps.forEach { step ->
+                            SelfTestStepRow(step = step)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticKeyValueRow(
+    label: String,
+    value: String,
+    isGood: Boolean
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(end = 10.dp)
+        )
+        Text(
+            text = value,
+            fontFamily = MonoFontFamily,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (isGood) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun SelfTestStepRow(step: SelfTestStepResult) {
+    val badgeColor = if (step.passed) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("diagnostics_self_test_step_${step.stepNumber}"),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = badgeColor.copy(alpha = 0.16f),
+            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.55f))
+        ) {
+            Text(
+                text = step.statusLabel,
+                fontFamily = MonoFontFamily,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = badgeColor,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "${step.stepNumber}. ${step.title} (${step.durationMs}ms)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = step.detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun LastDropsIncidentCard(
+    incidents: List<DropIncidentRecord>,
+    onClearIncidents: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassPanelOverlay(cornerRadius = 16.dp)
+            .testTag("diagnostics_last_10_drops_card"),
+        shape = MaterialTheme.shapes.medium,
+        color = glassCardContainerColor(),
+        border = glassBorderStroke()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "LAST 10 DROPS (${incidents.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = MonoFontFamily,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (incidents.isNotEmpty()) {
+                    TextButton(
+                        onClick = onClearIncidents,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("diagnostics_clear_drops_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteSweep,
+                            contentDescription = "Clear drop history",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Clear", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            if (incidents.isEmpty()) {
+                Text(
+                    text = "No connection or server drops recorded in this session.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                incidents.forEach { incident ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "[${incident.formattedTimestamp()}] ${incident.errorCode.code} • ${incident.source}",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Text(
+                                text = incident.cause,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (incident.endpoint.isNotBlank()) {
+                                Text(
+                                    text = incident.endpoint,
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

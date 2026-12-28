@@ -28,6 +28,8 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,10 +55,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.ReliabilitySanitizer
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
 import com.example.data.TunnelProxyType
@@ -337,6 +342,7 @@ internal fun PersistentRelaySetupSection(
             }
         }
 
+        var revealRelaySecret by rememberSaveable { mutableStateOf(false) }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -346,11 +352,29 @@ internal fun PersistentRelaySetupSection(
                 value = relaySecretInput,
                 onValueChange = { relaySecretInput = it.trim() },
                 label = { Text(stringResource(R.string.perm_relay_secret_label)) },
+                supportingText = {
+                    Text(
+                        text = "Keystore encrypted (${ReliabilitySanitizer.maskSecret(relaySecretInput)})",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                },
+                visualTransformation = if (revealRelaySecret) VisualTransformation.None else PasswordVisualTransformation(),
                 singleLine = true,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("persistent_relay_secret_input")
             )
+            IconButton(
+                onClick = { revealRelaySecret = !revealRelaySecret },
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("persistent_relay_toggle_secret_btn")
+            ) {
+                Icon(
+                    imageVector = if (revealRelaySecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = if (revealRelaySecret) "Hide secret" else "Show secret"
+                )
+            }
             IconButton(
                 onClick = { copyText(context, "Relay Secret", relaySecretInput) },
                 modifier = Modifier

@@ -175,24 +175,32 @@ class McpHttpServer(
         sock != null && !sock.isClosed && boundPort == port && boundHost == expectedHost
     }
 
-    fun start(port: Int, bindAllInterfaces: Boolean): Result<BoundServerInfo> = synchronized(lifecycleLock) {
+    fun start(
+        port: Int,
+        bindAllInterfaces: Boolean,
+        strictPort: Boolean = false
+    ): Result<BoundServerInfo> = synchronized(lifecycleLock) {
         stopLocked()
         val bindHost = if (bindAllInterfaces) "0.0.0.0" else "127.0.0.1"
         val safeRequestedPort = port.coerceIn(1024, 65535)
-        val candidates = buildList {
-            add(safeRequestedPort)
-            for (offset in 1..25) {
-                val next = safeRequestedPort + offset
-                if (next <= 65535) add(next)
-            }
-            add(0) // OS-assigned free ephemeral port as guaranteed last-resort fallback
-        }.distinct()
+        val candidates = if (strictPort) {
+            listOf(safeRequestedPort)
+        } else {
+            buildList {
+                add(safeRequestedPort)
+                for (offset in 1..25) {
+                    val next = safeRequestedPort + offset
+                    if (next <= 65535) add(next)
+                }
+                add(0) // OS-assigned free ephemeral port as guaranteed last-resort fallback
+            }.distinct()
+        }
 
         var boundSocket: ServerSocket? = null
         var lastError: Exception? = null
 
         for (candidate in candidates) {
-            val attempts = if (candidate == safeRequestedPort) 6 else 1
+            val attempts = if (candidate == safeRequestedPort) (if (strictPort) 3 else 6) else 1
             for (attempt in 1..attempts) {
                 var candidateSocket: ServerSocket? = null
                 try {

@@ -54,6 +54,8 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -106,6 +108,7 @@ import com.example.data.GlassmorphismStyle
 import com.example.data.MonitoredPortsLiveSummary
 import com.example.data.OAuthAuthorizedClient
 import com.example.data.OAuthPendingApproval
+import com.example.data.ReliabilitySanitizer
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
 import com.example.data.TermuxBridgeStatus
@@ -1490,7 +1493,7 @@ private fun ServerPowerHeroCard(
                                 )
                                 Text(
                                     text = stats.tunnelError?.takeIf { it.isNotBlank() }
-                                        ?: "Connecting splash-free HTTPS tunnel (Pinggy / localhost.run / Serveo)...",
+                                        ?: "Connecting fixed HTTPS tunnel...",
                                     fontFamily = MonoFontFamily,
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.primary,
@@ -1520,6 +1523,24 @@ private fun ServerPowerHeroCard(
                         )
                     }
                 }
+            }
+
+            OutlinedButton(
+                onClick = onCopyEndpoint,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .press3D()
+                    .testTag("copy_connector_url_button"),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Copy connector URL")
             }
 
             if (!isHttpsLive && stats.tunnelStatus != TunnelStatus.CONNECTING) {
@@ -1623,14 +1644,40 @@ private fun ServerPowerHeroCard(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Text(
-                            text = config.bearerToken,
-                            fontFamily = MonoFontFamily,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        var showBearerToken by rememberSaveable { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (showBearerToken) {
+                                    config.bearerToken
+                                } else {
+                                    ReliabilitySanitizer.maskSecret(config.bearerToken)
+                                },
+                                fontFamily = MonoFontFamily,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { showBearerToken = !showBearerToken },
+                                modifier = Modifier.testTag("toggle_bearer_token_visibility_btn")
+                            ) {
+                                Icon(
+                                    imageVector = if (showBearerToken) {
+                                        Icons.Rounded.VisibilityOff
+                                    } else {
+                                        Icons.Rounded.Visibility
+                                    },
+                                    contentDescription = if (showBearerToken) "Hide token" else "Show token",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)

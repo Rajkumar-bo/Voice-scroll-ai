@@ -141,6 +141,7 @@ class SettingsRepository(private val context: Context) {
         val TUNNEL_BACKOFF_JITTER_PCT = intPreferencesKey("tunnel_backoff_jitter_pct")
         val PERSISTENT_RELAY_URL = stringPreferencesKey("persistent_relay_url")
         val PERSISTENT_RELAY_SECRET = stringPreferencesKey("persistent_relay_secret")
+        val TUNNEL_AUTH_TOKEN = stringPreferencesKey("tunnel_auth_token")
         val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
         val GLASSMORPHISM_STYLE = stringPreferencesKey("glassmorphism_style")
         val FLOWCHART_SOUND_PACK = stringPreferencesKey("flowchart_sound_pack")
@@ -166,8 +167,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     val configFlow: Flow<ServerConfig> = context.remoteMcpDataStore.data.map { prefs ->
-        val defaultToken = prefs[Keys.BEARER_TOKEN]
-            ?: "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}"
+        val defaultToken = EncryptedTokenVault.decryptSecretOrPlaintext(prefs[Keys.BEARER_TOKEN])
+            .ifBlank { "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}" }
         val authMode = prefs[Keys.AUTH_MODE]?.let { runCatching { AuthMode.valueOf(it) }.getOrNull() }
             ?: AuthMode.OPEN_LAN
         val tunnelMode = prefs[Keys.TUNNEL_MODE]?.let { runCatching { TunnelMode.valueOf(it) }.getOrNull() }
@@ -208,7 +209,7 @@ class SettingsRepository(private val context: Context) {
         )
 
         ServerConfig(
-            port = (prefs[Keys.PORT] ?: 8080).coerceIn(1024, 65535),
+            port = (prefs[Keys.PORT] ?: 3080).coerceIn(1024, 65535),
             bindAllInterfaces = prefs[Keys.BIND_ALL] ?: true,
             continuousServerEnabled = prefs[Keys.CONTINUOUS_SERVER_ENABLED] ?: true,
             startOnBootEnabled = prefs[Keys.START_ON_BOOT_ENABLED] ?: true,
@@ -225,7 +226,8 @@ class SettingsRepository(private val context: Context) {
             customPublicUrl = prefs[Keys.CUSTOM_PUBLIC_URL] ?: "",
             tunnelSubdomain = prefs[Keys.TUNNEL_SUBDOMAIN] ?: "",
             persistentRelayUrl = (prefs[Keys.PERSISTENT_RELAY_URL] ?: "").trim(),
-            persistentRelaySecret = (prefs[Keys.PERSISTENT_RELAY_SECRET] ?: "").trim(),
+            persistentRelaySecret = EncryptedTokenVault.decryptSecretOrPlaintext(prefs[Keys.PERSISTENT_RELAY_SECRET]).trim(),
+            tunnelAuthToken = EncryptedTokenVault.decryptSecretOrPlaintext(prefs[Keys.TUNNEL_AUTH_TOKEN]).trim(),
             tokenOptimization = tokenOpt,
             readOnlyMode = prefs[Keys.READ_ONLY_MODE] ?: false,
             disabledTools = prefs[Keys.DISABLED_TOOLS] ?: emptySet(),
@@ -236,12 +238,12 @@ class SettingsRepository(private val context: Context) {
                 customKeywords = keywords
             ),
             activeAiProvider = provider,
-            claudeApiKey = prefs[Keys.CLAUDE_API_KEY] ?: "",
+            claudeApiKey = EncryptedTokenVault.decryptSecretOrPlaintext(prefs[Keys.CLAUDE_API_KEY]),
             claudeModel = prefs[Keys.CLAUDE_MODEL] ?: "claude-sonnet-4-20250514",
-            openAiApiKey = prefs[Keys.OPENAI_API_KEY] ?: "",
+            openAiApiKey = EncryptedTokenVault.decryptSecretOrPlaintext(prefs[Keys.OPENAI_API_KEY]),
             openAiModel = prefs[Keys.OPENAI_MODEL] ?: "gpt-4o-mini",
             githubUpdateRepo = (prefs[Keys.GITHUB_UPDATE_REPO] ?: "").ifBlank { BuildConfig.DEFAULT_GITHUB_REPO },
-            githubUpdateToken = prefs[Keys.GITHUB_UPDATE_TOKEN] ?: "",
+            githubUpdateToken = EncryptedTokenVault.decryptSecretOrPlaintext(prefs[Keys.GITHUB_UPDATE_TOKEN]),
             autoCheckUpdatesOnLaunch = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             skippedUpdateTag = prefs[Keys.SKIPPED_UPDATE_TAG] ?: "",
             oauthSecurity = oauthPolicy,
@@ -271,7 +273,8 @@ class SettingsRepository(private val context: Context) {
             termuxBridge = TermuxBridgeConfig(
                 enabled = prefs[Keys.TERMUX_BRIDGE_ENABLED] ?: true,
                 port = (prefs[Keys.TERMUX_BRIDGE_PORT] ?: 8765).coerceIn(1024, 65535),
-                authToken = prefs[Keys.TERMUX_BRIDGE_TOKEN]?.takeIf { it.isNotBlank() } ?: generateTermuxToken()
+                authToken = EncryptedTokenVault.decryptSecretOrPlaintext(prefs[Keys.TERMUX_BRIDGE_TOKEN])
+                    .takeIf { it.isNotBlank() } ?: generateTermuxToken()
             ),
             downloadsRenderer3D = DownloadsRenderer3DConfig(
                 lightingPreset = prefs[Keys.RENDERER_3D_PRESET]?.let {
@@ -289,7 +292,7 @@ class SettingsRepository(private val context: Context) {
             turboRelayHost = prefs[Keys.TURBO_RELAY_HOST] ?: "",
             turboRelayIp = prefs[Keys.TURBO_RELAY_IP] ?: "",
             customRelayHost = prefs[Keys.CUSTOM_RELAY_HOST] ?: "",
-            autoTurboOnHighWsPing = prefs[Keys.AUTO_TURBO_ON_HIGH_WS_PING] ?: true,
+            autoTurboOnHighWsPing = prefs[Keys.AUTO_TURBO_ON_HIGH_WS_PING] ?: false,
             wsPingWarningThresholdMs = TunnelAutoTurboDefaults.normalize(
                 prefs[Keys.WS_PING_WARNING_THRESHOLD_MS] ?: TunnelAutoTurboDefaults.DEFAULT_WS_PING_THRESHOLD_MS
             ),
@@ -373,24 +376,58 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun ensureInitialized(): ServerConfig {
         val current = context.remoteMcpDataStore.data.first()
-        val needsBearer = current[Keys.BEARER_TOKEN] == null
-        val needsTermux = current[Keys.TERMUX_BRIDGE_TOKEN].isNullOrBlank()
-        val needsRelaySecret = current[Keys.PERSISTENT_RELAY_SECRET].isNullOrBlank()
+        val rawBearer = current[Keys.BEARER_TOKEN]
+        val rawTermux = current[Keys.TERMUX_BRIDGE_TOKEN]
+        val rawRelaySecret = current[Keys.PERSISTENT_RELAY_SECRET]
+        val rawClaudeKey = current[Keys.CLAUDE_API_KEY]
+        val rawOpenAiKey = current[Keys.OPENAI_API_KEY]
+        val rawGithubToken = current[Keys.GITHUB_UPDATE_TOKEN]
+        val rawTunnelToken = current[Keys.TUNNEL_AUTH_TOKEN]
+        val needsBearer = rawBearer.isNullOrBlank()
+        val needsTermux = rawTermux.isNullOrBlank()
+        val needsRelaySecret = rawRelaySecret.isNullOrBlank()
+        val hasPlaintextSecret = listOf(rawBearer, rawTermux, rawRelaySecret, rawClaudeKey, rawOpenAiKey, rawGithubToken, rawTunnelToken)
+            .any { !it.isNullOrBlank() && !it.startsWith("enc:") }
         val lockUrl = current[Keys.LOCK_SERVER_URL] ?: true
         val needsStableSubdomain = lockUrl && current[Keys.TUNNEL_SUBDOMAIN].isNullOrBlank()
-        if (needsBearer || needsTermux || needsRelaySecret || needsStableSubdomain) {
-            val generatedBearer = current[Keys.BEARER_TOKEN]
-                ?: "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}"
-            val generatedTermux = current[Keys.TERMUX_BRIDGE_TOKEN]?.takeIf { it.isNotBlank() }
-                ?: generateTermuxToken()
-            val generatedRelaySecret = current[Keys.PERSISTENT_RELAY_SECRET]?.takeIf { it.isNotBlank() }
-                ?: generateRelaySecret()
+        if (needsBearer || needsTermux || needsRelaySecret || needsStableSubdomain || hasPlaintextSecret) {
+            val plainBearer = EncryptedTokenVault.decryptSecretOrPlaintext(rawBearer)
+                .ifBlank { "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}" }
+            val plainTermux = EncryptedTokenVault.decryptSecretOrPlaintext(rawTermux)
+                .ifBlank { generateTermuxToken() }
+            val plainRelaySecret = EncryptedTokenVault.decryptSecretOrPlaintext(rawRelaySecret)
+                .ifBlank { generateRelaySecret() }
             val stableSub = current[Keys.TUNNEL_SUBDOMAIN]?.takeIf { it.isNotBlank() }
                 ?: generateStableSubdomain()
+            val keyVer = (current[Keys.OAUTH_VAULT_KEY_VERSION] ?: 1).coerceAtLeast(1)
             context.remoteMcpDataStore.edit {
-                it[Keys.BEARER_TOKEN] = generatedBearer
-                it[Keys.TERMUX_BRIDGE_TOKEN] = generatedTermux
-                it[Keys.PERSISTENT_RELAY_SECRET] = generatedRelaySecret
+                it[Keys.BEARER_TOKEN] = EncryptedTokenVault.encryptSecretIfNeeded(plainBearer, keyVer)
+                it[Keys.TERMUX_BRIDGE_TOKEN] = EncryptedTokenVault.encryptSecretIfNeeded(plainTermux, keyVer)
+                it[Keys.PERSISTENT_RELAY_SECRET] = EncryptedTokenVault.encryptSecretIfNeeded(plainRelaySecret, keyVer)
+                if (!rawClaudeKey.isNullOrBlank()) {
+                    it[Keys.CLAUDE_API_KEY] = EncryptedTokenVault.encryptSecretIfNeeded(
+                        EncryptedTokenVault.decryptSecretOrPlaintext(rawClaudeKey),
+                        keyVer
+                    )
+                }
+                if (!rawOpenAiKey.isNullOrBlank()) {
+                    it[Keys.OPENAI_API_KEY] = EncryptedTokenVault.encryptSecretIfNeeded(
+                        EncryptedTokenVault.decryptSecretOrPlaintext(rawOpenAiKey),
+                        keyVer
+                    )
+                }
+                if (!rawGithubToken.isNullOrBlank()) {
+                    it[Keys.GITHUB_UPDATE_TOKEN] = EncryptedTokenVault.encryptSecretIfNeeded(
+                        EncryptedTokenVault.decryptSecretOrPlaintext(rawGithubToken),
+                        keyVer
+                    )
+                }
+                if (!rawTunnelToken.isNullOrBlank()) {
+                    it[Keys.TUNNEL_AUTH_TOKEN] = EncryptedTokenVault.encryptSecretIfNeeded(
+                        EncryptedTokenVault.decryptSecretOrPlaintext(rawTunnelToken),
+                        keyVer
+                    )
+                }
                 if (needsStableSubdomain) {
                     it[Keys.TUNNEL_SUBDOMAIN] = stableSub
                     it[Keys.LOCK_SERVER_URL] = true
@@ -423,8 +460,9 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.UNIVERSAL_SINGLE_URL_MODE] = updated.universalSingleUrlMode
             prefs[Keys.CONNECTOR_LINK_AUDIO_ENABLED] = updated.connectorLinkAudioEnabled
             prefs[Keys.CONNECTOR_LINK_HAPTICS_ENABLED] = updated.connectorLinkHapticsEnabled
+            val keyVer = updated.oauthSecurity.vaultKeyVersion.coerceAtLeast(1)
             prefs[Keys.AUTH_MODE] = updated.authMode.name
-            prefs[Keys.BEARER_TOKEN] = updated.bearerToken
+            prefs[Keys.BEARER_TOKEN] = EncryptedTokenVault.encryptSecretIfNeeded(updated.bearerToken, keyVer)
             prefs[Keys.TUNNEL_MODE] = updated.tunnelMode.name
             prefs[Keys.CUSTOM_PUBLIC_URL] = updated.customPublicUrl
             prefs[Keys.TUNNEL_SUBDOMAIN] = updated.tunnelSubdomain
@@ -436,12 +474,12 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.PRIVACY_CATEGORIES] = updated.privacy.enabledCategories.map { it.id }.toSet()
             prefs[Keys.PRIVACY_KEYWORDS] = updated.privacy.customKeywords.joinToString("\n")
             prefs[Keys.AI_PROVIDER] = updated.activeAiProvider.id
-            prefs[Keys.CLAUDE_API_KEY] = updated.claudeApiKey
+            prefs[Keys.CLAUDE_API_KEY] = EncryptedTokenVault.encryptSecretIfNeeded(updated.claudeApiKey, keyVer)
             prefs[Keys.CLAUDE_MODEL] = updated.claudeModel
-            prefs[Keys.OPENAI_API_KEY] = updated.openAiApiKey
+            prefs[Keys.OPENAI_API_KEY] = EncryptedTokenVault.encryptSecretIfNeeded(updated.openAiApiKey, keyVer)
             prefs[Keys.OPENAI_MODEL] = updated.openAiModel
             prefs[Keys.GITHUB_UPDATE_REPO] = updated.githubUpdateRepo
-            prefs[Keys.GITHUB_UPDATE_TOKEN] = updated.githubUpdateToken
+            prefs[Keys.GITHUB_UPDATE_TOKEN] = EncryptedTokenVault.encryptSecretIfNeeded(updated.githubUpdateToken, keyVer)
             prefs[Keys.AUTO_CHECK_UPDATES] = updated.autoCheckUpdatesOnLaunch
             prefs[Keys.SKIPPED_UPDATE_TAG] = updated.skippedUpdateTag
             prefs[Keys.OAUTH_DEFAULT_SCOPES] = updated.oauthSecurity.defaultScopes.map { it.id }.toSet()
@@ -478,7 +516,10 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.MOUNTED_PHONE_FILES_JSON] = encodeMountedFiles(updated.mountedPhoneFiles)
             prefs[Keys.TERMUX_BRIDGE_ENABLED] = updated.termuxBridge.enabled
             prefs[Keys.TERMUX_BRIDGE_PORT] = updated.termuxBridge.port.coerceIn(1024, 65535)
-            prefs[Keys.TERMUX_BRIDGE_TOKEN] = updated.termuxBridge.authToken.ifBlank { generateTermuxToken() }
+            prefs[Keys.TERMUX_BRIDGE_TOKEN] = EncryptedTokenVault.encryptSecretIfNeeded(
+                updated.termuxBridge.authToken.ifBlank { generateTermuxToken() },
+                updated.oauthSecurity.vaultKeyVersion.coerceAtLeast(1)
+            )
             prefs[Keys.RENDERER_3D_PRESET] = updated.downloadsRenderer3D.lightingPreset.name
             prefs[Keys.RENDERER_3D_KEY_LIGHT] = updated.downloadsRenderer3D.keyLightIntensity.coerceIn(0.1f, 1.0f)
             prefs[Keys.RENDERER_3D_AZIMUTH] = updated.downloadsRenderer3D.lightAzimuthDeg.coerceIn(0f, 360f)
@@ -526,8 +567,10 @@ class SettingsRepository(private val context: Context) {
                 updated.tunnelBackoffJitterPct
             )
             prefs[Keys.PERSISTENT_RELAY_URL] = updated.persistentRelayUrl.trim()
-            prefs[Keys.PERSISTENT_RELAY_SECRET] = updated.persistentRelaySecret.trim()
-                .ifBlank { generateRelaySecret() }
+            val relayPlain = updated.persistentRelaySecret.trim().ifBlank { generateRelaySecret() }
+            val vaultVer = updated.oauthSecurity.vaultKeyVersion.coerceAtLeast(1)
+            prefs[Keys.PERSISTENT_RELAY_SECRET] = EncryptedTokenVault.encryptSecretIfNeeded(relayPlain, vaultVer)
+            prefs[Keys.TUNNEL_AUTH_TOKEN] = EncryptedTokenVault.encryptSecretIfNeeded(updated.tunnelAuthToken, vaultVer)
             prefs[Keys.APP_THEME_MODE] = updated.themeMode.name
             prefs[Keys.GLASSMORPHISM_STYLE] = updated.glassStyle.name
             prefs[Keys.FLOWCHART_SOUND_PACK] = updated.flowchartSoundPack.name

@@ -739,6 +739,76 @@ fun SurvivalChecklistDialog(
                         .heightIn(max = 420.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    item(key = "hyperos_plain_steps_card") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = glassInnerPanelColor(
+                                base = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                                accent = MaterialTheme.colorScheme.primary
+                            ),
+                            border = glassBorderStroke(accent = MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("hyperos_plain_steps_card")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "HyperOS / Android Keep-Alive Steps",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "1. Set Battery to \"No restrictions\".\n" +
+                                        "2. Enable \"Autostart\" for Remote MCP.\n" +
+                                        "3. Lock Remote MCP in Recents (swipe down / hold card → Lock).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onRunAction(SurvivalDeepLinkAction.HYPEROS_BATTERY_SAVER) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("hyperos_battery_btn"),
+                                        contentPadding = PaddingValues(horizontal = 8.dp)
+                                    ) {
+                                        Text("Battery", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onRunAction(SurvivalDeepLinkAction.HYPEROS_AUTOSTART) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("hyperos_autostart_btn"),
+                                        contentPadding = PaddingValues(horizontal = 8.dp)
+                                    ) {
+                                        Text("Autostart", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onRunAction(SurvivalDeepLinkAction.APP_INFO_SELF) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("hyperos_app_info_btn"),
+                                        contentPadding = PaddingValues(horizontal = 8.dp)
+                                    ) {
+                                        Text("App Info", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     item(key = "local_port_monitor_section") {
                         LocalPortMonitorSection(
                             ports = monitoredPorts,

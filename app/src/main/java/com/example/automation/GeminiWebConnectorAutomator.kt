@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.util.Log
+import com.example.data.AppErrorCode
 import com.example.data.AppStateRegistry
 import com.example.data.ServerConfig
 import com.example.data.ServerRuntimeStats
@@ -248,7 +249,9 @@ object GeminiWebConnectorAutomator {
         }
 
         if (svc == null) {
-            val msg = "Accessibility Service not enabled — MCP URL copied! Turn on Remote MCP Control in Accessibility Settings, then tap Auto-Connect."
+            val msg = AppErrorCode.ACCESSIBILITY_DISABLED.formatMessage(
+                detail = "MCP URL copied to clipboard"
+            )
             _progress.update {
                 it.copy(
                     stage = GeminiConnectStage.FAILED,
@@ -262,7 +265,7 @@ object GeminiWebConnectorAutomator {
                     category = TelemetryLogCategory.WARNING_ALERT,
                     severity = TelemetryLogSeverity.WARNING,
                     title = "Gemini Auto-Connect Waiting for Accessibility",
-                    message = "Remote MCP accessibility service is not active yet. MCP URL copied to clipboard.",
+                    message = AppErrorCode.ACCESSIBILITY_DISABLED.formatMessage(),
                     source = "GeminiWebAutomator"
                 )
             )

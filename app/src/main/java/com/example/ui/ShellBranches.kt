@@ -385,6 +385,7 @@ internal fun ConnectDestinationBranch(
         onStartTunnel = vm::startBuiltInTunnel,
         onStopTunnel = vm::stopBuiltInTunnel,
         onUpdateTunnel = vm::updateTunnelConfig,
+        onUpdateTunnelAuthToken = vm::updateTunnelAuthToken,
         onUpdateTunnelTransportSettings = vm::updateTunnelTransportSettings,
         onUpdatePersistentRelayConfig = vm::updatePersistentRelayConfig,
         onRegeneratePersistentRelaySecret = vm::regeneratePersistentRelaySecret,
@@ -623,10 +624,32 @@ internal fun ConnectorDiagnosticsBranch(
     stats: ServerRuntimeStats
 ) {
     val state by vm.connectorDiagnostics.collectAsStateWithLifecycle()
+    val readiness by vm.readiness.collectAsStateWithLifecycle()
+    val wsPingState by vm.wsPingState.collectAsStateWithLifecycle()
+    val dropIncidents by vm.dropIncidents.collectAsStateWithLifecycle()
+    val selfTestReport by vm.reliabilitySelfTestReport.collectAsStateWithLifecycle()
+    val isRunningSelfTest by vm.isRunningReliabilitySelfTest.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
+
     ConnectorDiagnosticsScreen(
         state = state,
         config = config,
         stats = stats,
+        accessibilityEnabled = readiness.accessibilityEnabled,
+        wsPingState = wsPingState,
+        dropIncidents = dropIncidents,
+        selfTestReport = selfTestReport,
+        isRunningSelfTest = isRunningSelfTest,
+        onRunSelfTest = vm::runReliabilitySelfTest,
+        onClearDropIncidents = vm::clearDropIncidents,
+        onOpenAccessibilitySettings = {
+            runCatching {
+                context.startActivity(
+                    android.content.Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        },
         onSelectProfile = vm::selectDiagnosticsProfile,
         onTargetUrlChange = vm::updateDiagnosticsTargetUrl,
         onRunSimulation = vm::runConnectorHandshakeSimulation,

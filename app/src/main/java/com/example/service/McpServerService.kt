@@ -29,8 +29,11 @@ import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.ai.AutonomousWorkflowEngine
+import com.example.data.AppErrorCode
 import com.example.data.AppStateRegistry
 import com.example.data.AutonomousWorkflowRun
+import com.example.data.DropIncidentRecord
+import com.example.data.ReliabilitySanitizer
 import com.example.data.ServerConfig
 import com.example.data.SettingsRepository
 import com.example.data.TelemetryEventLog
@@ -53,7 +56,14 @@ import com.example.mcp.TermuxBridgeClient
 import com.example.security.OAuthManager
 import com.example.security.OAuthTokenLifecycleHelper
 import com.example.vfs.SandboxedVfsService
+import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.URI
+import java.net.URL
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,8 +74,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.net.Inet4Address
-import java.net.NetworkInterface
 
 /**
  * Foreground Service keeping the on-device MCP server and optional built-in HTTPS reverse tunnel
@@ -108,6 +116,8 @@ class McpServerService : Service() {
         private const val OAUTH_EXPIRY_NOTIFICATION_ID = 4203
         private const val RELIABILITY_ALERT_GROUP_KEY = "remote_mcp_reliability_alerts"
         private const val BACKGROUND_MONITOR_INTERVAL_MS = 45_000L
+        private const val SELF_WATCHDOG_INTERVAL_MS = 20_000L
+        private const val SELF_WATCHDOG_FAILURE_THRESHOLD = 2
         private const val PORT_LOG_COOLDOWN_MS = 30 * 60_000L
         private const val OAUTH_NOTIF_COOLDOWN_MS = 10 * 60_000L
 
@@ -267,6 +277,7 @@ class McpServerService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var accessibilityWatchdogJob: Job? = null
     private var backgroundMonitorJob: Job? = null
+    private var selfWatchdogJob: Job? = null
     private val lastPortRestartAttemptMs = ConcurrentHashMap<Int, Long>()
     private val lastPortOfflineLogMs = ConcurrentHashMap<Int, Long>()
     private val reportedPortOffline = ConcurrentHashMap<Int, Boolean>()
@@ -352,11 +363,8 @@ class McpServerService : Service() {
                     serverMutex.withLock {
                         val cfg = SettingsRepository(applicationContext).ensureInitialized()
                         val isServerRunning = AppStateRegistry.runtimeStats.value.isRunning
-                        val keepAlive = cfg.continuousServerEnabled ||
-                            cfg.continuousAccessibilityEnabled ||
-                            (cfg.isManagedOnDeviceTunnel() && isManagedTunnelRunning(cfg))
                         syncWakeLocks(
-                            cpuWakeLock = keepAlive && isServerRunning,
+                            cpuWakeLock = isServerRunning,
                             lowLatencyWifi = isServerRunning
                         )
                         syncAccessibilityWatchdog(cfg.continuousAccessibilityEnabled)
@@ -824,15 +832,8 @@ class McpServerService : Service() {
     }
 
     private fun defaultNotificationTitle(config: ServerConfig = AppStateRegistry.config.value): String {
-        val continuous = config.continuousServerEnabled ||
-            config.continuousAccessibilityEnabled ||
-            ServerPersistenceHelper.isContinuousEnabled(applicationContext) ||
-            ServerPersistenceHelper.isContinuousAccessibilityEnabled(applicationContext)
-        return if (continuous) {
-            getString(R.string.continuous_notif_title)
-        } else {
-            "Remote MCP Server Active"
-        }
+        val activePort = httpServer?.currentBoundPort()?.takeIf { it in 1..65535 } ?: config.port
+        return "Running: port $activePort"
     }
 
     private fun syncAccessibilityWatchdog(enabled: Boolean) {
@@ -982,7 +983,7 @@ class McpServerService : Service() {
         httpServer?.stop()
         httpServer = server
 
-        server.start(config.port, config.bindAllInterfaces).fold(
+        server.start(config.port, config.bindAllInterfaces, strictPort = true).fold(
             onSuccess = { bound ->
                 val effectiveConfig = if (bound.usedFallbackPort) {
                     runCatching { repo.saveConfig { it.copy(port = bound.port) } }
@@ -1001,20 +1002,16 @@ class McpServerService : Service() {
                 }
                 ServerPersistenceHelper.setServerSessionActive(applicationContext, true)
                 ServerPersistenceHelper.setTunnelSessionActive(applicationContext, forceStartTunnel)
-                // Always hold CPU WakeLock + low-latency Wi-Fi lock while managed tunnel or 24/7 mode is active
-                // so Android sleep/Doze cannot freeze reverse worker sockets and drop the public MCP URL.
-                val needsCpuWakeLock = forceStartTunnel ||
-                    effectiveConfig.continuousServerEnabled ||
-                    effectiveConfig.continuousAccessibilityEnabled
+                // Always hold CPU PARTIAL_WAKE_LOCK + low-latency Wi-Fi lock while the MCP server runs
+                // so Android/HyperOS Doze cannot freeze sockets or drop the active server/tunnel.
                 syncWakeLocks(
-                    cpuWakeLock = needsCpuWakeLock,
+                    cpuWakeLock = true,
                     lowLatencyWifi = true
                 )
-                if (needsCpuWakeLock) {
-                    ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 60_000L)
-                }
+                ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 60_000L)
                 syncAccessibilityWatchdog(effectiveConfig.continuousAccessibilityEnabled)
                 startBackgroundMonitorIfNeeded()
+                startSelfWatchdogIfNeeded()
                 updateNotification(
                     endpoint = effectiveConfig.mcpEndpoint(currentIp, AppStateRegistry.runtimeStats.value.liveTunnelUrl),
                     title = defaultNotificationTitle(effectiveConfig)
@@ -1029,12 +1026,42 @@ class McpServerService : Service() {
                 stopBuiltInTunnel()
                 httpServer?.stop()
                 httpServer = null
+                syncWakeLocks(cpuWakeLock = false, lowLatencyWifi = false)
                 ServerPersistenceHelper.setServerSessionActive(applicationContext, false)
+                val uiError = if (err is java.net.BindException ||
+                    err.localizedMessage.orEmpty().contains("address already in use", ignoreCase = true)
+                ) {
+                    AppErrorCode.PORT_IN_USE.formatMessage(port = config.port)
+                } else {
+                    ReliabilitySanitizer.sanitizeUiMessage(
+                        rawMessage = err.localizedMessage,
+                        fallbackCode = AppErrorCode.PORT_IN_USE,
+                        port = config.port
+                    )
+                }
+                AppStateRegistry.recordDropIncident(
+                    DropIncidentRecord(
+                        source = "McpServerService",
+                        errorCode = AppErrorCode.PORT_IN_USE,
+                        cause = uiError,
+                        endpoint = "127.0.0.1:${config.port}"
+                    )
+                )
+                AppStateRegistry.recordTelemetryEvent(
+                    TelemetryEventLog(
+                        category = TelemetryLogCategory.WARNING_ALERT,
+                        severity = TelemetryLogSeverity.ERROR,
+                        title = AppErrorCode.PORT_IN_USE.code,
+                        message = uiError,
+                        source = "McpServerService",
+                        detail = "127.0.0.1:${config.port}"
+                    )
+                )
                 AppStateRegistry.updateRuntimeStats {
                     it.copy(
                         isRunning = false,
                         localIp = currentIp,
-                        lastError = err.localizedMessage ?: "Failed to bind port ${config.port}"
+                        lastError = uiError
                     )
                 }
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1149,6 +1176,7 @@ class McpServerService : Service() {
         )
         var lastNotifiedStatus: TunnelStatus? = null
         var lastNotifiedUrl: String? = null
+        val relayIncidentLogged = AtomicBoolean(false)
 
         persistentRelayClient.start(
             localPort = activeLocalPort,
@@ -1180,6 +1208,7 @@ class McpServerService : Service() {
                         }
                     }
                     is TunnelClientEvent.Connected -> {
+                        relayIncidentLogged.set(false)
                         TunnelFailoverController.recordConnected(applicationContext)
                         val isRecovery = event.wasReconnect || AppStateRegistry.tunnelMetrics.value.reconnectCount > 0
                         AppStateRegistry.updateTunnelMetrics { cur ->
@@ -1216,6 +1245,11 @@ class McpServerService : Service() {
                         )
                     }
                     is TunnelClientEvent.Reconnecting -> {
+                        val sanitizedReason = ReliabilitySanitizer.sanitizeUiMessage(
+                            rawMessage = event.reason,
+                            fallbackCode = AppErrorCode.TUNNEL_DOWN,
+                            knownSecrets = listOf(config.persistentRelaySecret, config.tunnelAuthToken, config.bearerToken)
+                        )
                         AppStateRegistry.updateTunnelMetrics { cur ->
                             cur.copy(
                                 status = if (event.isErrorState) TunnelStatus.ERROR else TunnelStatus.CONNECTING,
@@ -1226,19 +1260,35 @@ class McpServerService : Service() {
                                 currentRetryAttempt = event.attempt,
                                 nextRetryAtMs = event.nextRetryAtMs,
                                 currentBackoffMs = event.delayMs,
-                                lastResetReason = event.reason
+                                lastResetReason = sanitizedReason
                             )
                         }
-                        AppStateRegistry.recordTunnelEvent(
-                            TunnelReconnectEvent(
-                                kind = if (event.isErrorState) TunnelEventKind.ERROR else TunnelEventKind.RECONNECTING,
-                                title = "Permanent relay retry #${event.attempt}",
-                                detail = event.reason
+                        if (relayIncidentLogged.compareAndSet(false, true)) {
+                            val dropMsg = AppErrorCode.TUNNEL_DOWN.formatMessage(detail = sanitizedReason)
+                            AppStateRegistry.recordDropIncident(
+                                DropIncidentRecord(
+                                    source = "PermanentRelay",
+                                    errorCode = AppErrorCode.TUNNEL_DOWN,
+                                    cause = dropMsg,
+                                    endpoint = publicBase
+                                )
                             )
-                        )
-                        maybePostTunnelDropGroupedAlert(relayLabel, event.reason)
+                            AppStateRegistry.recordTunnelEvent(
+                                TunnelReconnectEvent(
+                                    kind = if (event.isErrorState) TunnelEventKind.ERROR else TunnelEventKind.RECONNECTING,
+                                    title = "Permanent relay offline — reconnecting same domain",
+                                    detail = sanitizedReason
+                                )
+                            )
+                            maybePostTunnelDropGroupedAlert(relayLabel, sanitizedReason)
+                        }
                     }
                     is TunnelClientEvent.Failed -> {
+                        val sanitizedReason = ReliabilitySanitizer.sanitizeUiMessage(
+                            rawMessage = event.reason,
+                            fallbackCode = AppErrorCode.TUNNEL_DOWN,
+                            knownSecrets = listOf(config.persistentRelaySecret, config.tunnelAuthToken, config.bearerToken)
+                        )
                         AppStateRegistry.updateTunnelMetrics { cur ->
                             cur.copy(
                                 status = TunnelStatus.ERROR,
@@ -1248,17 +1298,28 @@ class McpServerService : Service() {
                                 currentRetryAttempt = event.attempt,
                                 nextRetryAtMs = null,
                                 currentBackoffMs = null,
-                                lastResetReason = event.reason
+                                lastResetReason = sanitizedReason
                             )
                         }
-                        AppStateRegistry.recordTunnelEvent(
-                            TunnelReconnectEvent(
-                                kind = TunnelEventKind.ERROR,
-                                title = "Permanent relay error",
-                                detail = event.reason
+                        if (relayIncidentLogged.compareAndSet(false, true)) {
+                            val dropMsg = AppErrorCode.TUNNEL_DOWN.formatMessage(detail = sanitizedReason)
+                            AppStateRegistry.recordDropIncident(
+                                DropIncidentRecord(
+                                    source = "PermanentRelay",
+                                    errorCode = AppErrorCode.TUNNEL_DOWN,
+                                    cause = dropMsg,
+                                    endpoint = publicBase
+                                )
                             )
-                        )
-                        maybePostTunnelDropGroupedAlert(relayLabel, event.reason)
+                            AppStateRegistry.recordTunnelEvent(
+                                TunnelReconnectEvent(
+                                    kind = TunnelEventKind.ERROR,
+                                    title = "Permanent relay error",
+                                    detail = sanitizedReason
+                                )
+                            )
+                            maybePostTunnelDropGroupedAlert(relayLabel, sanitizedReason)
+                        }
                     }
                     is TunnelClientEvent.ResetHealed -> {
                         AppStateRegistry.updateTunnelMetrics { cur ->
@@ -1277,11 +1338,18 @@ class McpServerService : Service() {
                 }
             },
             onStateChanged = { status, publicUrl, activeCount, err ->
+                val sanitizedErr = err?.let {
+                    ReliabilitySanitizer.sanitizeUiMessage(
+                        rawMessage = it,
+                        fallbackCode = AppErrorCode.TUNNEL_DOWN,
+                        knownSecrets = listOf(config.persistentRelaySecret, config.tunnelAuthToken, config.bearerToken)
+                    )
+                }
                 AppStateRegistry.updateRuntimeStats {
                     it.copy(
                         liveTunnelUrl = publicUrl,
                         tunnelStatus = status,
-                        tunnelError = err,
+                        tunnelError = sanitizedErr,
                         tunnelActiveConnections = activeCount,
                         activeRelayLabel = relayLabel
                     )
@@ -1328,9 +1396,9 @@ class McpServerService : Service() {
             null
         }
         val effectiveRelayLabel = if (config.turboTunnelEnabled) {
-            config.turboRelayLabel.ifBlank { "Turbo Edge" }
+            config.turboRelayLabel.ifBlank { "Single Pinned Relay" }
         } else {
-            "Universal HTTPS (Pinggy / localhost.run)"
+            TunnelFailoverController.labelForRelay(effectiveRelayHost)
         }
 
         ServerPersistenceHelper.setTunnelSessionActive(applicationContext, true)
@@ -1350,6 +1418,9 @@ class McpServerService : Service() {
         )
         var lastNotifiedStatus: TunnelStatus? = null
         var lastNotifiedUrl: String? = null
+        var firstConnectedHost: String? = null
+        val tunnelIncidentLogged = AtomicBoolean(false)
+
         tunnelClient.start(
             localPort = activeLocalPort,
             preferredSubdomain = pinnedSub,
@@ -1359,11 +1430,14 @@ class McpServerService : Service() {
             transportProfile = config.tunnelTransportProfile,
             proxyConfig = proxyConfig,
             backoffPolicy = backoffPolicy,
+            singleProviderOnly = true,
+            authToken = config.tunnelAuthToken,
             onLocalServerUnreachable = { deadPort ->
                 handleLocalPortUnreachable(deadPort, source = "UniversalSshTunnel")
             },
             onMetricsEvent = { event ->
                 val now = System.currentTimeMillis()
+                val knownSecrets = listOf(config.tunnelAuthToken, config.persistentRelaySecret, config.bearerToken)
                 when (event) {
                     is TunnelClientEvent.Connecting -> {
                         AppStateRegistry.updateTunnelMetrics { cur ->
@@ -1409,11 +1483,45 @@ class McpServerService : Service() {
                         )
                     }
                     is TunnelClientEvent.Connected -> {
+                        tunnelIncidentLogged.set(false)
                         val actualRelayHost = event.relayHost.ifBlank { effectiveRelayHost }
                         val actualRelayLabel = TunnelFailoverController.labelForRelay(actualRelayHost)
                             .ifBlank { effectiveRelayLabel }
                         TunnelFailoverController.recordConnected(applicationContext, actualRelayHost)
                         val isRecovery = event.wasReconnect || AppStateRegistry.tunnelMetrics.value.reconnectCount > 0
+                        val connectedHost = runCatching { URI(event.publicUrl).host }.getOrNull()?.lowercase(Locale.US).orEmpty()
+                        val expectedCustomHost = config.normalizedCustomPublicBase().takeIf { it.startsWith("https://") }?.let {
+                            runCatching { URI(it).host }.getOrNull()?.lowercase(Locale.US)
+                        }
+                        val domainMismatch = when {
+                            !expectedCustomHost.isNullOrBlank() && connectedHost.isNotBlank() && !connectedHost.equals(expectedCustomHost, ignoreCase = true) -> true
+                            firstConnectedHost != null && connectedHost.isNotBlank() && !connectedHost.equals(firstConnectedHost, ignoreCase = true) -> true
+                            else -> false
+                        }
+                        if (firstConnectedHost == null && connectedHost.isNotBlank()) {
+                            firstConnectedHost = connectedHost
+                        }
+                        if (domainMismatch) {
+                            val domainMsg = AppErrorCode.TUNNEL_DOMAIN_CHANGED.formatMessage()
+                            AppStateRegistry.recordDropIncident(
+                                DropIncidentRecord(
+                                    source = "UniversalSshTunnelClient",
+                                    errorCode = AppErrorCode.TUNNEL_DOMAIN_CHANGED,
+                                    cause = domainMsg,
+                                    endpoint = event.publicUrl
+                                )
+                            )
+                            AppStateRegistry.recordTelemetryEvent(
+                                TelemetryEventLog(
+                                    category = TelemetryLogCategory.WARNING_ALERT,
+                                    severity = TelemetryLogSeverity.WARNING,
+                                    title = AppErrorCode.TUNNEL_DOMAIN_CHANGED.code,
+                                    message = domainMsg,
+                                    source = "UniversalSshTunnelClient",
+                                    detail = "Expected ${expectedCustomHost ?: firstConnectedHost} • Got $connectedHost"
+                                )
+                            )
+                        }
                         val connectedSub = UniversalSshTunnelClient.extractSubdomain(event.publicUrl)
                             .ifBlank { pinnedSub }
                         AppStateRegistry.updateTunnelMetrics { cur ->
@@ -1436,7 +1544,7 @@ class McpServerService : Service() {
                                 currentRetryAttempt = 0,
                                 nextRetryAtMs = null,
                                 currentBackoffMs = null,
-                                lastResetReason = null,
+                                lastResetReason = if (domainMismatch) AppErrorCode.TUNNEL_DOMAIN_CHANGED.formatMessage() else null,
                                 lastHandshakeLatencyMs = event.handshakeLatencyMs
                             )
                         }
@@ -1462,6 +1570,11 @@ class McpServerService : Service() {
                         }
                     }
                     is TunnelClientEvent.Reconnecting -> {
+                        val sanitizedReason = ReliabilitySanitizer.sanitizeUiMessage(
+                            rawMessage = event.reason,
+                            fallbackCode = AppErrorCode.TUNNEL_DOWN,
+                            knownSecrets = knownSecrets
+                        )
                         AppStateRegistry.updateTunnelMetrics { cur ->
                             cur.copy(
                                 status = if (event.isErrorState) TunnelStatus.ERROR else TunnelStatus.CONNECTING,
@@ -1473,31 +1586,45 @@ class McpServerService : Service() {
                                 currentRetryAttempt = event.attempt,
                                 nextRetryAtMs = event.nextRetryAtMs,
                                 currentBackoffMs = event.delayMs,
-                                lastResetReason = event.reason
+                                lastResetReason = sanitizedReason
                             )
                         }
-                        AppStateRegistry.recordTunnelEvent(
-                            TunnelReconnectEvent(
-                                kind = if (event.isErrorState) TunnelEventKind.ERROR else TunnelEventKind.RECONNECTING,
-                                title = "Reconnect attempt #${event.attempt}",
-                                detail = event.reason
+                        if (tunnelIncidentLogged.compareAndSet(false, true)) {
+                            val dropMsg = AppErrorCode.TUNNEL_DOWN.formatMessage(detail = sanitizedReason)
+                            AppStateRegistry.recordDropIncident(
+                                DropIncidentRecord(
+                                    source = "UniversalSshTunnelClient",
+                                    errorCode = AppErrorCode.TUNNEL_DOWN,
+                                    cause = dropMsg,
+                                    endpoint = firstConnectedHost ?: effectiveRelayHost
+                                )
                             )
-                        )
-                        if (event.attempt == 1 || event.isErrorState) {
+                            AppStateRegistry.recordTunnelEvent(
+                                TunnelReconnectEvent(
+                                    kind = if (event.isErrorState) TunnelEventKind.ERROR else TunnelEventKind.RECONNECTING,
+                                    title = "Tunnel offline — restarting same provider",
+                                    detail = sanitizedReason
+                                )
+                            )
                             AppStateRegistry.recordTelemetryEvent(
                                 TelemetryEventLog(
                                     category = TelemetryLogCategory.WS_RECONNECT,
                                     severity = if (event.isErrorState) TelemetryLogSeverity.ERROR else TelemetryLogSeverity.WARNING,
-                                    title = "Tunnel recovering (attempt #${event.attempt})",
-                                    message = event.reason,
+                                    title = AppErrorCode.TUNNEL_DOWN.formatMessage(),
+                                    message = sanitizedReason,
                                     source = "UniversalSshTunnelClient",
                                     detail = "Route: $effectiveRelayLabel"
                                 )
                             )
+                            handleTunnelDropForAutoFailover(sanitizedReason, effectiveRelayLabel)
                         }
-                        handleTunnelDropForAutoFailover(event.reason, effectiveRelayLabel)
                     }
                     is TunnelClientEvent.Failed -> {
+                        val sanitizedReason = ReliabilitySanitizer.sanitizeUiMessage(
+                            rawMessage = event.reason,
+                            fallbackCode = AppErrorCode.TUNNEL_DOWN,
+                            knownSecrets = knownSecrets
+                        )
                         AppStateRegistry.updateTunnelMetrics { cur ->
                             cur.copy(
                                 status = TunnelStatus.ERROR,
@@ -1508,27 +1635,38 @@ class McpServerService : Service() {
                                 currentRetryAttempt = event.attempt,
                                 nextRetryAtMs = null,
                                 currentBackoffMs = null,
-                                lastResetReason = event.reason
+                                lastResetReason = sanitizedReason
                             )
                         }
-                        AppStateRegistry.recordTunnelEvent(
-                            TunnelReconnectEvent(
-                                kind = TunnelEventKind.ERROR,
-                                title = "Tunnel connection failed",
-                                detail = event.reason
+                        if (tunnelIncidentLogged.compareAndSet(false, true)) {
+                            val dropMsg = AppErrorCode.TUNNEL_DOWN.formatMessage(detail = sanitizedReason)
+                            AppStateRegistry.recordDropIncident(
+                                DropIncidentRecord(
+                                    source = "UniversalSshTunnelClient",
+                                    errorCode = AppErrorCode.TUNNEL_DOWN,
+                                    cause = dropMsg,
+                                    endpoint = firstConnectedHost ?: effectiveRelayHost
+                                )
                             )
-                        )
-                        AppStateRegistry.recordTelemetryEvent(
-                            TelemetryEventLog(
-                                category = TelemetryLogCategory.WARNING_ALERT,
-                                severity = TelemetryLogSeverity.ERROR,
-                                title = "HTTPS tunnel error",
-                                message = event.reason,
-                                source = "UniversalSshTunnelClient",
-                                detail = "Attempt #${event.attempt} • Relay: $effectiveRelayLabel"
+                            AppStateRegistry.recordTunnelEvent(
+                                TunnelReconnectEvent(
+                                    kind = TunnelEventKind.ERROR,
+                                    title = "Tunnel connection failed",
+                                    detail = sanitizedReason
+                                )
                             )
-                        )
-                        handleTunnelDropForAutoFailover(event.reason, effectiveRelayLabel)
+                            AppStateRegistry.recordTelemetryEvent(
+                                TelemetryEventLog(
+                                    category = TelemetryLogCategory.WARNING_ALERT,
+                                    severity = TelemetryLogSeverity.ERROR,
+                                    title = AppErrorCode.TUNNEL_DOWN.formatMessage(),
+                                    message = sanitizedReason,
+                                    source = "UniversalSshTunnelClient",
+                                    detail = "Attempt #${event.attempt} • Relay: $effectiveRelayLabel"
+                                )
+                            )
+                            handleTunnelDropForAutoFailover(sanitizedReason, effectiveRelayLabel)
+                        }
                     }
                     is TunnelClientEvent.BridgeCountChanged -> {
                         AppStateRegistry.updateTunnelMetrics { cur ->
@@ -1552,11 +1690,18 @@ class McpServerService : Service() {
                         }
                     }
                 }
+                val sanitizedErr = err?.let {
+                    ReliabilitySanitizer.sanitizeUiMessage(
+                        rawMessage = it,
+                        fallbackCode = AppErrorCode.TUNNEL_DOWN,
+                        knownSecrets = listOf(config.tunnelAuthToken, config.persistentRelaySecret, config.bearerToken)
+                    )
+                }
                 AppStateRegistry.updateRuntimeStats {
                     it.copy(
                         liveTunnelUrl = publicUrl,
                         tunnelStatus = status,
-                        tunnelError = err,
+                        tunnelError = sanitizedErr,
                         tunnelActiveConnections = activeCount,
                         activeRelayLabel = effectiveRelayLabel
                     )
@@ -1577,12 +1722,10 @@ class McpServerService : Service() {
         ServerPersistenceHelper.setTunnelSessionActive(applicationContext, false)
         tunnelClient.stop()
         persistentRelayClient.stop()
-        val cfg = AppStateRegistry.config.value
-        val keepCpuLock = (cfg.continuousServerEnabled || cfg.continuousAccessibilityEnabled) &&
-            AppStateRegistry.runtimeStats.value.isRunning
+        val serverStillRunning = AppStateRegistry.runtimeStats.value.isRunning
         syncWakeLocks(
-            cpuWakeLock = keepCpuLock,
-            lowLatencyWifi = AppStateRegistry.runtimeStats.value.isRunning
+            cpuWakeLock = serverStillRunning,
+            lowLatencyWifi = serverStillRunning
         )
         AppStateRegistry.updateRuntimeStats {
             it.copy(
@@ -1622,6 +1765,8 @@ class McpServerService : Service() {
         accessibilityWatchdogJob = null
         backgroundMonitorJob?.cancel()
         backgroundMonitorJob = null
+        selfWatchdogJob?.cancel()
+        selfWatchdogJob = null
         getSystemService(NotificationManager::class.java)?.apply {
             cancel(PORT_ALERT_NOTIFICATION_ID)
             cancel(OAUTH_EXPIRY_NOTIFICATION_ID)
@@ -1733,6 +1878,85 @@ class McpServerService : Service() {
                 val intervalMs = LocalPortMonitor.loadMonitorIntervalMs(applicationContext)
                 delay(intervalMs)
             }
+        }
+    }
+
+    private fun startSelfWatchdogIfNeeded() {
+        if (selfWatchdogJob?.isActive == true) return
+        selfWatchdogJob = serviceScope.launch {
+            var consecutiveFailures = 0
+            while (isActive) {
+                delay(SELF_WATCHDOG_INTERVAL_MS)
+                val stats = AppStateRegistry.runtimeStats.value
+                if (!stats.isRunning) {
+                    consecutiveFailures = 0
+                    continue
+                }
+                val cfg = AppStateRegistry.config.value
+                val targetPort = httpServer?.currentBoundPort()?.takeIf { it in 1..65535 } ?: cfg.port
+                val healthy = probeLocalHealthEndpoint(targetPort)
+                if (healthy) {
+                    consecutiveFailures = 0
+                } else {
+                    consecutiveFailures++
+                    Log.w(TAG, "Self-watchdog /health check failed ($consecutiveFailures/$SELF_WATCHDOG_FAILURE_THRESHOLD) on 127.0.0.1:$targetPort")
+                    if (consecutiveFailures >= SELF_WATCHDOG_FAILURE_THRESHOLD) {
+                        consecutiveFailures = 0
+                        restartHttpSocketInProcess(targetPort)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun probeLocalHealthEndpoint(port: Int): Boolean {
+        return runCatching {
+            val conn = (URL("http://127.0.0.1:$port/health").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 2_500
+                readTimeout = 2_500
+                useCaches = false
+            }
+            try {
+                conn.responseCode in 200..299
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
+    }
+
+    private suspend fun restartHttpSocketInProcess(targetPort: Int) {
+        val repo = SettingsRepository(applicationContext)
+        serverMutex.withLock {
+            val cfg = repo.ensureInitialized()
+            val ip = discoverLocalIpv4()
+            httpServer?.stop()
+            httpServer = null
+            val msg = AppErrorCode.SERVER_KILLED.formatMessage(port = targetPort)
+            AppStateRegistry.recordDropIncident(
+                DropIncidentRecord(
+                    source = "SelfWatchdog",
+                    errorCode = AppErrorCode.SERVER_KILLED,
+                    cause = msg,
+                    endpoint = "127.0.0.1:$targetPort"
+                )
+            )
+            AppStateRegistry.recordTelemetryEvent(
+                TelemetryEventLog(
+                    category = TelemetryLogCategory.WARNING_ALERT,
+                    severity = TelemetryLogSeverity.WARNING,
+                    title = AppErrorCode.SERVER_KILLED.code,
+                    message = msg,
+                    source = "McpServerWatchdog",
+                    detail = "127.0.0.1:$targetPort"
+                )
+            )
+            startHttpServerAndOptionalTunnelLocked(
+                repo = repo,
+                config = cfg.copy(port = targetPort),
+                currentIp = ip,
+                forceStartTunnel = cfg.isManagedOnDeviceTunnel()
+            )
         }
     }
 
@@ -1874,23 +2098,8 @@ class McpServerService : Service() {
     }
 
     private fun handleTunnelDropForAutoFailover(reason: String, relayLabel: String) {
-        val shouldSwitch = TunnelFailoverController.recordDrop(applicationContext)
-        if (!shouldSwitch) {
-            maybePostTunnelDropGroupedAlert(relayLabel, reason)
-            return
-        }
-        val now = System.currentTimeMillis()
-        if (now - lastAutoFailoverSwitchAtMs < 15_000L) return
-        lastAutoFailoverSwitchAtMs = now
-        serviceScope.launch {
-            serverMutex.withLock {
-                if (!AppStateRegistry.runtimeStats.value.isRunning) return@withLock
-                switchToNextBackupRelayLocked(
-                    reason = "Auto-failover after ${TunnelFailoverController.DROP_THRESHOLD_BEFORE_SWITCH} drops: ${reason.take(80)}",
-                    postAlert = true
-                )
-            }
-        }
+        // Keep the single configured domain/provider pinned; never rotate to random free providers on drop.
+        maybePostTunnelDropGroupedAlert(relayLabel, reason)
     }
 
     private suspend fun switchToNextBackupRelayLocked(reason: String, postAlert: Boolean) {

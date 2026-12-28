@@ -2354,10 +2354,10 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertFalse(com.example.mcp.UniversalSshTunnelClient.shouldDropAfterWarmTimeouts(2))
     org.junit.Assert.assertTrue(com.example.mcp.UniversalSshTunnelClient.shouldDropAfterWarmTimeouts(3))
 
-    // Public wss:// tunnels get gentler ping pacing & wider stale timeout than localhost ws://
-    assertEquals(12_000L, com.example.mcp.WebSocketPingMonitor.pingIntervalMsFor(isPublicWss = true))
+    // Public wss:// tunnels get 10s ping pacing to avoid false cellular drops
+    assertEquals(10_000L, com.example.mcp.WebSocketPingMonitor.pingIntervalMsFor(isPublicWss = true))
     assertEquals(2_000L, com.example.mcp.WebSocketPingMonitor.pingIntervalMsFor(isPublicWss = false))
-    assertEquals(28_000_000_000L, com.example.mcp.WebSocketPingMonitor.staleTimeoutNsFor(isPublicWss = true))
+    assertEquals(9_500_000_000L, com.example.mcp.WebSocketPingMonitor.staleTimeoutNsFor(isPublicWss = true))
     assertEquals(8_000_000_000L, com.example.mcp.WebSocketPingMonitor.staleTimeoutNsFor(isPublicWss = false))
 
     // Exponential reconnect backoff prevents rapid drop #23 storms on Serveo/Pinggy
@@ -3402,7 +3402,9 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertTrue(defaultCfg.lockServerUrl)
     org.junit.Assert.assertTrue(defaultCfg.autoStartTunnelOnLaunch)
     org.junit.Assert.assertTrue(defaultCfg.autoCheckUpdatesOnLaunch)
-    org.junit.Assert.assertTrue(defaultCfg.autoTurboOnHighWsPing)
+    org.junit.Assert.assertFalse(defaultCfg.autoTurboOnHighWsPing)
+    assertEquals(4000L, defaultCfg.wsPingWarningThresholdMs)
+    assertEquals(3080, defaultCfg.port)
     org.junit.Assert.assertTrue(defaultCfg.autoReconnectOnWsDrop)
     org.junit.Assert.assertTrue(defaultCfg.autoRetryFailedMacrosOnLatencySpike)
     org.junit.Assert.assertTrue(defaultCfg.oauthSecurity.autoRotateExpiringTokens)
@@ -3426,7 +3428,8 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertTrue(repoConfig.continuousAccessibilityEnabled)
     org.junit.Assert.assertTrue(repoConfig.autoStartTunnelOnLaunch)
     org.junit.Assert.assertTrue(repoConfig.autoCheckUpdatesOnLaunch)
-    org.junit.Assert.assertTrue(repoConfig.autoTurboOnHighWsPing)
+    org.junit.Assert.assertFalse(repoConfig.autoTurboOnHighWsPing)
+    assertEquals(4000L, repoConfig.wsPingWarningThresholdMs)
     org.junit.Assert.assertTrue(repoConfig.termuxBridge.enabled)
 
     // 4. Fresh ServerPersistenceHelper allows auto-start on boot & keep-alive while respecting explicit stop
@@ -3679,5 +3682,97 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertTrue(scanned.any { it.displayName == ".mcp_env" })
 
     bridgeDir.listFiles()?.forEach { it.deleteRecursively() }
+  }
+
+  @Test
+  fun `reliability error sanitization, Keystore secret vault, and 10-drop cap behave deterministically`() {
+    val encrypted = com.example.security.EncryptedTokenVault.encryptSecretIfNeeded("ngrok_secret_token_987654")
+    org.junit.Assert.assertTrue(encrypted.startsWith("enc:"))
+    org.junit.Assert.assertFalse(encrypted.contains("ngrok_secret_token_987654"))
+    assertEquals(
+      "ngrok_secret_token_987654",
+      com.example.security.EncryptedTokenVault.decryptSecretOrPlaintext(encrypted)
+    )
+    assertEquals("••••7654", com.example.data.ReliabilitySanitizer.maskSecret("ngrok_secret_token_987654"))
+
+    val dirtyStack = """
+      java.net.BindException: Address already in use
+      	at java.net.PlainSocketImpl.socketBind(Native Method)
+      	at com.example.mcp.McpHttpServer.start(McpHttpServer.kt:42)
+    """.trimIndent()
+    assertEquals(
+      "Port 3080 is already used by another process.",
+      com.example.data.ReliabilitySanitizer.sanitizeUiMessage(dirtyStack, port = 3080)
+    )
+    org.junit.Assert.assertTrue(
+      com.example.data.AppErrorCode.ACCESSIBILITY_DISABLED.formatMessage()
+        .contains("Settings → Accessibility → Remote MCP")
+    )
+    org.junit.Assert.assertTrue(
+      com.example.data.AppErrorCode.TUNNEL_DOMAIN_CHANGED.formatMessage()
+        .contains("reserved domain")
+    )
+
+    com.example.data.AppStateRegistry.clearDropIncidents()
+    repeat(14) { idx ->
+      com.example.data.AppStateRegistry.recordDropIncident(
+        com.example.data.DropIncidentRecord(
+          source = "TestSource",
+          errorCode = com.example.data.AppErrorCode.TUNNEL_DOWN,
+          cause = "Drop #$idx token=super_secret_value_123",
+          endpoint = "https://mcp.example.com/mcp?token=abc999xyz"
+        )
+      )
+    }
+    val drops = com.example.data.AppStateRegistry.dropIncidents.value
+    assertEquals(10, drops.size)
+    org.junit.Assert.assertTrue(drops.first().endpoint.contains("[REDACTED]"))
+  }
+
+  @Test
+  fun `ToolExecutionPolicy retries read-only tools 1s 2s 4s and never retries write tools`() = kotlinx.coroutines.runBlocking {
+    val recordedDelays = mutableListOf<Long>()
+    var readAttempts = 0
+    val readSuccess = com.example.mcp.ToolExecutionPolicy.executeWithPolicy(
+      isWriteAction = false,
+      timeoutMs = 2_000L,
+      delayFn = { ms -> recordedDelays.add(ms) }
+    ) {
+      readAttempts++
+      if (readAttempts < 4) {
+        com.example.mcp.ToolExecutionResult(false, "Temporary read glitch #$readAttempts")
+      } else {
+        com.example.mcp.ToolExecutionResult(true, "Read succeeded on attempt 4")
+      }
+    }
+    org.junit.Assert.assertTrue(readSuccess.success)
+    assertEquals(4, readAttempts)
+    assertEquals(listOf(1_000L, 2_000L, 4_000L), recordedDelays)
+
+    var writeAttempts = 0
+    val writeDelays = mutableListOf<Long>()
+    val writeFailure = com.example.mcp.ToolExecutionPolicy.executeWithPolicy(
+      isWriteAction = true,
+      timeoutMs = 2_000L,
+      delayFn = { ms -> writeDelays.add(ms) }
+    ) {
+      writeAttempts++
+      com.example.mcp.ToolExecutionResult(false, "Tap dispatch failed")
+    }
+    org.junit.Assert.assertFalse(writeFailure.success)
+    assertEquals(1, writeAttempts)
+    assertEquals(emptyList<Long>(), writeDelays)
+
+    val timeoutResult = com.example.mcp.ToolExecutionPolicy.executeWithPolicy(
+      isWriteAction = true,
+      timeoutMs = 40L,
+      captureScreenStateOnTimeout = { "[Screen: com.android.settings | 3 nodes]" }
+    ) {
+      kotlinx.coroutines.delay(250L)
+      com.example.mcp.ToolExecutionResult(true, "Should have timed out")
+    }
+    org.junit.Assert.assertFalse(timeoutResult.success)
+    org.junit.Assert.assertTrue(timeoutResult.text.contains("Request timed out after 10 seconds."))
+    org.junit.Assert.assertTrue(timeoutResult.text.contains("com.android.settings"))
   }
 }
