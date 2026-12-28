@@ -173,10 +173,14 @@ object AutonomousWorkflowEngine {
         )
     )
 
-    private fun structuredConfig(schema: Schema, level: ThinkingLevel) = generationConfig {
+    private fun structuredConfig(
+        schema: Schema,
+        level: ThinkingLevel,
+        maxTokens: Int = 4096
+    ) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = schema
-        maxOutputTokens = 4096
+        maxOutputTokens = maxTokens
         thinkingConfig = thinkingConfig {
             thinkingLevel = level
         }
@@ -185,28 +189,28 @@ object AutonomousWorkflowEngine {
     private val primaryStepModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = PRIMARY_MODEL,
-            generationConfig = structuredConfig(stepDecisionSchema, ThinkingLevel.LOW)
+            generationConfig = structuredConfig(stepDecisionSchema, ThinkingLevel.LOW, maxTokens = 4096)
         )
     }
 
     private val fallbackStepModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = FALLBACK_MODEL,
-            generationConfig = structuredConfig(stepDecisionSchema, ThinkingLevel.MINIMAL)
+            generationConfig = structuredConfig(stepDecisionSchema, ThinkingLevel.MINIMAL, maxTokens = 4096)
         )
     }
 
     private val primaryPlanModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = PRIMARY_MODEL,
-            generationConfig = structuredConfig(dryRunPlanSchema, ThinkingLevel.LOW)
+            generationConfig = structuredConfig(dryRunPlanSchema, ThinkingLevel.LOW, maxTokens = 8192)
         )
     }
 
     private val fallbackPlanModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = FALLBACK_MODEL,
-            generationConfig = structuredConfig(dryRunPlanSchema, ThinkingLevel.MINIMAL)
+            generationConfig = structuredConfig(dryRunPlanSchema, ThinkingLevel.MINIMAL, maxTokens = 8192)
         )
     }
 
@@ -348,7 +352,8 @@ object AutonomousWorkflowEngine {
 
         val promptText = buildString {
             appendLine("You are the on-device Android MCP Vision & UI Reasoning Agent.")
-            appendLine("Analyze the live Android screen hierarchy" + if (screenshotBitmap != null) " and attached screenshot" else "" + ".")
+            val visualSuffix = if (screenshotBitmap != null) " and attached screenshot" else ""
+            appendLine("Analyze the live Android screen hierarchy$visualSuffix.")
             appendLine("Question / Goal: ${question.ifBlank { "Describe what is currently on screen and suggest the next useful automation actions." }}")
             appendLine("\nCompact Screen Tree:\n${screenTree.take(6000)}")
             appendLine("\nAvailable key MCP screen tools: tap, double_tap, long_press, swipe, scroll, scroll_to_text, type_text, press_key_action, perform_node_action, inspect_node, press_back, press_home, launch_app.")
@@ -378,7 +383,7 @@ object AutonomousWorkflowEngine {
             if (cleanJson.isBlank()) {
                 Result.failure(IllegalStateException("AI model returned an empty screen analysis."))
             } else {
-                val parsed = JSONObject(cleanJson).apply {
+                val parsed = parseJsonObjectOrThrow(cleanJson, "screen analysis").apply {
                     put("model", usedModel)
                     put("backend", backend.id)
                     put("used_screenshot", screenshotBitmap != null)
@@ -392,7 +397,7 @@ object AutonomousWorkflowEngine {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Screen analysis failed", e)
-            Result.failure(e)
+            Result.failure(IllegalStateException(formatWorkflowError(e, backend)))
         } finally {
             screenshotBitmap?.recycle()
         }
@@ -449,18 +454,22 @@ object AutonomousWorkflowEngine {
                     primary = primaryPlanModel,
                     fallback = fallbackPlanModel
                 )
-                val parsed = JSONObject(extractJsonObjectString(planJsonStr))
+                val parsed = parseJsonObjectOrThrow(
+                    extractJsonObjectString(planJsonStr),
+                    "dry-run plan"
+                )
                 val summary = parsed.optString("summary", "Generated autonomous workflow plan.")
                 val stepsArr = parsed.optJSONArray("steps") ?: JSONArray()
                 val plannedSteps = buildList {
                     for (i in 0 until stepsArr.length()) {
                         val s = stepsArr.optJSONObject(i) ?: continue
+                        val argsObj = extractArgsObject(s)
                         add(
                             WorkflowStepTrace(
                                 stepNumber = i + 1,
                                 thought = s.optString("thought", ""),
                                 toolName = s.optString("tool_name", ""),
-                                argsJson = s.optString("arguments_json", "{}"),
+                                argsJson = argsObj.toString(),
                                 outputPreview = "[Dry Run] Not executed",
                                 success = true,
                                 durationMs = 0L
@@ -521,7 +530,7 @@ object AutonomousWorkflowEngine {
                     throw IllegalStateException("AI model returned an empty planning response at step $step.")
                 }
 
-                val decision = JSONObject(cleanJson)
+                val decision = parseJsonObjectOrThrow(cleanJson, "step $step")
                 val action = decision.optString("action", "finish")
                 val thought = decision.optString("thought", "").trim()
                 val toolName = decision.optString("tool_name", "").trim()
@@ -538,8 +547,7 @@ object AutonomousWorkflowEngine {
                     continue
                 }
 
-                val argsJson = decision.optString("arguments_json", "{}").ifBlank { "{}" }
-                val argsObj = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+                val argsObj = extractArgsObject(decision)
 
                 current = current.copy(
                     activeStepSummary = "Step $step/${current.maxSteps}: $toolName"
@@ -618,7 +626,7 @@ object AutonomousWorkflowEngine {
             val failed = current.copy(
                 status = WorkflowRunStatus.FAILED,
                 activeStepSummary = "Failed",
-                errorMessage = e.localizedMessage ?: e.javaClass.simpleName,
+                errorMessage = formatWorkflowError(e, backend),
                 completedAtMs = System.currentTimeMillis()
             )
             publishRun(failed)
@@ -781,6 +789,67 @@ object AutonomousWorkflowEngine {
         val first = trimmed.indexOf('{')
         val last = trimmed.lastIndexOf('}')
         return if (first >= 0 && last > first) trimmed.substring(first, last + 1) else trimmed
+    }
+
+    internal fun extractArgsObject(obj: JSONObject): JSONObject {
+        obj.optJSONObject("arguments_json")?.let { return it }
+        val raw = obj.optString("arguments_json", "{}").trim()
+        if (raw.isBlank() || raw == "null") return JSONObject()
+        val cleaned = extractJsonObjectString(raw)
+        return runCatching { JSONObject(cleaned) }.getOrDefault(JSONObject())
+    }
+
+    private fun parseJsonObjectOrThrow(raw: String, stage: String): JSONObject {
+        val clean = extractJsonObjectString(raw)
+        if (clean.isBlank()) {
+            throw IllegalStateException("AI model returned an empty response for $stage. Please retry.")
+        }
+        return runCatching { JSONObject(clean) }.getOrElse { err ->
+            throw IllegalStateException(
+                "AI model returned invalid JSON for $stage. Try a shorter goal or Dry Run first. (${err.localizedMessage ?: "parse error"})"
+            )
+        }
+    }
+
+    internal fun formatWorkflowError(e: Exception, backend: WorkflowBackend): String {
+        val cfg = AppStateRegistry.config.value
+        val secrets = buildList {
+            if (cfg.bearerToken.isNotBlank()) add(cfg.bearerToken)
+            if (cfg.tunnelAuthToken.isNotBlank()) add(cfg.tunnelAuthToken)
+            if (cfg.persistentRelaySecret.isNotBlank()) add(cfg.persistentRelaySecret)
+            if (cfg.claudeApiKey.isNotBlank()) add(cfg.claudeApiKey)
+            if (cfg.openAiApiKey.isNotBlank()) add(cfg.openAiApiKey)
+        }
+        val raw = com.example.service.DiagnosticArchiveExporter.redactSensitiveText(
+            (e.localizedMessage ?: e.message ?: e.javaClass.simpleName).trim(),
+            secrets
+        )
+        val lower = raw.lowercase()
+        return when {
+            "app check" in lower || "firebaseappcheck" in lower || "attestation" in lower ||
+                Regex("\\b403\\b").containsMatchIn(lower) -> {
+                "Firebase AI App Check rejected this request (HTTP 403). Open the app normally so App Check initializes, or configure a Claude/OpenAI key in Connect -> AI Keys. Detail: ${raw.take(220)}"
+            }
+            e is QuotaExceededException || Regex("\\b429\\b").containsMatchIn(lower) ||
+                "resource_exhausted" in lower || "quota" in lower || "rate limit" in lower -> {
+                "AI rate limit or quota reached for ${backend.label}. Wait a moment and retry. Detail: ${raw.take(180)}"
+            }
+            "responsestopped" in e.javaClass.simpleName.lowercase() || "max_tokens" in lower -> {
+                "AI response hit the token limit before finishing. Try a shorter goal or enable Dry Run."
+            }
+            e is java.net.UnknownHostException || e is java.net.ConnectException ||
+                "unable to resolve host" in lower || "network" in lower -> {
+                "Network error reaching ${backend.label}. Check your internet connection and retry."
+            }
+            e is org.json.JSONException -> {
+                "AI returned incomplete JSON. Retry with a simpler goal or Dry Run. Detail: ${raw.take(160)}"
+            }
+            Regex("\\b400\\b").containsMatchIn(lower) -> {
+                "AI rejected the request parameters (HTTP 400). Detail: ${raw.take(220)}"
+            }
+            raw.isNotBlank() -> raw.take(360)
+            else -> "Autonomous workflow failed (${e.javaClass.simpleName})."
+        }
     }
 
     private fun publishRun(run: AutonomousWorkflowRun) {

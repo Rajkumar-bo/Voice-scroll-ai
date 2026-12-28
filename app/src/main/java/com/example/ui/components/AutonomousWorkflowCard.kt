@@ -2,7 +2,9 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -445,7 +448,11 @@ fun AutonomousWorkflowCard(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     workflowRuns.take(5).forEach { run ->
                         val isExpanded = expandedRunId == run.runId ||
-                            (expandedRunId == null && (run.status == WorkflowRunStatus.RUNNING || run.status == WorkflowRunStatus.QUEUED))
+                            (expandedRunId == null && (
+                                run.status == WorkflowRunStatus.RUNNING ||
+                                    run.status == WorkflowRunStatus.QUEUED ||
+                                    run.status == WorkflowRunStatus.FAILED
+                                ))
                         WorkflowRunItem(
                             run = run,
                             expanded = isExpanded,
@@ -461,6 +468,7 @@ fun AutonomousWorkflowCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WorkflowRunItem(
     run: AutonomousWorkflowRun,
@@ -468,6 +476,7 @@ private fun WorkflowRunItem(
     onToggleExpand: () -> Unit,
     onCancel: () -> Unit
 ) {
+    val context = LocalContext.current
     val isActive = run.status == WorkflowRunStatus.QUEUED || run.status == WorkflowRunStatus.RUNNING
     val statusColor = when (run.status) {
         WorkflowRunStatus.RUNNING, WorkflowRunStatus.QUEUED -> MaterialTheme.colorScheme.primary
@@ -618,9 +627,28 @@ private fun WorkflowRunItem(
                                         text = step.outputPreview,
                                         fontFamily = MonoFontFamily,
                                         fontSize = 10.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis
+                                        color = if (step.success) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.error
+                                        },
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = if (!step.success) {
+                                            Modifier.combinedClickable(
+                                                onClick = {},
+                                                onLongClick = {
+                                                    ErrorReportBuilder.copyToClipboard(
+                                                        context = context,
+                                                        title = "Workflow Step #${step.stepNumber} Error (${step.toolName ?: "plan"})",
+                                                        message = step.outputPreview,
+                                                        source = "AutonomousWorkflow"
+                                                    )
+                                                }
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
                                     )
                                 }
                             }
@@ -638,14 +666,40 @@ private fun WorkflowRunItem(
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = {
+                                        ErrorReportBuilder.copyToClipboard(
+                                            context = context,
+                                            title = "Autonomous Workflow Failed (${run.runId})",
+                                            message = run.errorMessage,
+                                            source = "AutonomousWorkflow"
+                                        )
+                                    }
+                                )
+                                .testTag("workflow_error_banner_${run.runId}")
                         ) {
-                            Text(
-                                text = run.errorMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(8.dp)
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = run.errorMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                CopyErrorButton(
+                                    title = "Autonomous Workflow Failed (${run.runId})",
+                                    message = run.errorMessage,
+                                    source = "AutonomousWorkflow",
+                                    testTag = "workflow_copy_error_${run.runId}"
+                                )
+                            }
                         }
                     }
                 }

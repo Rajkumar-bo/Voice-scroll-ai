@@ -1065,12 +1065,63 @@ private fun UpdateStatusHeroCard(
                                 ReleaseMetadataPanel(release = rel, context = context)
                             }
                             updateState.latestRun?.let { run ->
-                                Text(
-                                    text = "Last GitHub Action: ${run.name} (${run.conclusion ?: run.status})",
-                                    fontFamily = MonoFontFamily,
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                if (run.isFailure) {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "Latest GitHub Action failed: ${run.name} (${run.conclusion ?: run.status})",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                            if (run.commitMessage.isNotBlank()) {
+                                                Text(
+                                                    text = "Commit: ${run.commitMessage}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f),
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                com.example.ui.components.CopyErrorButton(
+                                                    title = "GitHub Actions Workflow Error",
+                                                    message = "${run.name} ended with ${run.conclusion ?: run.status} (${run.htmlUrl})",
+                                                    source = "GitHubActions",
+                                                    testTag = "updates_workflow_copy_error_btn"
+                                                )
+                                                OutlinedButton(
+                                                    onClick = { onOpenUrl(run.htmlUrl) },
+                                                    modifier = Modifier.height(48.dp)
+                                                ) {
+                                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text("Open Run")
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        text = "Last GitHub Action: ${run.name} (${run.conclusion ?: run.status})",
+                                        fontFamily = MonoFontFamily,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }

@@ -52,6 +52,12 @@ data class GitHubWorkflowRun(
             status.equals("in_progress", ignoreCase = true) ||
             status.equals("waiting", ignoreCase = true) ||
             status.equals("pending", ignoreCase = true)
+
+    val isFailure: Boolean
+        get() = conclusion.equals("failure", ignoreCase = true) ||
+            conclusion.equals("timed_out", ignoreCase = true) ||
+            conclusion.equals("startup_failure", ignoreCase = true) ||
+            conclusion.equals("action_required", ignoreCase = true)
 }
 
 sealed class UpdateCheckState {

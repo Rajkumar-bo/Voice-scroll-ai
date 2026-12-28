@@ -3843,4 +3843,48 @@ class ExampleRobolectricTest {
     )
     org.junit.Assert.assertFalse(report.contains(secretToken))
   }
+
+  @Test
+  fun `verify workflow error formatting redaction flexible args parsing and CI failure status`() {
+    val secret = "sk-workflow-secret-123456"
+    com.example.data.AppStateRegistry.updateConfig(
+      com.example.data.ServerConfig(openAiApiKey = secret)
+    )
+    val appCheckMsg = com.example.ai.AutonomousWorkflowEngine.formatWorkflowError(
+      IllegalStateException("HTTP 403 App Check token invalid $secret"),
+      com.example.ai.AutonomousWorkflowEngine.WorkflowBackend.FIREBASE_GEMINI
+    )
+    org.junit.Assert.assertTrue(appCheckMsg.contains("App Check"))
+    org.junit.Assert.assertFalse(appCheckMsg.contains(secret))
+
+    val jsonErrMsg = com.example.ai.AutonomousWorkflowEngine.formatWorkflowError(
+      org.json.JSONException("End of input at character 0"),
+      com.example.ai.AutonomousWorkflowEngine.WorkflowBackend.FIREBASE_GEMINI
+    )
+    org.junit.Assert.assertTrue(jsonErrMsg.contains("incomplete JSON"))
+
+    // Stringified and direct object arguments_json must both parse cleanly
+    val fromStr = com.example.ai.AutonomousWorkflowEngine.extractArgsObject(
+      org.json.JSONObject().put("arguments_json", """{"query":"wifi"}""")
+    )
+    assertEquals("wifi", fromStr.getString("query"))
+    val fromObj = com.example.ai.AutonomousWorkflowEngine.extractArgsObject(
+      org.json.JSONObject().put("arguments_json", org.json.JSONObject().put("query", "bluetooth"))
+    )
+    assertEquals("bluetooth", fromObj.getString("query"))
+
+    // GitHubWorkflowRun.isFailure detection
+    val failedRun = com.example.update.GitHubWorkflowRun(
+      id = 1L,
+      name = "Build & Release Android APK",
+      status = "completed",
+      conclusion = "failure",
+      htmlUrl = "https://github.com/owner/repo/actions/runs/1",
+      updatedAt = "2026-12-28T00:00:00Z",
+      commitMessage = "test"
+    )
+    val okRun = failedRun.copy(conclusion = "success")
+    org.junit.Assert.assertTrue(failedRun.isFailure)
+    org.junit.Assert.assertFalse(okRun.isFailure)
+  }
 }
