@@ -3775,4 +3775,72 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertTrue(timeoutResult.text.contains("Request timed out after 10 seconds."))
     org.junit.Assert.assertTrue(timeoutResult.text.contains("com.android.settings"))
   }
+
+  @Test
+  fun `verify static domain default provider clipboard auto-fill and token redaction`() {
+    val defaultCfg = com.example.data.ServerConfig()
+    assertEquals(com.example.data.TunnelMode.NGROK, defaultCfg.tunnelMode)
+    org.junit.Assert.assertTrue(defaultCfg.isStaticDomainMode())
+    assertEquals(
+      listOf(
+        com.example.data.TunnelMode.NGROK,
+        com.example.data.TunnelMode.CLOUDFLARE,
+        com.example.data.TunnelMode.CUSTOM_E2E
+      ),
+      com.example.data.StaticDomainHelper.PRIMARY_MODES
+    )
+
+    // ngrok CLI domain extraction
+    val ngrokCmd = com.example.data.StaticDomainHelper.parseClipboardForStaticDomain(
+      "ngrok http --url=https://my-phone.ngrok-free.app 3080"
+    )
+    assertEquals(com.example.data.TunnelMode.NGROK, ngrokCmd.detectedMode)
+    assertEquals("https://my-phone.ngrok-free.app", ngrokCmd.detectedUrl)
+
+    // ngrok authtoken extraction
+    val ngrokTok = com.example.data.StaticDomainHelper.parseClipboardForStaticDomain(
+      "ngrok config add-authtoken 2abcDEF12345678901234567890xyz"
+    )
+    assertEquals(com.example.data.TunnelMode.NGROK, ngrokTok.detectedMode)
+    assertEquals("2abcDEF12345678901234567890xyz", ngrokTok.detectedToken)
+
+    // Cloudflare tunnel token extraction
+    val cfTok = com.example.data.StaticDomainHelper.parseClipboardForStaticDomain(
+      "cloudflared tunnel run --token eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123"
+    )
+    assertEquals(com.example.data.TunnelMode.CLOUDFLARE, cfTok.detectedMode)
+    assertEquals("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123", cfTok.detectedToken)
+
+    // Tailscale Funnel URL detection (strips /mcp)
+    val tsUrl = com.example.data.StaticDomainHelper.parseClipboardForStaticDomain(
+      "https://pixel-9.tail1234.ts.net/mcp"
+    )
+    assertEquals(com.example.data.TunnelMode.CUSTOM_E2E, tsUrl.detectedMode)
+    assertEquals("https://pixel-9.tail1234.ts.net", tsUrl.detectedUrl)
+
+    // Temp rotating domains must be rejected
+    val tempParse = com.example.data.StaticDomainHelper.parseClipboardForStaticDomain(
+      "https://random-abc.loca.lt"
+    )
+    org.junit.Assert.assertNull(tempParse.detectedUrl)
+    org.junit.Assert.assertNotNull(tempParse.rejectedTempDomain)
+    org.junit.Assert.assertNotNull(
+      com.example.data.StaticDomainHelper.validateStaticDomain("https://xyz.trycloudflare.com")
+    )
+    org.junit.Assert.assertNull(
+      com.example.data.StaticDomainHelper.validateStaticDomain("https://my-phone.ngrok-free.app")
+    )
+
+    // ErrorReportBuilder must redact tunnelAuthToken
+    val secretToken = "ngrok_super_secret_token_987654321"
+    com.example.data.AppStateRegistry.updateConfig(
+      com.example.data.ServerConfig(tunnelAuthToken = secretToken)
+    )
+    val report = com.example.ui.components.ErrorReportBuilder.buildReport(
+      context = null,
+      title = "Tunnel Test",
+      message = "Auth failed with $secretToken"
+    )
+    org.junit.Assert.assertFalse(report.contains(secretToken))
+  }
 }

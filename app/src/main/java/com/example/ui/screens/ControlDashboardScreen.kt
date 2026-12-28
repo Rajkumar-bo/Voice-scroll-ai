@@ -149,6 +149,7 @@ import com.example.ui.components.OAuthTokenCountdownCard
 import com.example.ui.components.PhoneSearchAccessCard
 import com.example.ui.components.PlaybookQuickLauncherCard
 import com.example.ui.components.ShizukuAdbBridgeCard
+import com.example.ui.components.StaticDomainSetupCard
 import com.example.ui.components.TermuxShellBridgeCard
 import com.example.ui.components.Text3DAnimated
 import com.example.ui.components.ThemeGlassSwitcherCard
@@ -190,6 +191,7 @@ fun ControlDashboardScreen(
     onToggleContinuousAccessibility: (Boolean) -> Unit = {},
     onToggleLockServerUrl: (Boolean) -> Unit = {},
     onStartTunnel: () -> Unit,
+    onSaveStaticDomain: (TunnelMode, String, String) -> Unit = { _, _, _ -> },
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -349,11 +351,11 @@ fun ControlDashboardScreen(
     val universalUrl = config.universalConnectorUrl(stats.localIp, stats.liveTunnelUrl)
     val allCollapsibleKeys = remember {
         listOf(
+            "static_domain_connector",
             "server_power_hero",
             "oauth_token_countdown",
             "live_tunnel_status",
             "shizuku_adb_bridge",
-            "ws_turbo_monitor",
             "device_screen_preview",
             "gesture_macro_studio",
             "macro_statistics_dashboard",
@@ -370,7 +372,7 @@ fun ControlDashboardScreen(
         )
     }
     var expandedKeysCsv by rememberSaveable {
-        mutableStateOf("server_power_hero,oauth_token_countdown,live_tunnel_status,accessibility_3d_grid,playbook_flowcharts")
+        mutableStateOf("static_domain_connector,server_power_hero,live_tunnel_status,accessibility_3d_grid")
     }
     val expandedCardKeys = remember(expandedKeysCsv) {
         expandedKeysCsv.split(",").filter { it.isNotBlank() }.toSet()
@@ -488,6 +490,28 @@ fun ControlDashboardScreen(
                     onSignInWithGoogle = onSignInWithGoogle,
                     onSignOut = onSignOut
                 )
+            }
+
+            item(key = "static_domain_connector") {
+                val staticBase = config.normalizedCustomPublicBase()
+                val hasLockedDomain = config.isStaticDomainMode() &&
+                    staticBase.startsWith("https://") &&
+                    !ServerConfig.isTemporaryTunnelDomain(staticBase)
+                CollapsibleDashboardCard(
+                    cardKey = "static_domain_connector",
+                    title = "Static Domain & Keystore Token",
+                    badgeText = if (hasLockedDomain) "LOCKED" else "SETUP",
+                    badgeColor = if (hasLockedDomain) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                    isExpanded = "static_domain_connector" in expandedCardKeys,
+                    onToggle = { toggleCard("static_domain_connector") }
+                ) {
+                    StaticDomainSetupCard(
+                        config = config,
+                        stats = stats,
+                        onSaveStaticDomain = onSaveStaticDomain,
+                        testTagPrefix = "dashboard_static_domain"
+                    )
+                }
             }
 
             item(key = "server_power_hero") {
@@ -642,30 +666,6 @@ fun ControlDashboardScreen(
                         onQuickInspect = onRunShizukuQuickInspect,
                         onRunShellCommand = onRunShizukuAdbShell,
                         onClearOutput = onClearShizukuOutput
-                    )
-                }
-            }
-
-            item(key = "ws_turbo_monitor") {
-                CollapsibleDashboardCard(
-                    cardKey = "ws_turbo_monitor",
-                    title = "WebSocket & Turbo Relay",
-                    badgeText = wsPingState.lastRttMs?.let { "${it}ms" } ?: wsPingState.status.label,
-                    badgeColor = MaterialTheme.colorScheme.primary,
-                    isExpanded = "ws_turbo_monitor" in expandedCardKeys,
-                    onToggle = { toggleCard("ws_turbo_monitor") }
-                ) {
-                    WebSocketTurboDashboardWidget(
-                        config = config,
-                        stats = stats,
-                        wsPingState = wsPingState,
-                        turboState = turboTunnelState,
-                        onToggleWsMonitor = onToggleWsMonitor,
-                        onPingWsNow = onPingWsNow,
-                        onToggleTurboTunnel = onToggleTurboTunnel,
-                        onRescanTurboRelays = onRescanTurboRelays,
-                        onSelectTurboRelay = onSelectTurboRelay,
-                        onOpenWsLogs = { onOpenTelemetryLogs(TelemetryLogCategory.WS_RECONNECT) }
                     )
                 }
             }

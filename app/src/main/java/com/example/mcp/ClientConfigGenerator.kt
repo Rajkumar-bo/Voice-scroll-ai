@@ -99,11 +99,11 @@ object ClientConfigGenerator {
         val durability = config.endpointDurability(liveTunnelUrl)
         val httpsHint = when {
             hasPublicHttps && !durability.isTemporary ->
-                "Permanent HTTPS endpoint is LIVE (${durability.badge}) — paste this single https:// URL directly into any AI custom connector."
+                "Fixed static HTTPS endpoint is LOCKED (${durability.badge}) — paste this single https:// URL once into any AI custom connector."
             hasPublicHttps && durability.isTemporary ->
-                "HTTPS tunnel is LIVE (${durability.badge}) — accepted by Claude, ChatGPT, Gemini & remote AI connectors. Switch to Permanent Cloud Relay for 24/7 uptime."
+                "Temporary HTTPS URL (${durability.badge}) detected — switch to a free reserved static domain (ngrok / Cloudflare Tunnel / Tailscale Funnel) so the URL never changes."
             else ->
-                "HTTPS REQUIRED for cloud AI connectors: Tap 'Start HTTPS' above to upgrade your local URL to https://.../mcp."
+                "Static domain needed: set your free ngrok, Cloudflare Tunnel, or Tailscale Funnel HTTPS domain on the Dashboard to lock one permanent https://.../mcp URL."
         }
 
         val authStepNote = when (config.authMode) {
@@ -353,11 +353,11 @@ object ClientConfigGenerator {
     }
 
     fun tunnelCommandHint(mode: TunnelMode, port: Int): String = when (mode) {
-        TunnelMode.PERSISTENT_RELAY -> "Built-in 24/7 WSS reverse tunnel -> your permanent HTTPS cloud relay -> 127.0.0.1:$port"
-        TunnelMode.CLOUDFLARE -> "cloudflared tunnel run --token <YOUR_PERMANENT_TOKEN>  # Permanent Named Tunnel -> 127.0.0.1:$port"
         TunnelMode.NGROK -> "ngrok http --url=<your-static-domain>.ngrok-free.app $port"
-        TunnelMode.CUSTOM_E2E -> "tailscale funnel --bg $port  # Permanent HTTPS URL (survives restarts)"
-        TunnelMode.BUILT_IN_HTTPS -> "ssh -p 443 -R0:127.0.0.1:$port free@a.pinggy.io  # Splash-free Universal HTTPS"
+        TunnelMode.CLOUDFLARE -> "cloudflared tunnel run --token <YOUR_KEYSTORE_TOKEN>  # Permanent Named Tunnel -> 127.0.0.1:$port"
+        TunnelMode.CUSTOM_E2E -> "tailscale funnel --bg $port  # Free permanent *.ts.net HTTPS URL"
+        TunnelMode.PERSISTENT_RELAY -> "Built-in 24/7 WSS reverse tunnel -> your free *.workers.dev relay -> 127.0.0.1:$port"
+        TunnelMode.BUILT_IN_HTTPS -> "Legacy rotating tunnel disabled by default — use ngrok / Cloudflare Tunnel / Tailscale Funnel"
         TunnelMode.LOCAL_LAN -> "adb reverse tcp:$port tcp:$port"
     }
 

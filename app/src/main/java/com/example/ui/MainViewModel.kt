@@ -35,6 +35,7 @@ import com.example.data.GlassmorphismStyle
 import com.example.data.ReliabilitySanitizer
 import com.example.data.ReliabilitySelfTestReport
 import com.example.data.SelfTestStepResult
+import com.example.data.StaticDomainHelper
 import com.example.data.ThemeGlassDefaults
 import com.example.playbook.FlowchartAudioConfig
 import com.example.playbook.FlowchartAudioDefaults
@@ -597,23 +598,31 @@ class MainViewModel(
             }
             AppStateRegistry.updateRuntimeStats { it.copy(localIp = McpServerService.discoverLocalIpv4()) }
             if (loaded.autoStartTunnelOnLaunch) {
-                var needsManagedTunnel = loaded.isManagedOnDeviceTunnel()
-                if (loaded.tunnelMode == TunnelMode.LOCAL_LAN) {
-                    val stableSub = UniversalSshTunnelClient.sanitizeSubdomain(loaded.tunnelSubdomain)
-                        .ifBlank { settingsRepo.generateStableSubdomain() }
-                    settingsRepo.saveConfig { cur ->
-                        cur.copy(
-                            tunnelMode = TunnelMode.BUILT_IN_HTTPS,
-                            tunnelSubdomain = UniversalSshTunnelClient.sanitizeSubdomain(cur.tunnelSubdomain)
-                                .ifBlank { stableSub }
-                        )
-                    }
-                    needsManagedTunnel = true
-                }
+                val needsManagedTunnel = loaded.tunnelMode == TunnelMode.PERSISTENT_RELAY &&
+                    loaded.normalizedPersistentRelayBase().startsWith("https://")
                 if (!AppStateRegistry.runtimeStats.value.isRunning) {
                     McpServerService.start(appContext)
                 }
-                if (needsManagedTunnel) {
+                if (loaded.isStaticDomainMode() && loaded.normalizedCustomPublicBase().startsWith("https://")) {
+                    val fixedUrl = loaded.normalizedCustomPublicBase()
+                    AppStateRegistry.updateRuntimeStats { cur ->
+                        cur.copy(
+                            liveTunnelUrl = fixedUrl,
+                            tunnelStatus = TunnelStatus.CONNECTED,
+                            tunnelError = null,
+                            activeRelayLabel = StaticDomainHelper.specFor(loaded.tunnelMode).shortName
+                        )
+                    }
+                    AppStateRegistry.updateTunnelMetrics { cur ->
+                        cur.copy(
+                            status = TunnelStatus.CONNECTED,
+                            activeUrl = fixedUrl,
+                            isUrlLocked = true,
+                            relayLabel = StaticDomainHelper.specFor(loaded.tunnelMode).shortName,
+                            connectedSinceMs = cur.connectedSinceMs ?: System.currentTimeMillis()
+                        )
+                    }
+                } else if (needsManagedTunnel) {
                     val st = AppStateRegistry.runtimeStats.value
                     val liveHttps = st.liveTunnelUrl.trim().startsWith("https://")
                     if (st.tunnelStatus != TunnelStatus.CONNECTED || !liveHttps) {
@@ -4800,32 +4809,15 @@ class MainViewModel(
                         shouldStartManagedTunnel = true
                         TunnelMode.PERSISTENT_RELAY
                     }
-                    hasConfiguredCustomHttps -> {
-                        // Preserve user's permanent Cloudflare/ngrok/Tailscale HTTPS domain
-                        current.tunnelMode
-                    }
-                    else -> {
-                        // LOCAL_LAN or unconfigured relay/custom mode -> activate built-in HTTPS tunnel
-                        // so Claude's MCP Server URL field receives a real https://.../mcp URL.
-                        shouldStartManagedTunnel = true
-                        TunnelMode.BUILT_IN_HTTPS
-                    }
-                }
-                val storedSub = UniversalSshTunnelClient.sanitizeSubdomain(current.tunnelSubdomain)
-                val effectiveSub = if (targetTunnelMode == TunnelMode.BUILT_IN_HTTPS) {
-                    when {
-                        storedSub.isNotBlank() -> storedSub
-                        current.lockServerUrl -> settingsRepo.generateStableSubdomain()
-                        else -> settingsRepo.generateStableSubdomain()
-                    }
-                } else {
-                    storedSub
+                    hasConfiguredCustomHttps -> current.tunnelMode
+                    StaticDomainHelper.isStaticProvider(current.tunnelMode) -> current.tunnelMode
+                    else -> TunnelMode.NGROK
                 }
                 current.copy(
                     authMode = AuthMode.OPEN_LAN,
                     bindAllInterfaces = true,
-                    tunnelMode = targetTunnelMode,
-                    tunnelSubdomain = effectiveSub
+                    lockServerUrl = true,
+                    tunnelMode = targetTunnelMode
                 )
             }
             if (!AppStateRegistry.runtimeStats.value.isRunning) {
@@ -4985,8 +4977,71 @@ class MainViewModel(
             settingsRepo.saveConfig { current ->
                 current.copy(tunnelAuthToken = clean)
             }
-            if (runtimeStats.value.isRunning && config.value.tunnelMode != TunnelMode.LOCAL_LAN) {
+            if (runtimeStats.value.isRunning && config.value.tunnelMode == TunnelMode.PERSISTENT_RELAY) {
                 McpServerService.reconnectTunnel(appContext)
+            }
+        }
+    }
+
+    /**
+     * Atomically saves a reserved static domain (ngrok / Cloudflare Tunnel / Tailscale Funnel)
+     * and encrypts its auth token into the Android Keystore vault via [SettingsRepository].
+     * Stops any legacy rotating SSH tunnel so the MCP connector URL never changes.
+     */
+    fun saveStaticDomainConfig(mode: TunnelMode, domainUrl: String, authToken: String) {
+        viewModelScope.launch {
+            val safeMode = if (StaticDomainHelper.isStaticProvider(mode)) mode else TunnelMode.NGROK
+            val normalizedUrl = ServerConfig.normalizePublicHttpsUrl(domainUrl)
+            val cleanToken = authToken.trim()
+            val providerSpec = StaticDomainHelper.specFor(safeMode)
+
+            settingsRepo.saveConfig { current ->
+                current.copy(
+                    tunnelMode = safeMode,
+                    customPublicUrl = normalizedUrl,
+                    tunnelAuthToken = cleanToken,
+                    lockServerUrl = true,
+                    autoStartTunnelOnLaunch = true,
+                    autoTurboOnHighWsPing = false
+                )
+            }
+            // Stop any rotating dynamic tunnel process immediately — keep the single fixed domain only.
+            McpServerService.stopTunnel(appContext)
+
+            val isValidStatic = normalizedUrl.startsWith("https://") &&
+                !ServerConfig.isTemporaryTunnelDomain(normalizedUrl)
+            if (isValidStatic) {
+                val now = System.currentTimeMillis()
+                AppStateRegistry.updateRuntimeStats { cur ->
+                    cur.copy(
+                        liveTunnelUrl = normalizedUrl,
+                        tunnelStatus = TunnelStatus.CONNECTED,
+                        tunnelError = null,
+                        activeRelayLabel = providerSpec.shortName
+                    )
+                }
+                AppStateRegistry.updateTunnelMetrics { cur ->
+                    cur.copy(
+                        status = TunnelStatus.CONNECTED,
+                        activeUrl = normalizedUrl,
+                        isUrlLocked = true,
+                        relayLabel = providerSpec.shortName,
+                        connectedSinceMs = now,
+                        lastResetReason = null,
+                        consecutiveFailures = 0,
+                        currentRetryAttempt = 0,
+                        nextRetryAtMs = null
+                    )
+                }
+                AppStateRegistry.recordTelemetryEvent(
+                    TelemetryEventLog(
+                        category = TelemetryLogCategory.WS_RECONNECT,
+                        severity = TelemetryLogSeverity.INFO,
+                        title = "Fixed static domain locked (${providerSpec.shortName})",
+                        message = "Active MCP URL locked to $normalizedUrl/mcp (token stored in Android Keystore).",
+                        source = "StaticDomainConnector"
+                    )
+                )
             }
         }
     }

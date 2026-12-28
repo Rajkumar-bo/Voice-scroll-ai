@@ -114,29 +114,29 @@ data class OAuthSecurityPolicy(
 )
 
 enum class TunnelMode(val label: String, val hint: String) {
-    PERSISTENT_RELAY(
-        "Permanent Cloud Relay",
-        "24/7 permanent WSS reverse tunnel to your Cloudflare Worker / VPS domain — never expires"
-    ),
-    CLOUDFLARE(
-        "Cloudflare Named Tunnel",
-        "Permanent custom HTTPS domain via cloudflared tunnel run --token (never changes)"
-    ),
     NGROK(
         "ngrok Static Domain",
-        "Permanent static HTTPS domain via ngrok http --url=<your-domain>.ngrok-free.app"
+        "Free default: 1 permanent static HTTPS domain (*.ngrok-free.app) + Keystore-encrypted authtoken"
+    ),
+    CLOUDFLARE(
+        "Cloudflare Tunnel",
+        "Free tunnel with unlimited bandwidth — fixed custom HTTPS domain via Keystore-encrypted token"
     ),
     CUSTOM_E2E(
-        "Tailscale Funnel / HTTPS",
-        "Permanent HTTPS URL via Tailscale Funnel or your own always-on reverse proxy"
+        "Tailscale Funnel",
+        "100% free permanent HTTPS URL (*.ts.net) via Tailscale Funnel — no custom domain needed"
+    ),
+    PERSISTENT_RELAY(
+        "Cloudflare Worker Relay",
+        "Optional permanent WSS relay on a free *.workers.dev subdomain"
     ),
     BUILT_IN_HTTPS(
-        "Universal HTTPS",
-        "Zero-config splash-free https:// URL (Pinggy / localhost.run) — works on Gemini, Claude, ChatGPT & all clients"
+        "Legacy Dynamic HTTPS",
+        "Not recommended: rotating free subdomain that breaks saved MCP connector URLs"
     ),
     LOCAL_LAN(
         "Local Wi-Fi / ADB",
-        "Direct https://<LAN-IP>:<port>/mcp or USB adb reverse (no internet relay)"
+        "Direct https://<LAN-IP>:<port>/mcp or USB adb reverse (local only)"
     )
 }
 
@@ -725,7 +725,7 @@ data class ServerConfig(
     val connectorLinkHapticsEnabled: Boolean = true,
     val authMode: AuthMode = AuthMode.OPEN_LAN,
     val bearerToken: String = "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}",
-    val tunnelMode: TunnelMode = TunnelMode.BUILT_IN_HTTPS,
+    val tunnelMode: TunnelMode = TunnelMode.NGROK,
     val customPublicUrl: String = "",
     val tunnelSubdomain: String = "",
     val persistentRelayUrl: String = "",
@@ -953,6 +953,8 @@ data class ServerConfig(
 
     fun isSplashWallBlocked(liveTunnelUrl: String = ""): Boolean =
         endpointDurability(liveTunnelUrl) == EndpointDurability.TEMPORARY_LOCA_LT
+
+    fun isStaticDomainMode(): Boolean = StaticDomainHelper.isStaticProvider(tunnelMode)
 
     fun isManagedOnDeviceTunnel(): Boolean =
         tunnelMode == TunnelMode.BUILT_IN_HTTPS || tunnelMode == TunnelMode.PERSISTENT_RELAY

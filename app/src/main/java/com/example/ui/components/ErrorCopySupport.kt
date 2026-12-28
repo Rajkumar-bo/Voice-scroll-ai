@@ -60,6 +60,7 @@ object ErrorReportBuilder {
         val secrets = buildList {
             if (cfg.bearerToken.isNotBlank()) add(cfg.bearerToken)
             if (cfg.persistentRelaySecret.isNotBlank()) add(cfg.persistentRelaySecret)
+            if (cfg.tunnelAuthToken.isNotBlank()) add(cfg.tunnelAuthToken)
             if (cfg.claudeApiKey.isNotBlank()) add(cfg.claudeApiKey)
             if (cfg.openAiApiKey.isNotBlank()) add(cfg.openAiApiKey)
         }

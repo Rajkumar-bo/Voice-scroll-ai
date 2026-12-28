@@ -171,8 +171,14 @@ class SettingsRepository(private val context: Context) {
             .ifBlank { "arc_mcp_${UUID.randomUUID().toString().replace("-", "").take(20)}" }
         val authMode = prefs[Keys.AUTH_MODE]?.let { runCatching { AuthMode.valueOf(it) }.getOrNull() }
             ?: AuthMode.OPEN_LAN
-        val tunnelMode = prefs[Keys.TUNNEL_MODE]?.let { runCatching { TunnelMode.valueOf(it) }.getOrNull() }
-            ?: TunnelMode.BUILT_IN_HTTPS
+        val storedCustomUrl = (prefs[Keys.CUSTOM_PUBLIC_URL] ?: "").trim()
+        val rawTunnelMode = prefs[Keys.TUNNEL_MODE]?.let { runCatching { TunnelMode.valueOf(it) }.getOrNull() }
+        val tunnelMode = when {
+            rawTunnelMode == null -> TunnelMode.NGROK
+            rawTunnelMode == TunnelMode.BUILT_IN_HTTPS && storedCustomUrl.isNotBlank() && !ServerConfig.isTemporaryTunnelDomain(storedCustomUrl) ->
+                StaticDomainHelper.detectProviderFromUrl(storedCustomUrl) ?: TunnelMode.NGROK
+            else -> rawTunnelMode
+        }
         val tokenOpt = prefs[Keys.TOKEN_OPTIMIZATION]
             ?.let { runCatching { TokenOptimizationLevel.valueOf(it) }.getOrNull() }
             ?: TokenOptimizationLevel.BALANCED

@@ -123,6 +123,8 @@ import com.example.ui.components.AiClientConnectorsCard
 import com.example.ui.components.AnimatedContent3D
 import com.example.ui.components.Emoji3DAnimated
 import com.example.ui.components.Media3DAnimatedFrame
+import com.example.data.StaticDomainHelper
+import com.example.ui.components.StaticDomainSetupCard
 import com.example.ui.components.Terminal3DWaveGrid
 import com.example.ui.components.Text3DAnimated
 import com.example.ui.components.ThemeGlassSwitcherCard
@@ -172,6 +174,7 @@ fun ConnectAndToolsScreen(
     onStopTunnel: () -> Unit,
     onUpdateTunnel: (TunnelMode, String, String) -> Unit,
     onUpdateTunnelAuthToken: (String) -> Unit = {},
+    onSaveStaticDomain: (TunnelMode, String, String) -> Unit = { _, _, _ -> },
     onUpdateTunnelTransportSettings: (TunnelTransportProfile, TunnelProxyType, String, Int, Long, Long, Int) -> Unit = { _, _, _, _, _, _, _ -> },
     onUpdatePersistentRelayConfig: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onRegeneratePersistentRelaySecret: () -> Unit = {},
@@ -327,6 +330,7 @@ fun ConnectAndToolsScreen(
                         onStopTunnel = onStopTunnel,
                         onUpdateTunnel = onUpdateTunnel,
                         onUpdateTunnelAuthToken = onUpdateTunnelAuthToken,
+                        onSaveStaticDomain = onSaveStaticDomain,
                         onUpdateTunnelTransportSettings = onUpdateTunnelTransportSettings,
                         onUpdatePersistentRelayConfig = onUpdatePersistentRelayConfig,
                         onRegeneratePersistentRelaySecret = onRegeneratePersistentRelaySecret,
@@ -403,6 +407,7 @@ private fun ClientsAndTunnelTab(
     onStopTunnel: () -> Unit,
     onUpdateTunnel: (TunnelMode, String, String) -> Unit,
     onUpdateTunnelAuthToken: (String) -> Unit,
+    onSaveStaticDomain: (TunnelMode, String, String) -> Unit,
     onUpdateTunnelTransportSettings: (TunnelTransportProfile, TunnelProxyType, String, Int, Long, Long, Int) -> Unit,
     onUpdatePersistentRelayConfig: (String, String, Boolean) -> Unit,
     onRegeneratePersistentRelaySecret: () -> Unit,
@@ -549,6 +554,18 @@ private fun ClientsAndTunnelTab(
             )
         }
 
+        // 1c. Primary Default Reserved Static Domain & Keystore Auth Token Card
+        item(key = "connect_static_domain_setup") {
+            StaticDomainSetupCard(
+                config = config,
+                stats = stats,
+                onSaveStaticDomain = onSaveStaticDomain,
+                onRunSelfTest = onRunSelfTest,
+                isRunningSelfTest = isRunningSelfTest,
+                testTagPrefix = "connect_static_domain"
+            )
+        }
+
         // 2. Public HTTPS Tunnel URL Card (For Claude.ai Web & ChatGPT)
         item {
             val tunnelAccent = if (isHttpsLive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
@@ -607,9 +624,9 @@ private fun ClientsAndTunnelTab(
 
                     Text(
                         text = if (config.tunnelMode == TunnelMode.PERSISTENT_RELAY) {
-                            "Permanent Cloud Relay keeps your HTTPS /mcp URL online 24/7 — even if the phone switches networks, sleeps, or reboots, it automatically re-attaches without changing your URL."
+                            "Cloudflare Worker Relay keeps your permanent *.workers.dev HTTPS /mcp URL online 24/7 — or use your free ngrok, Cloudflare Tunnel, or Tailscale Funnel static domain above."
                         } else {
-                            "Claude.ai, ChatGPT, and remote Gemini clients require a public HTTPS URL ending in /mcp. Use Permanent Cloud Relay, Cloudflare Named Tunnel, or Tailscale Funnel so your URL never expires."
+                            "Claude.ai, ChatGPT, and remote Gemini clients require a fixed public HTTPS URL ending in /mcp. Use ngrok Static Domain (free), Cloudflare Tunnel, or Tailscale Funnel (free) so your URL never changes."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -713,14 +730,16 @@ private fun ClientsAndTunnelTab(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        TunnelMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = config.tunnelMode == mode,
-                                onClick = { onUpdateTunnel(mode, publicUrlInput, subdomainInput) },
-                                label = { Text(mode.label) },
-                                modifier = Modifier.testTag("tunnel_mode_chip_${mode.name.lowercase()}")
-                            )
-                        }
+                        TunnelMode.entries
+                            .filter { it != TunnelMode.BUILT_IN_HTTPS }
+                            .forEach { mode ->
+                                FilterChip(
+                                    selected = config.tunnelMode == mode,
+                                    onClick = { onUpdateTunnel(mode, publicUrlInput, subdomainInput) },
+                                    label = { Text(mode.label) },
+                                    modifier = Modifier.testTag("tunnel_mode_chip_${mode.name.lowercase()}")
+                                )
+                            }
                     }
 
                     if (config.tunnelMode == TunnelMode.PERSISTENT_RELAY) {
@@ -732,7 +751,7 @@ private fun ClientsAndTunnelTab(
                             onRegenerateSecret = onRegeneratePersistentRelaySecret,
                             onStopTunnel = onStopTunnel,
                             onSwitchToUniversalHttps = {
-                                onUpdateTunnel(TunnelMode.BUILT_IN_HTTPS, publicUrlInput, subdomainInput)
+                                onUpdateTunnel(TunnelMode.NGROK, publicUrlInput, subdomainInput)
                             },
                             onSaveTransportSettings = onUpdateTunnelTransportSettings
                         )
