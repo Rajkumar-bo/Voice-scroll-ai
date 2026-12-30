@@ -16,6 +16,7 @@
 local.properties
 .env
 .env.*
+!.env.example
 secrets.properties
 local.env
 tunnel-secrets.json

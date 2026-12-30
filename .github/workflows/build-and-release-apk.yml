@@ -99,12 +99,13 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          if [ ! -f ".env.example" ]; then
+            touch .env.example
+            echo "Created empty .env.example fallback for Secrets Gradle Plugin."
+          fi
+
           if [ ! -f ".env" ]; then
-            if [ -f ".env.example" ]; then
-              cp .env.example .env
-            else
-              touch .env
-            fi
+            cp .env.example .env
           fi
 
           if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ] && [ ! -f "app/google-services.json" ]; then
@@ -178,8 +179,6 @@ jobs:
 
       - name: Set up Gradle Cache
         uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-provider: "basic"
 
       - name: Build, Verify & Package APK + ZIP
         id: build
@@ -191,14 +190,14 @@ jobs:
           APP_TAG: ${{ steps.version.outputs.tag }}
           REPO_SLUG: ${{ github.repository }}
         run: |
-          if [ -f "./gradlew" ]; then
+          if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
             sed -i 's/\r$//' ./gradlew
             chmod +x ./gradlew
             GRADLE_CMD="./gradlew"
           elif command -v gradle >/dev/null 2>&1; then
             GRADLE_CMD="gradle"
           else
-            echo "Neither gradlew nor gradle is available."
+            echo "Neither a complete Gradle wrapper (gradlew + gradle-wrapper.jar) nor system gradle is available."
             exit 1
           fi
           echo "Using Gradle command: $GRADLE_CMD"
