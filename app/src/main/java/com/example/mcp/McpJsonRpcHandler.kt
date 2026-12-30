@@ -21,8 +21,14 @@ class McpJsonRpcHandler(
 
     companion object {
         const val PROTOCOL_VERSION = "2025-03-26"
+        val SUPPORTED_PROTOCOL_VERSIONS = setOf("2025-06-18", "2025-03-26", "2024-11-05")
         const val SERVER_NAME = "android-remote-control-mcp"
         const val SERVER_VERSION = "1.0.0"
+
+        fun negotiateProtocolVersion(requested: String?): String {
+            val trimmed = requested?.trim().orEmpty()
+            return if (trimmed in SUPPORTED_PROTOCOL_VERSIONS) trimmed else PROTOCOL_VERSION
+        }
 
         // Pre-parsed once at startup so tools/list responds in <1ms without reparsing 85+ JSON schemas.
         // Strips keywords rejected by strict AI connector schema validators (e.g. Gemini FunctionDeclaration).
@@ -135,8 +141,9 @@ class McpJsonRpcHandler(
         val response = when (method) {
             "initialize" -> {
                 val clientProto = params.optString("protocolVersion", PROTOCOL_VERSION)
+                val negotiatedProto = negotiateProtocolVersion(clientProto)
                 val result = JSONObject().apply {
-                    put("protocolVersion", clientProto.ifBlank { PROTOCOL_VERSION })
+                    put("protocolVersion", negotiatedProto)
                     put("capabilities", JSONObject().apply {
                         put("tools", JSONObject().put("listChanged", true))
                         put("resources", JSONObject().put("subscribe", false).put("listChanged", false))

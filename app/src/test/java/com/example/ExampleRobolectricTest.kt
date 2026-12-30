@@ -1975,6 +1975,127 @@ class ExampleRobolectricTest {
   }
 
   @Test
+  fun `verify McpHttpServer uses modern Streamable HTTP without legacy SSE endpoint events and preserves ngrok CORS headers`() {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    val prevConfig = com.example.data.AppStateRegistry.config.value
+    val prevStats = com.example.data.AppStateRegistry.runtimeStats.value
+    val ngrokBase = "https://my-static-phone.ngrok-free.app"
+    com.example.data.AppStateRegistry.updateConfig(
+      com.example.data.ServerConfig(
+        port = 0,
+        bindAllInterfaces = false,
+        authMode = com.example.data.AuthMode.OPEN_LAN,
+        tunnelMode = com.example.data.TunnelMode.NGROK,
+        customPublicUrl = ngrokBase
+      )
+    )
+    com.example.data.AppStateRegistry.updateRuntimeStats {
+      it.copy(liveTunnelUrl = ngrokBase, tunnelStatus = com.example.data.TunnelStatus.CONNECTED)
+    }
+
+    val server = com.example.mcp.McpHttpServer(
+      rpcHandler = com.example.mcp.McpJsonRpcHandler(com.example.mcp.McpToolExecutor(context)),
+      appContext = context
+    )
+    try {
+      val bound = server.start(port = 0, bindAllInterfaces = false).getOrThrow()
+      val port = bound.port
+
+      // 1. OPTIONS /mcp with ngrok host & browser origin preserves auth, MCP, and ngrok-skip-browser-warning headers
+      val optResp = sendRawHttpRequest(
+        port = port,
+        rawRequest = "OPTIONS /mcp HTTP/1.1\r\n" +
+          "Host: my-static-phone.ngrok-free.app\r\n" +
+          "Origin: https://claude.ai\r\n\r\n",
+        readFullUntilClose = true
+      )
+      org.junit.Assert.assertTrue(optResp.startsWith("HTTP/1.1 204 No Content"))
+      org.junit.Assert.assertTrue(optResp.contains("Access-Control-Allow-Origin: https://claude.ai", ignoreCase = true))
+      org.junit.Assert.assertTrue(optResp.contains("ngrok-skip-browser-warning", ignoreCase = true))
+      org.junit.Assert.assertTrue(optResp.contains("Mcp-Session-Id", ignoreCase = true))
+      org.junit.Assert.assertTrue(optResp.contains("MCP-Protocol-Version", ignoreCase = true))
+      org.junit.Assert.assertTrue(optResp.contains("Authorization", ignoreCase = true))
+      org.junit.Assert.assertTrue(optResp.contains("Connection: close", ignoreCase = true))
+
+      // 2. Discovery JSON (/.well-known/mcp.json & GET / & GET /mcp) advertises streamable-http only
+      val wellKnownResp = sendRawHttpRequest(
+        port = port,
+        rawRequest = "GET /.well-known/mcp.json HTTP/1.1\r\n" +
+          "Host: my-static-phone.ngrok-free.app\r\n\r\n",
+        readFullUntilClose = true
+      )
+      org.junit.Assert.assertTrue(wellKnownResp.startsWith("HTTP/1.1 200 OK"))
+      val wellKnownJson = org.json.JSONObject(wellKnownResp.substringAfter("\r\n\r\n"))
+      assertEquals("$ngrokBase/mcp", wellKnownJson.getString("endpoint"))
+      assertEquals("streamable-http", wellKnownJson.getString("transport"))
+      assertEquals("""["streamable-http"]""", wellKnownJson.getJSONArray("transports").toString())
+
+      val rootJsonResp = sendRawHttpRequest(
+        port = port,
+        rawRequest = "GET / HTTP/1.1\r\n" +
+          "Host: my-static-phone.ngrok-free.app\r\n" +
+          "Accept: application/json\r\n\r\n",
+        readFullUntilClose = true
+      )
+      val rootJson = org.json.JSONObject(rootJsonResp.substringAfter("\r\n\r\n"))
+      assertEquals("streamable-http", rootJson.getString("transport"))
+      org.junit.Assert.assertFalse(rootJson.has("sse_endpoint"))
+
+      // 3. GET / and GET /sse with Accept: text/event-stream MUST NOT emit legacy `event: endpoint`
+      listOf("/", "/sse", "/mcp").forEach { path ->
+        val sseResp = sendRawHttpRequest(
+          port = port,
+          rawRequest = "GET $path HTTP/1.1\r\n" +
+            "Host: my-static-phone.ngrok-free.app\r\n" +
+            "Accept: text/event-stream\r\n\r\n",
+          readFullUntilClose = false
+        )
+        org.junit.Assert.assertTrue("Expected 200 OK for GET $path", sseResp.startsWith("HTTP/1.1 200 OK"))
+        org.junit.Assert.assertTrue("Expected SSE comment on GET $path", sseResp.contains(": connected"))
+        org.junit.Assert.assertFalse(
+          "GET $path must not emit legacy `event: endpoint`",
+          sseResp.contains("event: endpoint")
+        )
+      }
+
+      // 4. POST /mcp negotiates 2025-06-18 MCP-Protocol-Version and returns Mcp-Session-Id
+      val initBody = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-ai","version":"1.0"}}}"""
+      val initResp = sendRawHttpRequest(
+        port = port,
+        rawRequest = "POST /mcp HTTP/1.1\r\n" +
+          "Host: my-static-phone.ngrok-free.app\r\n" +
+          "MCP-Protocol-Version: 2025-06-18\r\n" +
+          "Content-Type: application/json\r\n" +
+          "Accept: application/json, text/event-stream\r\n" +
+          "Content-Length: ${initBody.toByteArray(Charsets.UTF_8).size}\r\n\r\n" +
+          initBody,
+        readFullUntilClose = true
+      )
+      org.junit.Assert.assertTrue(initResp.startsWith("HTTP/1.1 200 OK"))
+      org.junit.Assert.assertTrue(initResp.contains("MCP-Protocol-Version: 2025-06-18", ignoreCase = true))
+      org.junit.Assert.assertTrue(initResp.contains("Mcp-Session-Id:", ignoreCase = true))
+      val initResult = org.json.JSONObject(initResp.substringAfter("\r\n\r\n")).getJSONObject("result")
+      assertEquals("2025-06-18", initResult.getString("protocolVersion"))
+
+      // 5. Legacy POST /messages returns 410 Gone pointing clients to /mcp
+      val legacyPostResp = sendRawHttpRequest(
+        port = port,
+        rawRequest = "POST /messages?sessionId=abc HTTP/1.1\r\n" +
+          "Host: my-static-phone.ngrok-free.app\r\n" +
+          "Content-Type: application/json\r\n" +
+          "Content-Length: 2\r\n\r\n{}",
+        readFullUntilClose = true
+      )
+      org.junit.Assert.assertTrue(legacyPostResp.startsWith("HTTP/1.1 410 Gone"))
+      org.junit.Assert.assertTrue(legacyPostResp.contains("legacy_sse_not_supported"))
+    } finally {
+      server.stop()
+      com.example.data.AppStateRegistry.updateConfig(prevConfig)
+      com.example.data.AppStateRegistry.updateRuntimeStats { prevStats }
+    }
+  }
+
+  @Test
   fun `verify UniversalSshTunnelClient surfaces route progress and transitions to ERROR instead of sticking on CONNECTING`() {
     val client = com.example.mcp.UniversalSshTunnelClient()
     val observed = java.util.Collections.synchronizedList(

@@ -91,7 +91,6 @@ object ClientConfigGenerator {
         liveTunnelUrl: String = ""
     ): List<ClientGuideSnippet> {
         val endpoint = config.mcpEndpoint(localIp, liveTunnelUrl)
-        val sseUrl = claudeSseUrl(config, localIp, liveTunnelUrl)
         val universalUrl = universalMcpUrl(config, localIp, liveTunnelUrl)
         val httpsClaudeUrl = claudeHttpsMcpUrl(config, liveTunnelUrl)
         val hasPublicHttps = httpsClaudeUrl != null
@@ -120,7 +119,7 @@ object ClientConfigGenerator {
                 steps = listOf(
                     httpsHint,
                     "Paste this single URL into the MCP Server URL field of any AI custom connector.",
-                    "Supports Streamable HTTP (POST /mcp) and SSE (GET /mcp) automatically on one URL. $authStepNote"
+                    "Uses Streamable HTTP (POST /mcp & GET /mcp event stream) on one URL. $authStepNote"
                 ),
                 snippetLabel = "Universal Single MCP URL",
                 snippetContent = universalUrl
@@ -319,10 +318,10 @@ object ClientConfigGenerator {
             ),
             ClientGuideSnippet(
                 id = "direct_auth_url",
-                clientName = "Direct Authenticated URL / SSE",
-                subtitle = "Single-field MCP URL & legacy SSE endpoint",
+                clientName = "Direct Streamable HTTP URL",
+                subtitle = "Canonical single-field MCP URL (/mcp)",
                 steps = listOf(
-                    "Copy the MCP URL below for Streamable HTTP clients, or use the /sse endpoint ($sseUrl) for legacy SSE-only clients.",
+                    "Copy the canonical Streamable HTTP URL below (/mcp) for any modern MCP client.",
                     authStepNote
                 ),
                 snippetLabel = "Direct MCP Endpoint",
@@ -340,6 +339,9 @@ object ClientConfigGenerator {
                     append("curl -X POST \"$endpoint\" \\\n")
                     append("  -H \"Content-Type: application/json\" \\\n")
                     append("  -H \"Accept: application/json, text/event-stream\" \\\n")
+                    if (endpoint.contains(".ngrok", ignoreCase = true)) {
+                        append("  -H \"ngrok-skip-browser-warning: true\" \\\n")
+                    }
                     if (endpoint.contains(".loca.lt", ignoreCase = true)) {
                         append("  -H \"bypass-tunnel-reminder: true\" \\\n")
                     }
