@@ -87,6 +87,7 @@ internal fun ControlDestinationBranch(
     val authorizedClients by vm.authorizedClients.collectAsStateWithLifecycle()
     val lastOAuthAutoRefreshAtMs by vm.lastOAuthAutoRefreshAtMs.collectAsStateWithLifecycle()
     val monitoredPortsSummary by com.example.data.AppStateRegistry.monitoredPortsSummary.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     ControlDashboardScreen(
         config = config,
@@ -141,9 +142,11 @@ internal fun ControlDestinationBranch(
         onOpenAccessibilityInspector = vm::openAccessibilityInspector,
         onOpenAccessibilityVisualizer = vm::openAccessibilityVisualizer,
         updateState = updateState,
+        otaDownloadState = vm.otaDownloadState.collectAsStateWithLifecycle().value,
         onCheckForUpdates = { vm.checkForAppUpdates() },
         onOpenUpdatesSection = vm::openUpdatesSection,
         onOpenUpdatePrompt = vm::openUpdatePromptNow,
+        onInstallDownloadedApk = { apkFile -> vm.installDownloadedApk(context, apkFile) },
         workflowRuns = workflowRuns,
         workflowBackend = workflowBackend,
         firebaseImportFeedback = firebaseImportFeedback,
@@ -374,6 +377,11 @@ internal fun ConnectDestinationBranch(
         onSaveUpdateSettings = vm::saveUpdateSettings,
         onOpenUpdatePrompt = vm::openUpdatePromptNow,
         onClearSkippedVersion = vm::clearSkippedUpdateVersion,
+        otaDownloadState = vm.otaDownloadState.collectAsStateWithLifecycle().value,
+        onDownloadAndInstall = { release -> vm.downloadAndInstallUpdate(release, context) },
+        onCancelOtaDownload = vm::cancelOtaDownload,
+        onInstallDownloadedApk = { apkFile -> vm.installDownloadedApk(context, apkFile) },
+        onOpenInstallPermission = { vm.openUnknownAppSourcesSettings(context) },
         onRunSelfTest = vm::runLoopbackSelfTest,
         onUpdatePort = vm::updatePort,
         onUpdateBindAll = vm::updateBindAllInterfaces,

@@ -135,8 +135,10 @@ import com.example.service.ScreenSnapshot
 import com.example.service.ServerPersistenceHelper
 import com.example.shizuku.ShizukuAdbBridge
 import com.example.shizuku.ShizukuBridgeState
+import com.example.update.ApkInstallDiagnostics
 import com.example.update.AppUpdateChecker
 import com.example.update.GitHubReleaseInfo
+import com.example.update.InstallCompatibilityStatus
 import com.example.update.LiveAppHotSyncEngine
 import com.example.update.LiveHotSyncSnapshot
 import com.example.update.OtaDownloadState
@@ -421,7 +423,9 @@ class MainViewModel(
 
     val hotSyncSnapshot: StateFlow<LiveHotSyncSnapshot> = LiveAppHotSyncEngine.snapshot
 
-    private var dismissedUpdateTagThisSession: String? = null
+    private var dismissedUpdateKeyThisSession: String? = null
+    private var autoStagedReleaseKey: String? = null
+    private var activeOtaDownloadJob: Job? = null
 
     private val _tunnelProbeState = MutableStateFlow(TunnelProbeState())
     val tunnelProbeState: StateFlow<TunnelProbeState> = _tunnelProbeState.asStateFlow()
@@ -1585,11 +1589,43 @@ class MainViewModel(
 
     private fun maybeTriggerUpdatePrompt(result: UpdateCheckState, isManualCheck: Boolean) {
         if (result !is UpdateCheckState.UpdateAvailable) return
-        val tag = result.release.tagName
-        val isSkipped = tag.isNotBlank() && tag.equals(config.value.skippedUpdateTag, ignoreCase = true)
-        val isDismissedThisSession = tag.isNotBlank() && tag.equals(dismissedUpdateTagThisSession, ignoreCase = true)
+        val release = result.release
+        val releaseKey = AppUpdateChecker.releaseIdentityKey(release)
+        val savedSkip = config.value.skippedUpdateTag.trim()
+        val isSkipped = savedSkip.isNotBlank() && (
+            savedSkip.equals(releaseKey, ignoreCase = true) ||
+                (!release.tagName.equals(AppUpdateChecker.ROLLING_DEV_TAG, ignoreCase = true) &&
+                    savedSkip.equals(release.tagName, ignoreCase = true))
+            )
+        val isDismissedThisSession = releaseKey.equals(dismissedUpdateKeyThisSession, ignoreCase = true)
         if (isManualCheck || (!isSkipped && !isDismissedThisSession)) {
             _showUpdatePromptDialog.value = true
+        }
+        if (config.value.autoCheckUpdatesOnLaunch && !isSkipped) {
+            maybeAutoStageReleaseApk(release, releaseKey)
+        }
+    }
+
+    private fun maybeAutoStageReleaseApk(release: GitHubReleaseInfo, releaseKey: String) {
+        if (release.apkDownloadUrl.isNullOrBlank()) return
+        if (autoStagedReleaseKey.equals(releaseKey, ignoreCase = true)) return
+        if (activeOtaDownloadJob?.isActive == true) return
+        val currentDownload = otaDownloadState.value
+        if (currentDownload is OtaDownloadState.Downloading ||
+            currentDownload is OtaDownloadState.VerifyingChecksum
+        ) {
+            return
+        }
+        val compat = ApkInstallDiagnostics.checkReleaseCompatibility(appContext, release)
+        if (compat.status == InstallCompatibilityStatus.DOWNGRADE_BLOCKED ||
+            compat.status == InstallCompatibilityStatus.SIGNING_KEY_MISMATCH
+        ) {
+            return
+        }
+        autoStagedReleaseKey = releaseKey
+        val token = config.value.githubUpdateToken
+        activeOtaDownloadJob = viewModelScope.launch {
+            OtaUpdateDownloader.startDownload(appContext, release, token)
         }
     }
 
@@ -1600,24 +1636,24 @@ class MainViewModel(
     }
 
     fun dismissUpdatePrompt() {
-        val currentTag = (_updateState.value as? UpdateCheckState.UpdateAvailable)?.release?.tagName
-        if (!currentTag.isNullOrBlank()) {
-            dismissedUpdateTagThisSession = currentTag
+        val currentRelease = (_updateState.value as? UpdateCheckState.UpdateAvailable)?.release
+        if (currentRelease != null) {
+            dismissedUpdateKeyThisSession = AppUpdateChecker.releaseIdentityKey(currentRelease)
         }
         _showUpdatePromptDialog.value = false
     }
 
-    fun skipUpdateVersion(tagName: String) {
-        val cleanTag = tagName.trim()
-        dismissedUpdateTagThisSession = cleanTag
+    fun skipUpdateVersion(versionOrTagKey: String) {
+        val cleanKey = versionOrTagKey.trim()
+        dismissedUpdateKeyThisSession = cleanKey
         _showUpdatePromptDialog.value = false
         viewModelScope.launch {
-            settingsRepo.saveConfig { it.copy(skippedUpdateTag = cleanTag) }
+            settingsRepo.saveConfig { it.copy(skippedUpdateTag = cleanKey) }
         }
     }
 
     fun clearSkippedUpdateVersion() {
-        dismissedUpdateTagThisSession = null
+        dismissedUpdateKeyThisSession = null
         viewModelScope.launch {
             settingsRepo.saveConfig { it.copy(skippedUpdateTag = "") }
         }
@@ -1625,20 +1661,29 @@ class MainViewModel(
 
     fun downloadAndInstallUpdate(release: GitHubReleaseInfo, context: Context) {
         val token = config.value.githubUpdateToken
-        viewModelScope.launch {
+        autoStagedReleaseKey = AppUpdateChecker.releaseIdentityKey(release)
+        activeOtaDownloadJob?.cancel()
+        activeOtaDownloadJob = viewModelScope.launch {
             val apk = OtaUpdateDownloader.startDownload(context, release, token)
             if (apk != null) {
-                OtaUpdateDownloader.installApk(context, apk)
+                OtaUpdateDownloader.installApk(context, apk, release.versionName)
             }
         }
     }
 
     fun cancelOtaDownload() {
+        activeOtaDownloadJob?.cancel()
+        activeOtaDownloadJob = null
         OtaUpdateDownloader.resetState()
     }
 
     fun installDownloadedApk(context: Context, apkFile: File) {
-        OtaUpdateDownloader.installApk(context, apkFile)
+        val version = (_updateState.value as? UpdateCheckState.UpdateAvailable)?.release?.versionName.orEmpty()
+        OtaUpdateDownloader.installApk(context, apkFile, version)
+    }
+
+    fun openUnknownAppSourcesSettings(context: Context) {
+        OtaUpdateDownloader.openUnknownSourcesSettings(context)
     }
 
     private var continuousUpdateJob: Job? = null

@@ -4239,6 +4239,10 @@ class ExampleRobolectricTest {
               "browser_download_url",
               "https://github.com/owner/repo/releases/download/latest-dev/RemoteMCP-latest-dev.apk"
             )
+            put(
+              "url",
+              "https://api.github.com/repos/owner/repo/releases/assets/987654"
+            )
             put("size", 28_000_000L)
             put("download_count", 4)
           }
@@ -4255,6 +4259,19 @@ class ExampleRobolectricTest {
       "https://github.com/owner/repo/releases/download/latest-dev/RemoteMCP-latest-dev.apk",
       devRelease.apkDownloadUrl
     )
+    assertEquals(
+      "https://api.github.com/repos/owner/repo/releases/assets/987654",
+      devRelease.apkApiAssetUrl
+    )
+    org.junit.Assert.assertTrue(
+      com.example.update.AppUpdateChecker.isTrustedGitHubDownloadUrl(devRelease.apkApiAssetUrl!!)
+    )
+
+    val newerDevRelease = devRelease.copy(remoteVersionCode = 31000100, versionName = "2.0.100")
+    org.junit.Assert.assertNotEquals(
+      com.example.update.AppUpdateChecker.releaseIdentityKey(devRelease),
+      com.example.update.AppUpdateChecker.releaseIdentityKey(newerDevRelease)
+    )
 
     val olderStable = devRelease.copy(
       tagName = "v2.0.10",
@@ -4268,18 +4285,28 @@ class ExampleRobolectricTest {
       remoteVersionCode = 31000105,
       isPrerelease = false
     )
+    val sameCodeStable = devRelease.copy(
+      tagName = "v2.0.99",
+      versionName = "2.0.99",
+      remoteVersionCode = 31000099,
+      isPrerelease = false
+    )
 
-    // Newer rolling latest-dev beats older stable release; newer versioned v* release beats rolling dev
+    // Newer rolling latest-dev beats older stable release; non-prerelease beats prerelease at same code
     assertEquals(
       "latest-dev",
       com.example.update.AppUpdateChecker.selectBestRelease(listOf(olderStable, devRelease))?.tagName
+    )
+    assertEquals(
+      "v2.0.99",
+      com.example.update.AppUpdateChecker.selectBestRelease(listOf(devRelease, sameCodeStable))?.tagName
     )
     assertEquals(
       "v2.1.0",
       com.example.update.AppUpdateChecker.selectBestRelease(listOf(devRelease, newerStable))?.tagName
     )
 
-    // Verify workflow uses softprops/action-gh-release@v2 with contents: write, rolling latest-dev, and NO upload-artifact
+    // Verify workflow publishes an official make_latest=true release AND updates rolling latest-dev with NO upload-artifact
     val workflowFile = listOf(
       java.io.File(".github/workflows/build-and-release-apk.yml"),
       java.io.File("../.github/workflows/build-and-release-apk.yml")
@@ -4291,5 +4318,7 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertTrue(yaml.contains("contents: write"))
     org.junit.Assert.assertTrue(yaml.contains("latest-dev"))
     org.junit.Assert.assertTrue(yaml.contains("prerelease:"))
+    org.junit.Assert.assertTrue(yaml.contains("make_latest: true"))
+    org.junit.Assert.assertTrue(yaml.contains("target_commitish:"))
   }
 }

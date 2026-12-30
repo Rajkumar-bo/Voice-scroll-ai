@@ -35,7 +35,8 @@ data class GitHubReleaseInfo(
     val zipAssetName: String? = null,
     val zipDownloadUrl: String? = null,
     val apkDownloadCount: Int = 0,
-    val isPrerelease: Boolean = false
+    val isPrerelease: Boolean = false,
+    val apkApiAssetUrl: String? = null
 )
 
 data class GitHubWorkflowRun(
@@ -163,6 +164,27 @@ object AppUpdateChecker {
         return scheme == "https" && host in TRUSTED_GITHUB_HOSTS
     }
 
+    fun isTrustedGitHubApiAssetUrl(rawUrl: String): Boolean {
+        val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        val path = uri.path.orEmpty()
+        return scheme == "https" &&
+            host == "api.github.com" &&
+            path.startsWith("/repos/") &&
+            path.contains("/releases/assets/")
+    }
+
+    fun isTrustedGitHubDownloadUrl(rawUrl: String): Boolean {
+        return isTrustedGitHubHttpsUrl(rawUrl) || isTrustedGitHubApiAssetUrl(rawUrl)
+    }
+
+    fun releaseIdentityKey(release: GitHubReleaseInfo): String {
+        val tag = release.tagName.trim().ifBlank { release.releaseName.trim() }
+        val versionPart = release.remoteVersionCode?.toString() ?: release.versionName.trim()
+        return "$tag#$versionPart"
+    }
+
     fun openTrustedGitHubUrl(context: Context, rawUrl: String): Boolean {
         if (!isTrustedGitHubHttpsUrl(rawUrl)) {
             Log.w(TAG, "Blocked untrusted update URL: $rawUrl")
@@ -239,17 +261,31 @@ object AppUpdateChecker {
             )
         }
 
-        // Ensure rolling `latest-dev` prerelease tag is always checked even if pushed beyond page 1.
-        val rollingDevRelease = if (rawReleases.none { it.tagName.equals(ROLLING_DEV_TAG, ignoreCase = true) }) {
-            fetchReleaseByTag(slug, cleanToken, ROLLING_DEV_TAG)
-        } else {
-            null
+        // Ensure both GitHub's official Latest release endpoint and rolling `latest-dev` are always
+        // included and deduplicated cleanly, even if pushed beyond recent page limits.
+        val officialLatest = fetchLatestRelease(slug, cleanToken)
+        val rollingDevRelease = fetchReleaseByTag(slug, cleanToken, ROLLING_DEV_TAG)
+        val mergedByTag = linkedMapOf<String, GitHubReleaseInfo>()
+        fun mergeRelease(candidate: GitHubReleaseInfo?) {
+            if (candidate == null) return
+            val key = candidate.tagName.ifBlank { candidate.releaseName }.lowercase(Locale.US)
+            val existing = mergedByTag[key]
+            if (existing == null ||
+                (existing.apkDownloadUrl == null && candidate.apkDownloadUrl != null) ||
+                ((candidate.remoteVersionCode ?: Int.MIN_VALUE) > (existing.remoteVersionCode ?: Int.MIN_VALUE))
+            ) {
+                mergedByTag[key] = candidate
+            }
         }
-        val recentReleases = if (rollingDevRelease != null) {
-            listOf(rollingDevRelease) + rawReleases
-        } else {
-            rawReleases
-        }
+        mergeRelease(officialLatest)
+        rawReleases.forEach(::mergeRelease)
+        mergeRelease(rollingDevRelease)
+
+        val recentReleases = mergedByTag.values.sortedWith(
+            compareByDescending<GitHubReleaseInfo> { it.remoteVersionCode ?: Int.MIN_VALUE }
+                .thenByDescending { !it.isPrerelease }
+                .thenByDescending { it.publishedAt }
+        )
 
         val release = selectBestRelease(recentReleases)
 
@@ -300,6 +336,8 @@ object AppUpdateChecker {
             .url(url)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
             .header("User-Agent", "RemoteMCP-Android/${BuildConfig.VERSION_NAME}")
             .apply {
                 if (token.isNotEmpty()) {
@@ -312,7 +350,7 @@ object AppUpdateChecker {
 
     private fun fetchRecentReleases(slug: String, token: String): Result<List<GitHubReleaseInfo>> {
         return runCatching {
-            val listUrl = "https://api.github.com/repos/$slug/releases?per_page=10"
+            val listUrl = "https://api.github.com/repos/$slug/releases?per_page=15"
             httpClient.newCall(buildApiRequest(listUrl, token)).execute().use { resp ->
                 when (resp.code) {
                     200 -> {
@@ -334,6 +372,18 @@ object AppUpdateChecker {
                 }
             }
         }
+    }
+
+    private fun fetchLatestRelease(slug: String, token: String): GitHubReleaseInfo? {
+        return runCatching {
+            val url = "https://api.github.com/repos/$slug/releases/latest"
+            httpClient.newCall(buildApiRequest(url, token)).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val obj = JSONObject(resp.body?.string().orEmpty())
+                if (obj.optBoolean("draft", false)) return@use null
+                parseReleaseJson(obj)
+            }
+        }.getOrNull()
     }
 
     private fun fetchReleaseByTag(slug: String, token: String, tag: String): GitHubReleaseInfo? {
@@ -412,6 +462,7 @@ object AppUpdateChecker {
 
         var apkName: String? = null
         var apkUrl: String? = null
+        var apkApiUrl: String? = null
         var apkSize = 0L
         var apkDownloads = 0
         var zipName: String? = null
@@ -423,6 +474,7 @@ object AppUpdateChecker {
                 val asset = assets.getJSONObject(i)
                 val name = asset.optString("name", "")
                 val downloadUrl = asset.optString("browser_download_url", "")
+                val apiUrl = asset.optString("url", "").takeIf { isTrustedGitHubApiAssetUrl(it) }
                 if (!isTrustedGitHubHttpsUrl(downloadUrl)) continue
                 val isInstallableApk = name.endsWith(".apk", ignoreCase = true) &&
                     !name.contains("unsigned", ignoreCase = true) &&
@@ -430,6 +482,7 @@ object AppUpdateChecker {
                 if (apkUrl == null && isInstallableApk) {
                     apkName = name
                     apkUrl = downloadUrl
+                    apkApiUrl = apiUrl
                     apkSize = asset.optLong("size", 0L)
                     apkDownloads = asset.optInt("download_count", 0)
                 } else if (zipUrl == null && name.endsWith(".zip", ignoreCase = true)) {
@@ -455,7 +508,8 @@ object AppUpdateChecker {
             zipAssetName = zipName,
             zipDownloadUrl = zipUrl,
             apkDownloadCount = apkDownloads,
-            isPrerelease = isPrerelease
+            isPrerelease = isPrerelease,
+            apkApiAssetUrl = apkApiUrl
         )
     }
 

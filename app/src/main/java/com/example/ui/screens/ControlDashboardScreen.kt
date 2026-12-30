@@ -167,9 +167,11 @@ import com.example.ui.theme.glassCardContainerColor
 import com.example.ui.theme.glassChromeContainerColor
 import com.example.ui.theme.glassInnerPanelColor
 import com.example.ui.theme.glassPanelOverlay
+import com.example.update.OtaDownloadState
 import com.example.update.UpdateCheckState
 import com.example.vfs.VfsEntry
 import com.example.vfs.VfsTelemetryState
+import java.io.File
 
 @Composable
 fun ControlDashboardScreen(
@@ -225,9 +227,11 @@ fun ControlDashboardScreen(
     onOpenAccessibilityInspector: () -> Unit,
     onOpenAccessibilityVisualizer: () -> Unit = {},
     updateState: UpdateCheckState,
+    otaDownloadState: OtaDownloadState = OtaDownloadState.Idle,
     onCheckForUpdates: () -> Unit,
     onOpenUpdatesSection: () -> Unit,
     onOpenUpdatePrompt: () -> Unit,
+    onInstallDownloadedApk: (File) -> Unit = {},
     workflowRuns: List<AutonomousWorkflowRun>,
     workflowBackend: com.example.ai.AutonomousWorkflowEngine.WorkflowBackend,
     firebaseImportFeedback: String?,
@@ -1051,7 +1055,9 @@ fun ControlDashboardScreen(
                         updateState = updateState,
                         onCheckForUpdates = onCheckForUpdates,
                         onOpenUpdatesSection = onOpenUpdatesSection,
-                        onOpenUpdatePrompt = onOpenUpdatePrompt
+                        onOpenUpdatePrompt = onOpenUpdatePrompt,
+                        otaDownloadState = otaDownloadState,
+                        onInstallApk = onInstallDownloadedApk
                     )
                 }
             }

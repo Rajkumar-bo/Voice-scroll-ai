@@ -89,7 +89,8 @@ fun UpdatePromptDialog(
     otaDownloadState: OtaDownloadState = OtaDownloadState.Idle,
     onDownloadAndInstall: (GitHubReleaseInfo) -> Unit = {},
     onCancelDownload: () -> Unit = {},
-    onInstallApk: (File) -> Unit = {}
+    onInstallApk: (File) -> Unit = {},
+    onOpenInstallPermission: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val release = updateAvailable.release
@@ -592,6 +593,46 @@ fun UpdatePromptDialog(
                         }
                     }
 
+                    is OtaDownloadState.PermissionRequired -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = dState.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onOpenInstallPermission,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("update_dialog_permission_button")
+                                ) {
+                                    Text("Allow Installs", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Button(
+                                    onClick = { onInstallApk(dState.apkFile) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("update_dialog_retry_install_button")
+                                ) {
+                                    Text("Install v${dState.versionName}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+
                     is OtaDownloadState.Error -> {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Surface(
@@ -667,7 +708,7 @@ fun UpdatePromptDialog(
                         Text("Later")
                     }
                     OutlinedButton(
-                        onClick = { onSkipVersion(release.tagName) },
+                        onClick = { onSkipVersion(AppUpdateChecker.releaseIdentityKey(release)) },
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)

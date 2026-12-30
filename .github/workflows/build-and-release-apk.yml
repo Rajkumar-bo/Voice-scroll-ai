@@ -74,7 +74,8 @@ jobs:
           BASE_CODE=$(( 31000000 + GITHUB_RUN_NUMBER ))
           LAST_RELEASE_CODE=$({
             gh release view latest-dev --json body --jq '.body' 2>/dev/null || true
-            gh release list --limit 10 --json body --jq '.[].body' 2>/dev/null || true
+            gh release view --json body --jq '.body' 2>/dev/null || true
+            gh release list --limit 15 --json body --jq '.[].body' 2>/dev/null || true
           } | grep -oE 'Version Code:\*\*[[:space:]]*[0-9]+|Version Code:[[:space:]]*[0-9]+' \
             | grep -oE '[0-9]+' \
             | sort -nr | head -n 1 || true)
@@ -88,26 +89,25 @@ jobs:
             VERSION_NAME="${REF_NAME#v}"
             RELEASE_TAG="$REF_NAME"
             RELEASE_TITLE="Remote MCP ${RELEASE_TAG}"
-            IS_PRERELEASE="false"
-            MAKE_LATEST="true"
-            ASSET_SUFFIX="${RELEASE_TAG}"
+            PUBLISH_ROLLING_DEV="false"
           else
-            VERSION_NAME="2.0.${GITHUB_RUN_NUMBER}"
-            RELEASE_TAG="latest-dev"
-            RELEASE_TITLE="Remote MCP Dev (${RELEASE_TAG} • v${VERSION_NAME})"
-            IS_PRERELEASE="true"
-            MAKE_LATEST="false"
-            ASSET_SUFFIX="latest-dev"
+            PATCH_NUM="$GITHUB_RUN_NUMBER"
+            EXISTING_V_TAGS=$(git ls-remote --tags origin "refs/tags/v2.0.*" 2>/dev/null | awk -F/ '{print $NF}' | sed 's/\^{}//' || true)
+            while printf '%s\n' "$EXISTING_V_TAGS" | grep -qx "v2.0.${PATCH_NUM}"; do
+              PATCH_NUM=$(( PATCH_NUM + 1 ))
+            done
+            VERSION_NAME="2.0.${PATCH_NUM}"
+            RELEASE_TAG="v${VERSION_NAME}"
+            RELEASE_TITLE="Remote MCP ${RELEASE_TAG}"
+            PUBLISH_ROLLING_DEV="true"
           fi
 
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           echo "release_title=${RELEASE_TITLE}" >> "$GITHUB_OUTPUT"
-          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
-          echo "make_latest=${MAKE_LATEST}" >> "$GITHUB_OUTPUT"
-          echo "asset_suffix=${ASSET_SUFFIX}" >> "$GITHUB_OUTPUT"
-          echo "Building Remote MCP v${VERSION_NAME} (versionCode=${VERSION_CODE}, tag=${RELEASE_TAG}, prerelease=${IS_PRERELEASE}, prevReleaseCode=${LAST_RELEASE_CODE:-none})"
+          echo "publish_rolling_dev=${PUBLISH_ROLLING_DEV}" >> "$GITHUB_OUTPUT"
+          echo "Building Remote MCP v${VERSION_NAME} (versionCode=${VERSION_CODE}, latest_tag=${RELEASE_TAG}, rolling_dev=${PUBLISH_ROLLING_DEV}, prevReleaseCode=${LAST_RELEASE_CODE:-none})"
 
       - name: Cache fallback debug keystore across runs
         uses: actions/cache@v4
@@ -211,7 +211,8 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
           APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
-          ASSET_SUFFIX: ${{ steps.version.outputs.asset_suffix }}
+          RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
+          PUBLISH_ROLLING_DEV: ${{ steps.version.outputs.publish_rolling_dev }}
           REPO_SLUG: ${{ github.repository }}
         run: |
           if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
@@ -246,9 +247,9 @@ jobs:
             exit 1
           fi
 
-          APK_NAME="RemoteMCP-${ASSET_SUFFIX}.apk"
+          APK_NAME="RemoteMCP-${RELEASE_TAG}.apk"
           APK_SHA256_FILE="${APK_NAME}.sha256"
-          ZIP_NAME="RemoteMCP-${ASSET_SUFFIX}.zip"
+          ZIP_NAME="RemoteMCP-${RELEASE_TAG}.zip"
           cp "$APK_SOURCE" "$APK_NAME"
 
           # Verify APK integrity, signature scheme (v2/v3 required on Android 11+), and metadata
@@ -293,13 +294,33 @@ jobs:
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
           echo "zip_sha256=${ZIP_SHA256}" >> "$GITHUB_OUTPUT"
 
+          if [ "$PUBLISH_ROLLING_DEV" = "true" ]; then
+            DEV_APK_NAME="RemoteMCP-latest-dev.apk"
+            DEV_APK_SHA256_FILE="${DEV_APK_NAME}.sha256"
+            DEV_ZIP_NAME="RemoteMCP-latest-dev.zip"
+            cp "$APK_NAME" "$DEV_APK_NAME"
+            printf '%s  %s\n' "$APK_SHA256" "$DEV_APK_NAME" > "$DEV_APK_SHA256_FILE"
+            if command -v zip >/dev/null 2>&1; then
+              zip -j -9 "$DEV_ZIP_NAME" "$DEV_APK_NAME" "$DEV_APK_SHA256_FILE"
+            else
+              python3 -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED,compresslevel=9); [z.write(p,p.split('/')[-1]) for p in sys.argv[2:]]; z.close()" "$DEV_ZIP_NAME" "$DEV_APK_NAME" "$DEV_APK_SHA256_FILE"
+            fi
+            echo "dev_apk_name=${DEV_APK_NAME}" >> "$GITHUB_OUTPUT"
+            echo "dev_apk_sha256_file=${DEV_APK_SHA256_FILE}" >> "$GITHUB_OUTPUT"
+            echo "dev_zip_name=${DEV_ZIP_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Verify Release Assets & Prepare Release Notes
         env:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
+          PUBLISH_ROLLING_DEV: ${{ steps.version.outputs.publish_rolling_dev }}
           APK_NAME: ${{ steps.build.outputs.apk_name }}
           APK_SHA256_FILE: ${{ steps.build.outputs.apk_sha256_file }}
           ZIP_NAME: ${{ steps.build.outputs.zip_name }}
+          DEV_APK_NAME: ${{ steps.build.outputs.dev_apk_name }}
+          DEV_APK_SHA256_FILE: ${{ steps.build.outputs.dev_apk_sha256_file }}
+          DEV_ZIP_NAME: ${{ steps.build.outputs.dev_zip_name }}
           APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
           APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
           APK_SHA256: ${{ steps.build.outputs.apk_sha256 }}
@@ -315,48 +336,89 @@ jobs:
           done
           ls -lh "$APK_NAME" "$APK_SHA256_FILE" "$ZIP_NAME"
 
-          DIRECT_APK_URL="https://github.com/${GH_REPO}/releases/download/${RELEASE_TAG}/${APK_NAME}"
-          {
-            printf 'Automated Android APK build triggered by push to `%s` (published directly to GitHub Releases without workflow artifact storage).\n\n' "$REF_NAME"
-            printf -- '- **Version Name:** %s\n' "$APP_VERSION_NAME"
-            printf -- '- **Version Code:** %s\n' "$APP_VERSION_CODE"
-            printf -- '- **Release Tag:** `%s`\n' "$RELEASE_TAG"
-            printf -- '- **Direct APK Download:** %s\n' "$DIRECT_APK_URL"
-            printf -- '- **Commit:** `%s`\n' "$COMMIT_SHA"
-            printf -- '- **APK SHA-256:** `%s`\n' "$APK_SHA256"
-            printf -- '- **ZIP SHA-256:** `%s`\n' "$ZIP_SHA256"
-            printf -- '- **Signing Cert SHA-256:** `%s`\n' "${SIGNING_CERT_SHA256:-unknown}"
-            if [ "${FIREBASE_CONFIG_PRESENT:-false}" = "true" ]; then
-              printf -- '- **Firebase AI Config:** Bundled (`app/google-services.json` included)\n\n'
-            else
-              printf -- '- **Firebase AI Config:** Missing (`GOOGLE_SERVICES_JSON_BASE64` secret not set — add secret, paste `google-services.json` in-app, or use Claude/OpenAI API keys in Connect -> AI Keys)\n\n'
-            fi
-            printf '### In-App Updater Endpoint\n'
-            printf -- '- Rolling / Tag Feed: `https://api.github.com/repos/%s/releases/tags/%s`\n\n' "$GH_REPO" "$RELEASE_TAG"
-            printf '### Latest Change\n'
-            (git log -1 --pretty=%B | head -n 5) || true
-          } > release_notes.md
+          write_notes() {
+            local target_file="$1"
+            local tag_label="$2"
+            local asset_apk="$3"
+            local direct_url="https://github.com/${GH_REPO}/releases/download/${tag_label}/${asset_apk}"
+            {
+              printf 'Automated Android APK build triggered by push to `%s` (published directly to GitHub Releases without workflow artifact storage).\n\n' "$REF_NAME"
+              printf -- '- **Version Name:** %s\n' "$APP_VERSION_NAME"
+              printf -- '- **Version Code:** %s\n' "$APP_VERSION_CODE"
+              printf -- '- **Release Tag:** `%s`\n' "$tag_label"
+              printf -- '- **Direct APK Download:** %s\n' "$direct_url"
+              printf -- '- **Commit:** `%s`\n' "$COMMIT_SHA"
+              printf -- '- **APK SHA-256:** `%s`\n' "$APK_SHA256"
+              printf -- '- **ZIP SHA-256:** `%s`\n' "$ZIP_SHA256"
+              printf -- '- **Signing Cert SHA-256:** `%s`\n' "${SIGNING_CERT_SHA256:-unknown}"
+              if [ "${FIREBASE_CONFIG_PRESENT:-false}" = "true" ]; then
+                printf -- '- **Firebase AI Config:** Bundled (`app/google-services.json` included)\n\n'
+              else
+                printf -- '- **Firebase AI Config:** Missing (`GOOGLE_SERVICES_JSON_BASE64` secret not set — add secret, paste `google-services.json` in-app, or use Claude/OpenAI API keys in Connect -> AI Keys)\n\n'
+              fi
+              printf '### In-App Updater Endpoint\n'
+              printf -- '- Latest Release Feed: `https://api.github.com/repos/%s/releases/latest`\n' "$GH_REPO"
+              printf -- '- Rolling / Tag Feed: `https://api.github.com/repos/%s/releases/tags/%s`\n\n' "$GH_REPO" "$tag_label"
+              printf '### Latest Change\n'
+              (git log -1 --pretty=%B | head -n 5) || true
+            } > "$target_file"
+          }
 
-      - name: Publish Build Outputs to GitHub Release
+          write_notes "release_notes.md" "$RELEASE_TAG" "$APK_NAME"
+
+          if [ "$PUBLISH_ROLLING_DEV" = "true" ]; then
+            for dev_file in "$DEV_APK_NAME" "$DEV_APK_SHA256_FILE" "$DEV_ZIP_NAME"; do
+              if [ ! -s "$dev_file" ]; then
+                echo "::error::Expected rolling dev output '$dev_file' is missing or empty before upload."
+                exit 1
+              fi
+            done
+            write_notes "release_notes_dev.md" "latest-dev" "$DEV_APK_NAME"
+            # Force-move rolling tag so GitHub's latest-dev release points to this exact commit
+            git tag -f latest-dev "$COMMIT_SHA"
+            git push -f origin refs/tags/latest-dev || echo "::warning::Could not force-push latest-dev tag; action-gh-release will update release assets."
+          fi
+
+      - name: Publish Latest APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ steps.version.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
           name: ${{ steps.version.outputs.release_title }}
           body_path: release_notes.md
-          prerelease: ${{ steps.version.outputs.is_prerelease }}
-          make_latest: ${{ steps.version.outputs.make_latest }}
+          prerelease: false
+          make_latest: true
           fail_on_unmatched_files: true
           files: |
             ${{ steps.build.outputs.apk_name }}
             ${{ steps.build.outputs.apk_sha256_file }}
             ${{ steps.build.outputs.zip_name }}
 
+      - name: Update Rolling latest-dev Pre-Release Asset
+        if: steps.version.outputs.publish_rolling_dev == 'true'
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: latest-dev
+          target_commitish: ${{ github.sha }}
+          name: Remote MCP Dev (latest-dev • v${{ steps.version.outputs.version_name }})
+          body_path: release_notes_dev.md
+          prerelease: true
+          make_latest: false
+          fail_on_unmatched_files: true
+          files: |
+            ${{ steps.build.outputs.dev_apk_name }}
+            ${{ steps.build.outputs.dev_apk_sha256_file }}
+            ${{ steps.build.outputs.dev_zip_name }}
+
       - name: Write Release Summary
         env:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
+          PUBLISH_ROLLING_DEV: ${{ steps.version.outputs.publish_rolling_dev }}
           APK_NAME: ${{ steps.build.outputs.apk_name }}
           ZIP_NAME: ${{ steps.build.outputs.zip_name }}
           APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
@@ -364,8 +426,8 @@ jobs:
           APK_SHA256: ${{ steps.build.outputs.apk_sha256 }}
         run: |
           {
-            echo "### Remote MCP ${RELEASE_TAG} Built & Published to GitHub Releases"
-            echo "- **Release Tag:** \`${RELEASE_TAG}\`"
+            echo "### Remote MCP ${RELEASE_TAG} Built & Published as Latest GitHub Release"
+            echo "- **Latest Release Tag:** \`${RELEASE_TAG}\`"
             echo "- **APK:** \`${APK_NAME}\`"
             echo "- **ZIP Archive:** \`${ZIP_NAME}\`"
             echo "- **Version:** \`${APP_VERSION_NAME}\` (Build \`${APP_VERSION_CODE}\`)"
@@ -373,5 +435,8 @@ jobs:
             echo "- **Signing Cert SHA-256:** \`${SIGNING_CERT_SHA256:-unknown}\`"
             echo "- **Firebase AI Bundled:** \`${FIREBASE_CONFIG_PRESENT:-false}\`"
             echo "- **Direct APK URL:** https://github.com/${GH_REPO}/releases/download/${RELEASE_TAG}/${APK_NAME}"
-            echo "- **Release Page:** https://github.com/${GH_REPO}/releases/tag/${RELEASE_TAG}"
+            echo "- **Latest Releases Page:** https://github.com/${GH_REPO}/releases/latest"
+            if [ "$PUBLISH_ROLLING_DEV" = "true" ]; then
+              echo "- **Rolling Dev Tag:** \`latest-dev\` updated to the same build"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

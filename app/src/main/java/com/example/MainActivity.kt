@@ -683,7 +683,8 @@ private fun RemoteMcpAppShell(
             otaDownloadState = otaDownloadState,
             onDownloadAndInstall = { release -> vm.downloadAndInstallUpdate(release, context) },
             onCancelDownload = vm::cancelOtaDownload,
-            onInstallApk = { apkFile -> vm.installDownloadedApk(context, apkFile) }
+            onInstallApk = { apkFile -> vm.installDownloadedApk(context, apkFile) },
+            onOpenInstallPermission = { vm.openUnknownAppSourcesSettings(context) }
         )
     }
 

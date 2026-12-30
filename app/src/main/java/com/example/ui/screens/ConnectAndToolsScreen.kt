@@ -137,7 +137,10 @@ import com.example.ui.theme.glassBorderStroke
 import com.example.ui.theme.glassCardColors
 import com.example.ui.theme.glassInnerPanelColor
 import com.example.ui.theme.glassPanelOverlay
+import com.example.update.GitHubReleaseInfo
+import com.example.update.OtaDownloadState
 import com.example.update.UpdateCheckState
+import java.io.File
 
 @Composable
 fun ConnectAndToolsScreen(
@@ -161,6 +164,11 @@ fun ConnectAndToolsScreen(
     onSaveUpdateSettings: (String, String, Boolean) -> Unit,
     onOpenUpdatePrompt: () -> Unit,
     onClearSkippedVersion: () -> Unit,
+    otaDownloadState: OtaDownloadState = OtaDownloadState.Idle,
+    onDownloadAndInstall: (GitHubReleaseInfo) -> Unit = {},
+    onCancelOtaDownload: () -> Unit = {},
+    onInstallDownloadedApk: (File) -> Unit = {},
+    onOpenInstallPermission: () -> Unit = {},
     onRunSelfTest: () -> Unit,
     onUpdatePort: (Int) -> Unit,
     onUpdateBindAll: (Boolean) -> Unit,
@@ -372,7 +380,12 @@ fun ConnectAndToolsScreen(
                         onCheckForUpdates = onCheckForUpdates,
                         onSaveUpdateSettings = onSaveUpdateSettings,
                         onOpenUpdatePrompt = onOpenUpdatePrompt,
-                        onClearSkippedVersion = onClearSkippedVersion
+                        onClearSkippedVersion = onClearSkippedVersion,
+                        otaDownloadState = otaDownloadState,
+                        onDownloadAndInstall = onDownloadAndInstall,
+                        onCancelDownload = onCancelOtaDownload,
+                        onInstallApk = onInstallDownloadedApk,
+                        onOpenInstallPermission = onOpenInstallPermission
                     )
                 }
             }

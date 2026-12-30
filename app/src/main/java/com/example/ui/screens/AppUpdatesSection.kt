@@ -105,6 +105,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.res.stringResource
 import com.example.update.HotSyncStatus
 import com.example.update.LiveAppHotSyncEngine
+import com.example.update.OtaDownloadState
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.graphics.Color
+import java.io.File
 import kotlinx.coroutines.launch
 
 @Composable
@@ -114,7 +120,12 @@ fun AppUpdatesTab(
     onCheckForUpdates: () -> Unit,
     onSaveUpdateSettings: (repo: String, token: String, autoCheck: Boolean) -> Unit,
     onOpenUpdatePrompt: () -> Unit = {},
-    onClearSkippedVersion: () -> Unit = {}
+    onClearSkippedVersion: () -> Unit = {},
+    otaDownloadState: OtaDownloadState = OtaDownloadState.Idle,
+    onDownloadAndInstall: (GitHubReleaseInfo) -> Unit = {},
+    onCancelDownload: () -> Unit = {},
+    onInstallApk: (File) -> Unit = {},
+    onOpenInstallPermission: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var repoInput by remember(config.githubUpdateRepo) { mutableStateOf(config.githubUpdateRepo) }
@@ -152,7 +163,12 @@ fun AppUpdatesTab(
                 onCheckNow = onCheckForUpdates,
                 onOpenUpdatePrompt = onOpenUpdatePrompt,
                 onClearSkippedVersion = onClearSkippedVersion,
-                onOpenUrl = { url -> openGitHubUrl(url, "Could not open GitHub link.") }
+                onOpenUrl = { url -> openGitHubUrl(url, "Could not open GitHub link.") },
+                otaDownloadState = otaDownloadState,
+                onDownloadAndInstall = onDownloadAndInstall,
+                onCancelDownload = onCancelDownload,
+                onInstallApk = onInstallApk,
+                onOpenInstallPermission = onOpenInstallPermission
             )
         }
 
@@ -223,7 +239,8 @@ fun AppUpdatesTab(
             item {
                 RecentReleasesCard(
                     releases = recentReleases,
-                    onOpenUrl = { url -> openGitHubUrl(url, "Could not open GitHub release link.") }
+                    onOpenUrl = { url -> openGitHubUrl(url, "Could not open GitHub release link.") },
+                    onDownloadReleaseApk = onDownloadAndInstall
                 )
             }
         }
@@ -729,7 +746,12 @@ private fun UpdateStatusHeroCard(
     onCheckNow: () -> Unit,
     onOpenUpdatePrompt: () -> Unit,
     onClearSkippedVersion: () -> Unit,
-    onOpenUrl: (String) -> Unit
+    onOpenUrl: (String) -> Unit,
+    otaDownloadState: OtaDownloadState = OtaDownloadState.Idle,
+    onDownloadAndInstall: (GitHubReleaseInfo) -> Unit = {},
+    onCancelDownload: () -> Unit = {},
+    onInstallApk: (File) -> Unit = {},
+    onOpenInstallPermission: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val borderColor = when (updateState) {
@@ -942,7 +964,12 @@ private fun UpdateStatusHeroCard(
                             release = prev,
                             primaryLabel = "Download Previous Release (${prev.tagName})",
                             isPrimaryHighlight = false,
-                            onOpenUrl = onOpenUrl
+                            onOpenUrl = onOpenUrl,
+                            otaDownloadState = otaDownloadState,
+                            onDownloadAndInstall = onDownloadAndInstall,
+                            onCancelDownload = onCancelDownload,
+                            onInstallApk = onInstallApk,
+                            onOpenInstallPermission = onOpenInstallPermission
                         )
                     }
                 }
@@ -1035,7 +1062,12 @@ private fun UpdateStatusHeroCard(
                         primaryLabel = "Download & Install v${rel.versionName}",
                         isPrimaryHighlight = true,
                         onOpenUrl = onOpenUrl,
-                        onOpenPrompt = onOpenUpdatePrompt
+                        onOpenPrompt = onOpenUpdatePrompt,
+                        otaDownloadState = otaDownloadState,
+                        onDownloadAndInstall = onDownloadAndInstall,
+                        onCancelDownload = onCancelDownload,
+                        onInstallApk = onInstallApk,
+                        onOpenInstallPermission = onOpenInstallPermission
                     )
                 }
 
@@ -1129,9 +1161,14 @@ private fun UpdateStatusHeroCard(
                     if (rel != null) {
                         ReleaseActionButtons(
                             release = rel,
-                            primaryLabel = "Re-download APK (${rel.tagName})",
+                            primaryLabel = "Re-download & Install (${rel.tagName})",
                             isPrimaryHighlight = false,
-                            onOpenUrl = onOpenUrl
+                            onOpenUrl = onOpenUrl,
+                            otaDownloadState = otaDownloadState,
+                            onDownloadAndInstall = onDownloadAndInstall,
+                            onCancelDownload = onCancelDownload,
+                            onInstallApk = onInstallApk,
+                            onOpenInstallPermission = onOpenInstallPermission
                         )
                     } else {
                         OutlinedButton(
@@ -1311,7 +1348,8 @@ private fun ReleaseMetadataPanel(
 @Composable
 private fun RecentReleasesCard(
     releases: List<GitHubReleaseInfo>,
-    onOpenUrl: (String) -> Unit
+    onOpenUrl: (String) -> Unit,
+    onDownloadReleaseApk: ((GitHubReleaseInfo) -> Unit)? = null
 ) {
     Card(
         modifier = Modifier
@@ -1404,7 +1442,13 @@ private fun RecentReleasesCard(
 
                     if (downloadTarget.isNotBlank()) {
                         IconButton(
-                            onClick = { onOpenUrl(downloadTarget) },
+                            onClick = {
+                                if (rel.apkDownloadUrl != null && onDownloadReleaseApk != null) {
+                                    onDownloadReleaseApk(rel)
+                                } else {
+                                    onOpenUrl(downloadTarget)
+                                }
+                            },
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("recent_release_download_${rel.tagName}")
@@ -1428,33 +1472,234 @@ private fun ReleaseActionButtons(
     primaryLabel: String,
     isPrimaryHighlight: Boolean,
     onOpenUrl: (String) -> Unit,
-    onOpenPrompt: (() -> Unit)? = null
+    onOpenPrompt: (() -> Unit)? = null,
+    otaDownloadState: OtaDownloadState = OtaDownloadState.Idle,
+    onDownloadAndInstall: ((GitHubReleaseInfo) -> Unit)? = null,
+    onCancelDownload: () -> Unit = {},
+    onInstallApk: (File) -> Unit = {},
+    onOpenInstallPermission: () -> Unit = {}
 ) {
     val targetUrl = release.apkDownloadUrl ?: release.htmlUrl
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (isPrimaryHighlight) {
-            Button(
-                onClick = { onOpenUrl(targetUrl) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("download_update_apk_button")
-            ) {
-                Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(primaryLabel)
-            }
+    val sizeLabel = AppUpdateChecker.formatBytesMb(release.apkSizeBytes)
+    val triggerDownloadOrOpen: () -> Unit = {
+        if (release.apkDownloadUrl != null && onDownloadAndInstall != null) {
+            onDownloadAndInstall(release)
         } else {
-            OutlinedButton(
-                onClick = { onOpenUrl(targetUrl) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("download_update_apk_button")
-            ) {
-                Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(primaryLabel)
+            onOpenUrl(targetUrl)
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when (otaDownloadState) {
+            is OtaDownloadState.Downloading -> {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Downloading ${otaDownloadState.fileName}...",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${(otaDownloadState.progress * 100).toInt()}%",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { otaDownloadState.progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            val downloadedMb = AppUpdateChecker.formatBytesMb(otaDownloadState.downloadedBytes) ?: "0.0 MB"
+                            val totalMb = AppUpdateChecker.formatBytesMb(otaDownloadState.totalBytes) ?: sizeLabel ?: "? MB"
+                            val speedMb = AppUpdateChecker.formatBytesMb(otaDownloadState.speedBytesPerSec) ?: "0.0 MB"
+                            Text(
+                                text = "$downloadedMb / $totalMb",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "$speedMb/s",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onCancelDownload,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("cancel_update_download_button")
+                        ) {
+                            Text("Cancel Download")
+                        }
+                    }
+                }
+            }
+
+            is OtaDownloadState.VerifyingChecksum -> {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = "Verifying APK SHA-256 checksum...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+
+            is OtaDownloadState.ReadyToInstall -> {
+                Button(
+                    onClick = { onInstallApk(otaDownloadState.apkFile) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("download_update_apk_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981))
+                ) {
+                    Icon(Icons.Rounded.DownloadDone, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Install Verified APK v${otaDownloadState.versionName}", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            is OtaDownloadState.PermissionRequired -> {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = otaDownloadState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenInstallPermission,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("updates_allow_unknown_apps_button")
+                    ) {
+                        Text("Allow Installs", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Button(
+                        onClick = { onInstallApk(otaDownloadState.apkFile) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("download_update_apk_button")
+                    ) {
+                        Text("Install v${otaDownloadState.versionName}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+
+            is OtaDownloadState.Error -> {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = otaDownloadState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        com.example.ui.components.CopyErrorButton(
+                            title = "OTA Download Error",
+                            message = otaDownloadState.message,
+                            source = "AppUpdates",
+                            testTag = "updates_download_copy_error_btn"
+                        )
+                    }
+                }
+                Button(
+                    onClick = triggerDownloadOrOpen,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("download_update_apk_button")
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Retry In-App Download")
+                }
+            }
+
+            OtaDownloadState.Idle -> {
+                if (isPrimaryHighlight) {
+                    Button(
+                        onClick = triggerDownloadOrOpen,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("download_update_apk_button")
+                    ) {
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(primaryLabel)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = triggerDownloadOrOpen,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("download_update_apk_button")
+                    ) {
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(primaryLabel)
+                    }
+                }
             }
         }
 
@@ -1537,7 +1782,9 @@ fun DashboardAppUpdateCard(
     updateState: UpdateCheckState,
     onCheckForUpdates: () -> Unit,
     onOpenUpdatesSection: () -> Unit,
-    onOpenUpdatePrompt: () -> Unit = {}
+    onOpenUpdatePrompt: () -> Unit = {},
+    otaDownloadState: OtaDownloadState = OtaDownloadState.Idle,
+    onInstallApk: (File) -> Unit = {}
 ) {
     val isAvailable = updateState is UpdateCheckState.UpdateAvailable
     val isBuilding = updateState is UpdateCheckState.BuildInProgress
@@ -1597,16 +1844,20 @@ fun DashboardAppUpdateCard(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = when (updateState) {
-                                is UpdateCheckState.UpdateAvailable -> {
+                            text = when {
+                                otaDownloadState is OtaDownloadState.ReadyToInstall && isAvailable ->
+                                    "Verified APK v${otaDownloadState.versionName} downloaded & ready for 1-tap install."
+                                otaDownloadState is OtaDownloadState.Downloading && isAvailable ->
+                                    "Auto-downloading APK (${(otaDownloadState.progress * 100).toInt()}%)..."
+                                updateState is UpdateCheckState.UpdateAvailable -> {
                                     val sz = AppUpdateChecker.formatBytesMb(updateState.release.apkSizeBytes)
                                     val extra = if (sz != null) " ($sz)" else ""
                                     "New GitHub Release APK ready$extra. Tap Review & Update to install."
                                 }
-                                is UpdateCheckState.BuildInProgress -> "GitHub Actions is building your latest push right now."
-                                is UpdateCheckState.UpToDate -> updateState.repoSlug
-                                is UpdateCheckState.Checking -> "Checking GitHub Releases..."
-                                is UpdateCheckState.Error -> updateState.message
+                                updateState is UpdateCheckState.BuildInProgress -> "GitHub Actions is building your latest push right now."
+                                updateState is UpdateCheckState.UpToDate -> updateState.repoSlug
+                                updateState is UpdateCheckState.Checking -> "Checking GitHub Releases..."
+                                updateState is UpdateCheckState.Error -> updateState.message
                                 else -> config.githubUpdateRepo.ifBlank { "Link your GitHub repo for one-tap APK updates" }
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -1625,17 +1876,28 @@ fun DashboardAppUpdateCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (updateState is UpdateCheckState.UpdateAvailable) {
+                    val readyDownload = otaDownloadState as? OtaDownloadState.ReadyToInstall
                     Button(
-                        onClick = onOpenUpdatePrompt,
+                        onClick = {
+                            if (readyDownload != null) {
+                                onInstallApk(readyDownload.apkFile)
+                            } else {
+                                onOpenUpdatePrompt()
+                            }
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
                             .press3D()
                             .testTag("dashboard_update_now_button")
                     ) {
-                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(
+                            if (readyDownload != null) Icons.Rounded.DownloadDone else Icons.Rounded.SystemUpdate,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text("Review & Update")
+                        Text(if (readyDownload != null) "Install Ready v${readyDownload.versionName}" else "Review & Update")
                     }
                 } else {
                     OutlinedButton(
