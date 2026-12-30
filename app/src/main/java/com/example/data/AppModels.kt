@@ -1115,6 +1115,24 @@ data class OAuthTokenAlert(
     val canReissueLocally: Boolean
 )
 
+data class HealthWatchdogState(
+    val foregroundActive: Boolean = false,
+    val wakeLockHeld: Boolean = false,
+    val wifiLockHeld: Boolean = false,
+    val wakeLockTag: String = "RemoteMCP::ContinuousServerLock",
+    val watchedPort: Int = 3080,
+    val healthy: Boolean = false,
+    val consecutiveFailures: Int = 0,
+    val totalChecks: Int = 0,
+    val healRestartCount: Int = 0,
+    val lastCheckAtMs: Long? = null,
+    val lastHealthyAtMs: Long? = null,
+    val lastHealAtMs: Long? = null,
+    val lastLatencyMs: Long? = null,
+    val lastStatusCode: Int? = null,
+    val lastError: String? = null
+)
+
 data class ServerRuntimeStats(
     val isRunning: Boolean = false,
     val boundAddress: String = "",
@@ -1132,7 +1150,8 @@ data class ServerRuntimeStats(
     val tunnelActiveConnections: Int = 0,
     val activeRelayLabel: String = "",
     val lastLinkedClientName: String = "",
-    val lastLinkedAtMs: Long? = null
+    val lastLinkedAtMs: Long? = null,
+    val watchdog: HealthWatchdogState = HealthWatchdogState()
 )
 
 data class DeviceReadiness(

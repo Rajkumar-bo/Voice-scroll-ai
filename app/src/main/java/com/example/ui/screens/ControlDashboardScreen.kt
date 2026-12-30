@@ -129,6 +129,7 @@ import com.example.service.IndexedUiNode
 import com.example.service.LocalPortMonitor
 import com.example.service.ScreenSnapshot
 import com.example.service.FloatingHolographicHudService
+import com.example.service.McpServerService
 import com.example.service.VoiceMacroUiState
 import com.example.security.OAuthTokenLifecycleHelper
 import com.example.shizuku.ShizukuBridgeState
@@ -141,6 +142,7 @@ import com.example.ui.components.Emoji3DReactionDock
 import com.example.ui.components.Floating3DDepthCard
 import com.example.ui.components.GestureMacroStudioCard
 import com.example.ui.components.Hero3DMotionShowcaseCard
+import com.example.ui.components.HyperOsWatchdogGuardCard
 import com.example.ui.components.Icon3DAnimated
 import com.example.ui.components.LiveTunnelStatusCard
 import com.example.ui.components.MacroStatisticsDashboardCard
@@ -575,6 +577,16 @@ fun ControlDashboardScreen(
                 DashboardMonitoredPortsCard(
                     monitoredPortsSummary = monitoredPortsSummary,
                     onOpenSurvivalChecklist = onOpenSurvivalChecklist
+                )
+            }
+
+            item(key = "hyperos_watchdog_guard") {
+                HyperOsWatchdogGuardCard(
+                    isServerRunning = stats.isRunning,
+                    watchedPort = config.port,
+                    watchdog = stats.watchdog,
+                    serverLastError = stats.lastError,
+                    onRunHealthCheck = { McpServerService.runHealthSelfCheck(context) }
                 )
             }
 

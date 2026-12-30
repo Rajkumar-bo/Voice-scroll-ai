@@ -102,8 +102,11 @@ sealed class UpdateCheckState {
  */
 object AppUpdateChecker {
 
+    const val ROLLING_DEV_TAG = "latest-dev"
+
     private val REPO_SLUG_REGEX = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
     private val VERSION_CODE_REGEX = Regex("""Version Code:\*\*\s*(\d+)|Version Code:\s*(\d+)""", RegexOption.IGNORE_CASE)
+    private val VERSION_NAME_REGEX = Regex("""Version Name:\*\*\s*([^\s\r\n]+)|Version Name:\s*([^\s\r\n]+)""", RegexOption.IGNORE_CASE)
     private val APK_SHA256_REGEX = Regex("""APK SHA-?256:\*\*\s*`?([a-fA-F0-9]{64})`?|APK SHA-?256:\s*`?([a-fA-F0-9]{64})`?""", RegexOption.IGNORE_CASE)
     private val SHA256_REGEX = Regex("""SHA-?256:\*\*\s*`?([a-fA-F0-9]{64})`?|SHA-?256:\s*`?([a-fA-F0-9]{64})`?""", RegexOption.IGNORE_CASE)
     private val SIGNING_CERT_SHA256_REGEX = Regex(
@@ -220,7 +223,7 @@ object AppUpdateChecker {
         val latestRun = fetchLatestWorkflowRun(slug, cleanToken)
         val releasesResult = fetchRecentReleases(slug, cleanToken)
 
-        val recentReleases = releasesResult.getOrElse { err ->
+        val rawReleases = releasesResult.getOrElse { err ->
             if (latestRun != null && latestRun.isInProgress) {
                 return@withContext UpdateCheckState.BuildInProgress(
                     repoSlug = slug,
@@ -236,10 +239,19 @@ object AppUpdateChecker {
             )
         }
 
-        // Prefer the newest stable release with a valid signed APK asset, then newest stable release, then newest prerelease.
-        val release = recentReleases.firstOrNull { !it.isPrerelease && it.apkDownloadUrl != null }
-            ?: recentReleases.firstOrNull { !it.isPrerelease }
-            ?: recentReleases.firstOrNull()
+        // Ensure rolling `latest-dev` prerelease tag is always checked even if pushed beyond page 1.
+        val rollingDevRelease = if (rawReleases.none { it.tagName.equals(ROLLING_DEV_TAG, ignoreCase = true) }) {
+            fetchReleaseByTag(slug, cleanToken, ROLLING_DEV_TAG)
+        } else {
+            null
+        }
+        val recentReleases = if (rollingDevRelease != null) {
+            listOf(rollingDevRelease) + rawReleases
+        } else {
+            rawReleases
+        }
+
+        val release = selectBestRelease(recentReleases)
 
         if (latestRun != null && latestRun.isInProgress) {
             return@withContext UpdateCheckState.BuildInProgress(
@@ -300,7 +312,7 @@ object AppUpdateChecker {
 
     private fun fetchRecentReleases(slug: String, token: String): Result<List<GitHubReleaseInfo>> {
         return runCatching {
-            val listUrl = "https://api.github.com/repos/$slug/releases?per_page=5"
+            val listUrl = "https://api.github.com/repos/$slug/releases?per_page=10"
             httpClient.newCall(buildApiRequest(listUrl, token)).execute().use { resp ->
                 when (resp.code) {
                     200 -> {
@@ -322,6 +334,29 @@ object AppUpdateChecker {
                 }
             }
         }
+    }
+
+    private fun fetchReleaseByTag(slug: String, token: String, tag: String): GitHubReleaseInfo? {
+        return runCatching {
+            val url = "https://api.github.com/repos/$slug/releases/tags/$tag"
+            httpClient.newCall(buildApiRequest(url, token)).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val obj = JSONObject(resp.body?.string().orEmpty())
+                if (obj.optBoolean("draft", false)) return@use null
+                parseReleaseJson(obj)
+            }
+        }.getOrNull()
+    }
+
+    internal fun selectBestRelease(releases: List<GitHubReleaseInfo>): GitHubReleaseInfo? {
+        if (releases.isEmpty()) return null
+        return releases.maxWithOrNull(
+            compareBy<GitHubReleaseInfo>(
+                { it.apkDownloadUrl != null },
+                { it.remoteVersionCode ?: Int.MIN_VALUE },
+                { !it.isPrerelease }
+            )
+        )
     }
 
     private fun fetchLatestWorkflowRun(slug: String, token: String): GitHubWorkflowRun? {
@@ -352,14 +387,18 @@ object AppUpdateChecker {
         }.getOrNull()
     }
 
-    private fun parseReleaseJson(obj: JSONObject): GitHubReleaseInfo {
+    internal fun parseReleaseJson(obj: JSONObject): GitHubReleaseInfo {
         val tag = obj.optString("tag_name", "").trim()
         val releaseName = obj.optString("name", tag).ifBlank { tag }
         val notes = obj.optString("body", "").trim()
         val htmlUrl = obj.optString("html_url", "").trim()
         val publishedAt = obj.optString("published_at", "").trim()
         val isPrerelease = obj.optBoolean("prerelease", false)
-        val versionName = tag.removePrefix("v").removePrefix("V").ifBlank { releaseName }
+        val parsedVersionName = VERSION_NAME_REGEX.find(notes)?.let { match ->
+            (match.groupValues[1].ifBlank { match.groupValues[2] }).trim().removePrefix("v").removePrefix("V")
+        }?.takeIf { it.isNotBlank() }
+        val versionName = parsedVersionName
+            ?: tag.removePrefix("v").removePrefix("V").ifBlank { releaseName }
 
         val parsedCode = VERSION_CODE_REGEX.find(notes)?.let { match ->
             (match.groupValues[1].ifBlank { match.groupValues[2] }).toIntOrNull()

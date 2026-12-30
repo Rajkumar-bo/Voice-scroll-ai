@@ -56,11 +56,9 @@ import com.example.mcp.TermuxBridgeClient
 import com.example.security.OAuthManager
 import com.example.security.OAuthTokenLifecycleHelper
 import com.example.vfs.SandboxedVfsService
-import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.URI
-import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -98,6 +96,7 @@ class McpServerService : Service() {
         const val ACTION_CANCEL_WORKFLOW = "com.example.action.CANCEL_AUTONOMOUS_WORKFLOW"
         const val ACTION_SYNC_CONTINUOUS = "com.example.action.SYNC_CONTINUOUS_MODE"
         const val ACTION_SLEEP_HEARTBEAT = "com.example.action.TUNNEL_SLEEP_HEARTBEAT"
+        const val ACTION_RUN_HEALTH_SELF_CHECK = "com.example.action.RUN_HEALTH_SELF_CHECK"
 
         const val EXTRA_GOAL = "extra_workflow_goal"
         const val EXTRA_MAX_STEPS = "extra_workflow_max_steps"
@@ -116,8 +115,8 @@ class McpServerService : Service() {
         private const val OAUTH_EXPIRY_NOTIFICATION_ID = 4203
         private const val RELIABILITY_ALERT_GROUP_KEY = "remote_mcp_reliability_alerts"
         private const val BACKGROUND_MONITOR_INTERVAL_MS = 45_000L
-        private const val SELF_WATCHDOG_INTERVAL_MS = 20_000L
-        private const val SELF_WATCHDOG_FAILURE_THRESHOLD = 2
+        private const val SELF_WATCHDOG_INTERVAL_MS = HealthWatchdogHelper.DEFAULT_WATCHDOG_INTERVAL_MS
+        private const val SELF_WATCHDOG_FAILURE_THRESHOLD = HealthWatchdogHelper.DEFAULT_FAILURE_THRESHOLD
         private const val PORT_LOG_COOLDOWN_MS = 30 * 60_000L
         private const val OAUTH_NOTIF_COOLDOWN_MS = 10 * 60_000L
 
@@ -213,6 +212,17 @@ class McpServerService : Service() {
             runCatching { context.startService(intent) }
         }
 
+        fun runHealthSelfCheck(context: Context) {
+            val intent = Intent(context, McpServerService::class.java).setAction(ACTION_RUN_HEALTH_SELF_CHECK)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }
+        }
+
         fun restartMonitoredPort(context: Context, port: Int) {
             if (port !in 1..65535) return
             val intent = Intent(context, McpServerService::class.java)
@@ -301,6 +311,10 @@ class McpServerService : Service() {
     private var lastLocalSelfHealAtMs: Long = 0L
     @Volatile
     private var lastAutoFailoverSwitchAtMs: Long = 0L
+    @Volatile
+    private var foregroundActive: Boolean = false
+    @Volatile
+    private var watchdogConsecutiveFailures: Int = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -329,30 +343,51 @@ class McpServerService : Service() {
                         val repo = SettingsRepository(applicationContext)
                         val config = repo.ensureInitialized()
                         val currentIp = discoverLocalIpv4()
-                        if (httpServer == null || !AppStateRegistry.runtimeStats.value.isRunning) {
+                        syncWakeLocks(cpuWakeLock = true, lowLatencyWifi = true)
+                        val targetPort = httpServer?.currentBoundPort()?.takeIf { it in 1..65535 } ?: config.port
+                        val healthProbe = if (httpServer != null && AppStateRegistry.runtimeStats.value.isRunning) {
+                            HealthWatchdogHelper.probeLocalHealth(targetPort)
+                        } else {
+                            null
+                        }
+                        if (httpServer == null ||
+                            !AppStateRegistry.runtimeStats.value.isRunning ||
+                            healthProbe?.ok == false
+                        ) {
+                            if (healthProbe?.ok == false) {
+                                Log.w(TAG, "Sleep heartbeat /health failed on port $targetPort (${healthProbe.detail}) — recovering")
+                            }
                             startHttpServerAndOptionalTunnelLocked(
                                 repo = repo,
                                 config = config,
                                 currentIp = currentIp,
-                                forceStartTunnel = config.isManagedOnDeviceTunnel()
+                                forceStartTunnel = config.isManagedOnDeviceTunnel(),
+                                keepAliveOnBindFailure = true
                             )
-                        } else if (config.isManagedOnDeviceTunnel()) {
-                            AppStateRegistry.updateRuntimeStats { it.copy(localIp = currentIp) }
-                            syncWakeLocks(cpuWakeLock = true, lowLatencyWifi = true)
-                            val portMatches = isManagedTunnelPortSynced(config)
-                            if (!isManagedTunnelRunning(config) ||
-                                !portMatches ||
-                                AppStateRegistry.runtimeStats.value.tunnelStatus == TunnelStatus.IDLE
-                            ) {
-                                launchManagedTunnel(config, currentIp)
-                            } else {
-                                notifyManagedTunnelWake(config, "Periodic sleep heartbeat")
+                        } else {
+                            if (healthProbe != null) {
+                                publishWatchdogEvaluation(
+                                    probe = healthProbe,
+                                    watchedPort = targetPort,
+                                    failureThreshold = SELF_WATCHDOG_FAILURE_THRESHOLD
+                                )
                             }
-                            ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 30_000L)
-                        } else if (config.continuousServerEnabled) {
-                            AppStateRegistry.updateRuntimeStats { it.copy(localIp = currentIp) }
-                            syncWakeLocks(cpuWakeLock = true, lowLatencyWifi = true)
-                            ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 60_000L)
+                            if (config.isManagedOnDeviceTunnel()) {
+                                AppStateRegistry.updateRuntimeStats { it.copy(localIp = currentIp) }
+                                val portMatches = isManagedTunnelPortSynced(config)
+                                if (!isManagedTunnelRunning(config) ||
+                                    !portMatches ||
+                                    AppStateRegistry.runtimeStats.value.tunnelStatus == TunnelStatus.IDLE
+                                ) {
+                                    launchManagedTunnel(config, currentIp)
+                                } else {
+                                    notifyManagedTunnelWake(config, "Periodic sleep heartbeat")
+                                }
+                                ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 30_000L)
+                            } else if (config.continuousServerEnabled) {
+                                AppStateRegistry.updateRuntimeStats { it.copy(localIp = currentIp) }
+                                ServerPersistenceHelper.scheduleSleepHeartbeat(applicationContext, delayMs = 60_000L)
+                            }
                         }
                     }
                 }
@@ -442,6 +477,13 @@ class McpServerService : Service() {
                 serviceScope.launch {
                     runCatching { checkMonitoredPortsTick(triggerLabel = "Manual recovery check") }
                     runCatching { checkOAuthExpiryTick() }
+                }
+                return START_STICKY
+            }
+            ACTION_RUN_HEALTH_SELF_CHECK -> {
+                ensureForegroundStarted()
+                serviceScope.launch {
+                    runManualHealthSelfCheck()
                 }
                 return START_STICKY
             }
@@ -608,6 +650,7 @@ class McpServerService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         super.onTimeout(startId, fgsType)
+        foregroundActive = false
         Log.w(TAG, "Foreground service timeout triggered (type=$fgsType)")
         if (ServerPersistenceHelper.shouldKeepAlive(applicationContext)) {
             ServerPersistenceHelper.scheduleWatchdogRestart(applicationContext, delayMs = 2_000L)
@@ -869,11 +912,11 @@ class McpServerService : Service() {
             runCatching {
                 if (wakeLock == null) {
                     val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RemoteMCP::ContinuousServerLock")?.apply {
+                    wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, HealthWatchdogHelper.DEFAULT_LOCK_TAG)?.apply {
                         setReferenceCounted(false)
                     }
                 }
-                if (wakeLock?.isHeld == false) {
+                if (wakeLock?.isHeld != true) {
                     wakeLock?.acquire()
                 }
             }.onFailure { Log.w(TAG, "Unable to acquire partial wake lock", it) }
@@ -896,13 +939,28 @@ class McpServerService : Service() {
                         setReferenceCounted(false)
                     }
                 }
-                if (wifiLock?.isHeld == false) {
+                if (wifiLock?.isHeld != true) {
                     wifiLock?.acquire()
                 }
             }.onFailure { Log.w(TAG, "Unable to acquire low-latency Wi-Fi lock", it) }
         } else {
             runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
             wifiLock = null
+        }
+
+        val cpuHeld = wakeLock?.isHeld == true
+        val wifiHeld = wifiLock?.isHeld == true
+        val currentPort = httpServer?.currentBoundPort()?.takeIf { it in 1..65535 }
+            ?: AppStateRegistry.config.value.port
+        AppStateRegistry.updateRuntimeStats { stats ->
+            stats.copy(
+                watchdog = stats.watchdog.copy(
+                    foregroundActive = foregroundActive,
+                    wakeLockHeld = cpuHeld,
+                    wifiLockHeld = wifiHeld,
+                    watchedPort = currentPort
+                )
+            )
         }
     }
 
@@ -930,13 +988,18 @@ class McpServerService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        foregroundActive = true
+        AppStateRegistry.updateRuntimeStats { current ->
+            current.copy(watchdog = current.watchdog.copy(foregroundActive = true))
+        }
     }
 
     private suspend fun startHttpServerAndOptionalTunnelLocked(
         repo: SettingsRepository,
         config: ServerConfig,
         currentIp: String,
-        forceStartTunnel: Boolean
+        forceStartTunnel: Boolean,
+        keepAliveOnBindFailure: Boolean = false
     ) {
         // Avoid tearing down & re-binding if the server is already live on the requested endpoint.
         val existing = httpServer
@@ -983,7 +1046,16 @@ class McpServerService : Service() {
         httpServer?.stop()
         httpServer = server
 
-        server.start(config.port, config.bindAllInterfaces, strictPort = true).fold(
+        var bindResult = server.start(config.port, config.bindAllInterfaces, strictPort = true)
+        if (bindResult.isFailure && keepAliveOnBindFailure) {
+            for (backoffMs in HealthWatchdogHelper.BIND_RETRY_BACKOFF_MS) {
+                delay(backoffMs)
+                bindResult = server.start(config.port, config.bindAllInterfaces, strictPort = true)
+                if (bindResult.isSuccess) break
+            }
+        }
+
+        bindResult.fold(
             onSuccess = { bound ->
                 val effectiveConfig = if (bound.usedFallbackPort) {
                     runCatching { repo.saveConfig { it.copy(port = bound.port) } }
@@ -991,13 +1063,21 @@ class McpServerService : Service() {
                 } else {
                     config
                 }
+                watchdogConsecutiveFailures = 0
                 AppStateRegistry.updateRuntimeStats {
                     it.copy(
                         isRunning = true,
                         boundAddress = bound.address,
                         localIp = currentIp,
                         startedAtMs = System.currentTimeMillis(),
-                        lastError = null
+                        lastError = null,
+                        watchdog = it.watchdog.copy(
+                            foregroundActive = true,
+                            watchedPort = bound.port,
+                            healthy = true,
+                            consecutiveFailures = 0,
+                            lastError = null
+                        )
                     )
                 }
                 ServerPersistenceHelper.setServerSessionActive(applicationContext, true)
@@ -1023,11 +1103,8 @@ class McpServerService : Service() {
                 }
             },
             onFailure = { err ->
-                stopBuiltInTunnel()
                 httpServer?.stop()
                 httpServer = null
-                syncWakeLocks(cpuWakeLock = false, lowLatencyWifi = false)
-                ServerPersistenceHelper.setServerSessionActive(applicationContext, false)
                 val uiError = if (err is java.net.BindException ||
                     err.localizedMessage.orEmpty().contains("address already in use", ignoreCase = true)
                 ) {
@@ -1057,15 +1134,49 @@ class McpServerService : Service() {
                         detail = "127.0.0.1:${config.port}"
                     )
                 )
-                AppStateRegistry.updateRuntimeStats {
-                    it.copy(
-                        isRunning = false,
-                        localIp = currentIp,
-                        lastError = uiError
-                    )
+                if (keepAliveOnBindFailure) {
+                    // Preserve Foreground Service + PARTIAL_WAKE_LOCK + self-watchdog so the next
+                    // 15s /health watchdog cycle can recover port 3080 instead of dying permanently.
+                    syncWakeLocks(cpuWakeLock = true, lowLatencyWifi = true)
+                    AppStateRegistry.updateRuntimeStats {
+                        it.copy(
+                            isRunning = true,
+                            localIp = currentIp,
+                            lastError = uiError,
+                            watchdog = it.watchdog.copy(
+                                foregroundActive = foregroundActive,
+                                wakeLockHeld = wakeLock?.isHeld == true,
+                                wifiLockHeld = wifiLock?.isHeld == true,
+                                watchedPort = config.port,
+                                healthy = false,
+                                lastError = uiError
+                            )
+                        )
+                    }
+                    startSelfWatchdogIfNeeded()
+                } else {
+                    stopBuiltInTunnel()
+                    syncWakeLocks(cpuWakeLock = false, lowLatencyWifi = false)
+                    ServerPersistenceHelper.setServerSessionActive(applicationContext, false)
+                    foregroundActive = false
+                    AppStateRegistry.updateRuntimeStats {
+                        it.copy(
+                            isRunning = false,
+                            localIp = currentIp,
+                            lastError = uiError,
+                            watchdog = it.watchdog.copy(
+                                foregroundActive = false,
+                                wakeLockHeld = false,
+                                wifiLockHeld = false,
+                                watchedPort = config.port,
+                                healthy = false,
+                                lastError = uiError
+                            )
+                        )
+                    }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
                 }
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
             }
         )
     }
@@ -1767,6 +1878,8 @@ class McpServerService : Service() {
         backgroundMonitorJob = null
         selfWatchdogJob?.cancel()
         selfWatchdogJob = null
+        foregroundActive = false
+        watchdogConsecutiveFailures = 0
         getSystemService(NotificationManager::class.java)?.apply {
             cancel(PORT_ALERT_NOTIFICATION_ID)
             cancel(OAUTH_EXPIRY_NOTIFICATION_ID)
@@ -1787,7 +1900,14 @@ class McpServerService : Service() {
                 liveTunnelUrl = "",
                 tunnelStatus = TunnelStatus.IDLE,
                 tunnelError = null,
-                tunnelActiveConnections = 0
+                tunnelActiveConnections = 0,
+                watchdog = it.watchdog.copy(
+                    foregroundActive = false,
+                    wakeLockHeld = false,
+                    wifiLockHeld = false,
+                    healthy = false,
+                    consecutiveFailures = 0
+                )
             )
         }
         AppStateRegistry.updateTunnelMetrics { cur ->
@@ -1884,45 +2004,95 @@ class McpServerService : Service() {
     private fun startSelfWatchdogIfNeeded() {
         if (selfWatchdogJob?.isActive == true) return
         selfWatchdogJob = serviceScope.launch {
-            var consecutiveFailures = 0
+            // Run first /health verification promptly so live guard metrics appear right away.
+            delay(2_000L)
             while (isActive) {
-                delay(SELF_WATCHDOG_INTERVAL_MS)
                 val stats = AppStateRegistry.runtimeStats.value
                 if (!stats.isRunning) {
-                    consecutiveFailures = 0
+                    watchdogConsecutiveFailures = 0
+                    delay(SELF_WATCHDOG_INTERVAL_MS)
                     continue
                 }
+                // Re-assert Foreground Service & PARTIAL_WAKE_LOCK so HyperOS cannot silently strip locks.
+                ensureForegroundStarted()
+                syncWakeLocks(cpuWakeLock = true, lowLatencyWifi = true)
+
                 val cfg = AppStateRegistry.config.value
                 val targetPort = httpServer?.currentBoundPort()?.takeIf { it in 1..65535 } ?: cfg.port
-                val healthy = probeLocalHealthEndpoint(targetPort)
-                if (healthy) {
-                    consecutiveFailures = 0
-                } else {
-                    consecutiveFailures++
-                    Log.w(TAG, "Self-watchdog /health check failed ($consecutiveFailures/$SELF_WATCHDOG_FAILURE_THRESHOLD) on 127.0.0.1:$targetPort")
-                    if (consecutiveFailures >= SELF_WATCHDOG_FAILURE_THRESHOLD) {
-                        consecutiveFailures = 0
+                val probe = HealthWatchdogHelper.probeLocalHealth(targetPort)
+                val shouldHeal = publishWatchdogEvaluation(
+                    probe = probe,
+                    watchedPort = targetPort,
+                    failureThreshold = SELF_WATCHDOG_FAILURE_THRESHOLD
+                )
+                if (!probe.ok) {
+                    Log.w(
+                        TAG,
+                        "Self-watchdog /health check failed ($watchdogConsecutiveFailures/$SELF_WATCHDOG_FAILURE_THRESHOLD) on 127.0.0.1:$targetPort: ${probe.detail}"
+                    )
+                    if (shouldHeal) {
                         restartHttpSocketInProcess(targetPort)
                     }
                 }
+                delay(SELF_WATCHDOG_INTERVAL_MS)
             }
         }
     }
 
-    private fun probeLocalHealthEndpoint(port: Int): Boolean {
-        return runCatching {
-            val conn = (URL("http://127.0.0.1:$port/health").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 2_500
-                readTimeout = 2_500
-                useCaches = false
+    private suspend fun runManualHealthSelfCheck() {
+        val cfg = SettingsRepository(applicationContext).ensureInitialized()
+        val stats = AppStateRegistry.runtimeStats.value
+        val targetPort = httpServer?.currentBoundPort()?.takeIf { it in 1..65535 } ?: cfg.port
+        if (!stats.isRunning || httpServer == null) {
+            serverMutex.withLock {
+                val ip = discoverLocalIpv4()
+                startHttpServerAndOptionalTunnelLocked(
+                    repo = SettingsRepository(applicationContext),
+                    config = cfg.copy(port = targetPort),
+                    currentIp = ip,
+                    forceStartTunnel = cfg.isManagedOnDeviceTunnel(),
+                    keepAliveOnBindFailure = true
+                )
             }
-            try {
-                conn.responseCode in 200..299
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrDefault(false)
+        } else {
+            syncWakeLocks(cpuWakeLock = true, lowLatencyWifi = true)
+        }
+        val probe = HealthWatchdogHelper.probeLocalHealth(targetPort)
+        val shouldHeal = publishWatchdogEvaluation(
+            probe = probe,
+            watchedPort = targetPort,
+            failureThreshold = 1
+        )
+        if (!probe.ok && shouldHeal) {
+            restartHttpSocketInProcess(targetPort)
+        }
+    }
+
+    private fun publishWatchdogEvaluation(
+        probe: LocalHealthProbeResult,
+        watchedPort: Int,
+        failureThreshold: Int
+    ): Boolean {
+        var healTriggered = false
+        AppStateRegistry.updateRuntimeStats { current ->
+            val currentWd = current.watchdog.copy(
+                consecutiveFailures = watchdogConsecutiveFailures
+            )
+            val (nextWd, shouldHeal) = HealthWatchdogHelper.evaluateTick(
+                current = currentWd,
+                probe = probe,
+                watchedPort = watchedPort,
+                foregroundActive = foregroundActive,
+                wakeLockHeld = wakeLock?.isHeld == true,
+                wifiLockHeld = wifiLock?.isHeld == true,
+                nowMs = System.currentTimeMillis(),
+                failureThreshold = failureThreshold
+            )
+            watchdogConsecutiveFailures = nextWd.consecutiveFailures
+            healTriggered = shouldHeal
+            current.copy(watchdog = nextWd)
+        }
+        return healTriggered
     }
 
     private suspend fun restartHttpSocketInProcess(targetPort: Int) {
@@ -1955,7 +2125,8 @@ class McpServerService : Service() {
                 repo = repo,
                 config = cfg.copy(port = targetPort),
                 currentIp = ip,
-                forceStartTunnel = cfg.isManagedOnDeviceTunnel()
+                forceStartTunnel = cfg.isManagedOnDeviceTunnel(),
+                keepAliveOnBindFailure = true
             )
         }
     }

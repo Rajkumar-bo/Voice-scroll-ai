@@ -61,17 +61,21 @@ jobs:
             fi
           fi
 
-      - name: Compute auto-incrementing version
+      - name: Compute auto-incrementing version & release target
         id: version
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           # Strictly above legacy epoch-minute (~29.96M) and AI Studio baseline (30,100,000),
           # immune to runner vs. container clock skew so Android never throws VERSION_DOWNGRADE.
           BASE_CODE=$(( 31000000 + GITHUB_RUN_NUMBER ))
-          LAST_RELEASE_CODE=$(gh release list --limit 10 --json body --jq '.[].body' 2>/dev/null \
-            | grep -oE 'Version Code:\*\*[[:space:]]*[0-9]+|Version Code:[[:space:]]*[0-9]+' \
+          LAST_RELEASE_CODE=$({
+            gh release view latest-dev --json body --jq '.body' 2>/dev/null || true
+            gh release list --limit 10 --json body --jq '.[].body' 2>/dev/null || true
+          } | grep -oE 'Version Code:\*\*[[:space:]]*[0-9]+|Version Code:[[:space:]]*[0-9]+' \
             | grep -oE '[0-9]+' \
             | sort -nr | head -n 1 || true)
           if [ -n "$LAST_RELEASE_CODE" ] && [ "$LAST_RELEASE_CODE" -ge "$BASE_CODE" ]; then
@@ -79,11 +83,31 @@ jobs:
           else
             VERSION_CODE="$BASE_CODE"
           fi
-          VERSION_NAME="2.0.${GITHUB_RUN_NUMBER}"
+
+          if [ "$REF_TYPE" = "tag" ] && [[ "$REF_NAME" == v* ]]; then
+            VERSION_NAME="${REF_NAME#v}"
+            RELEASE_TAG="$REF_NAME"
+            RELEASE_TITLE="Remote MCP ${RELEASE_TAG}"
+            IS_PRERELEASE="false"
+            MAKE_LATEST="true"
+            ASSET_SUFFIX="${RELEASE_TAG}"
+          else
+            VERSION_NAME="2.0.${GITHUB_RUN_NUMBER}"
+            RELEASE_TAG="latest-dev"
+            RELEASE_TITLE="Remote MCP Dev (${RELEASE_TAG} • v${VERSION_NAME})"
+            IS_PRERELEASE="true"
+            MAKE_LATEST="false"
+            ASSET_SUFFIX="latest-dev"
+          fi
+
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Building Remote MCP v${VERSION_NAME} (versionCode=${VERSION_CODE}, prevReleaseCode=${LAST_RELEASE_CODE:-none})"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_title=${RELEASE_TITLE}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "make_latest=${MAKE_LATEST}" >> "$GITHUB_OUTPUT"
+          echo "asset_suffix=${ASSET_SUFFIX}" >> "$GITHUB_OUTPUT"
+          echo "Building Remote MCP v${VERSION_NAME} (versionCode=${VERSION_CODE}, tag=${RELEASE_TAG}, prerelease=${IS_PRERELEASE}, prevReleaseCode=${LAST_RELEASE_CODE:-none})"
 
       - name: Cache fallback debug keystore across runs
         uses: actions/cache@v4
@@ -187,7 +211,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
           APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
-          APP_TAG: ${{ steps.version.outputs.tag }}
+          ASSET_SUFFIX: ${{ steps.version.outputs.asset_suffix }}
           REPO_SLUG: ${{ github.repository }}
         run: |
           if [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
@@ -217,13 +241,14 @@ jobs:
             APK_SOURCE=$(find app/build/outputs/apk/debug -type f -name "*.apk" ! -name "*unsigned*" ! -name "*androidTest*" | sort | head -n 1 || true)
           fi
 
-          if [ -z "$APK_SOURCE" ] || [ ! -f "$APK_SOURCE" ]; then
-            echo "No signed APK artifact found after Gradle build."
+          if [ -z "$APK_SOURCE" ] || [ ! -s "$APK_SOURCE" ]; then
+            echo "::error::No signed APK output found after Gradle build."
             exit 1
           fi
 
-          APK_NAME="RemoteMCP-${APP_TAG}.apk"
-          ZIP_NAME="RemoteMCP-${APP_TAG}.zip"
+          APK_NAME="RemoteMCP-${ASSET_SUFFIX}.apk"
+          APK_SHA256_FILE="${APK_NAME}.sha256"
+          ZIP_NAME="RemoteMCP-${ASSET_SUFFIX}.zip"
           cp "$APK_SOURCE" "$APK_NAME"
 
           # Verify APK integrity, signature scheme (v2/v3 required on Android 11+), and metadata
@@ -253,35 +278,27 @@ jobs:
           fi
 
           APK_SHA256=$(sha256sum "$APK_NAME" | awk '{print $1}')
-          printf '%s  %s\n' "$APK_SHA256" "$APK_NAME" > "${APK_NAME}.sha256"
+          printf '%s  %s\n' "$APK_SHA256" "$APK_NAME" > "$APK_SHA256_FILE"
           if command -v zip >/dev/null 2>&1; then
-            zip -j -9 "$ZIP_NAME" "$APK_NAME" "${APK_NAME}.sha256"
+            zip -j -9 "$ZIP_NAME" "$APK_NAME" "$APK_SHA256_FILE"
           else
-            python3 -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED,compresslevel=9); [z.write(p,p.split('/')[-1]) for p in sys.argv[2:]]; z.close()" "$ZIP_NAME" "$APK_NAME" "${APK_NAME}.sha256"
+            python3 -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED,compresslevel=9); [z.write(p,p.split('/')[-1]) for p in sys.argv[2:]]; z.close()" "$ZIP_NAME" "$APK_NAME" "$APK_SHA256_FILE"
           fi
           ZIP_SHA256=$(sha256sum "$ZIP_NAME" | awk '{print $1}')
           echo "Built verified APK: ${APK_NAME} (SHA-256: ${APK_SHA256})"
           echo "Packaged release ZIP: ${ZIP_NAME} (SHA-256: ${ZIP_SHA256})"
           echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256_file=${APK_SHA256_FILE}" >> "$GITHUB_OUTPUT"
           echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
           echo "zip_sha256=${ZIP_SHA256}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload APK & ZIP Workflow Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: RemoteMCP-APK-${{ steps.version.outputs.tag }}
-          path: |
-            ${{ steps.build.outputs.apk_name }}
-            ${{ steps.build.outputs.zip_name }}
-          retention-days: 30
-
-      - name: Publish GitHub Release with APK & ZIP
+      - name: Verify Release Assets & Prepare Release Notes
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
           APK_NAME: ${{ steps.build.outputs.apk_name }}
+          APK_SHA256_FILE: ${{ steps.build.outputs.apk_sha256_file }}
           ZIP_NAME: ${{ steps.build.outputs.zip_name }}
           APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
           APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
@@ -290,10 +307,21 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
+          for output_file in "$APK_NAME" "$APK_SHA256_FILE" "$ZIP_NAME"; do
+            if [ ! -s "$output_file" ]; then
+              echo "::error::Expected release output '$output_file' is missing or empty before upload."
+              exit 1
+            fi
+          done
+          ls -lh "$APK_NAME" "$APK_SHA256_FILE" "$ZIP_NAME"
+
+          DIRECT_APK_URL="https://github.com/${GH_REPO}/releases/download/${RELEASE_TAG}/${APK_NAME}"
           {
-            printf 'Automated Android APK build triggered by push to `%s`.\n\n' "$REF_NAME"
+            printf 'Automated Android APK build triggered by push to `%s` (published directly to GitHub Releases without workflow artifact storage).\n\n' "$REF_NAME"
             printf -- '- **Version Name:** %s\n' "$APP_VERSION_NAME"
             printf -- '- **Version Code:** %s\n' "$APP_VERSION_CODE"
+            printf -- '- **Release Tag:** `%s`\n' "$RELEASE_TAG"
+            printf -- '- **Direct APK Download:** %s\n' "$DIRECT_APK_URL"
             printf -- '- **Commit:** `%s`\n' "$COMMIT_SHA"
             printf -- '- **APK SHA-256:** `%s`\n' "$APK_SHA256"
             printf -- '- **ZIP SHA-256:** `%s`\n' "$ZIP_SHA256"
@@ -303,36 +331,47 @@ jobs:
             else
               printf -- '- **Firebase AI Config:** Missing (`GOOGLE_SERVICES_JSON_BASE64` secret not set — add secret, paste `google-services.json` in-app, or use Claude/OpenAI API keys in Connect -> AI Keys)\n\n'
             fi
+            printf '### In-App Updater Endpoint\n'
+            printf -- '- Rolling / Tag Feed: `https://api.github.com/repos/%s/releases/tags/%s`\n\n' "$GH_REPO" "$RELEASE_TAG"
             printf '### Latest Change\n'
             (git log -1 --pretty=%B | head -n 5) || true
           } > release_notes.md
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_NAME" "$ZIP_NAME" --clobber
-            gh release edit "$TAG" \
-              --title "Remote MCP ${TAG}" \
-              --notes-file release_notes.md \
-              --latest
-          elif git ls-remote --tags origin "refs/tags/${TAG}" 2>/dev/null | grep -q "${TAG}"; then
-            gh release create "$TAG" "$APK_NAME" "$ZIP_NAME" \
-              --title "Remote MCP ${TAG}" \
-              --notes-file release_notes.md \
-              --latest
-          else
-            gh release create "$TAG" "$APK_NAME" "$ZIP_NAME" \
-              --target "$COMMIT_SHA" \
-              --title "Remote MCP ${TAG}" \
-              --notes-file release_notes.md \
-              --latest
-          fi
+      - name: Publish Build Outputs to GitHub Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.version.outputs.release_tag }}
+          name: ${{ steps.version.outputs.release_title }}
+          body_path: release_notes.md
+          prerelease: ${{ steps.version.outputs.is_prerelease }}
+          make_latest: ${{ steps.version.outputs.make_latest }}
+          fail_on_unmatched_files: true
+          files: |
+            ${{ steps.build.outputs.apk_name }}
+            ${{ steps.build.outputs.apk_sha256_file }}
+            ${{ steps.build.outputs.zip_name }}
 
+      - name: Write Release Summary
+        env:
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
+          APK_NAME: ${{ steps.build.outputs.apk_name }}
+          ZIP_NAME: ${{ steps.build.outputs.zip_name }}
+          APP_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          APP_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          APK_SHA256: ${{ steps.build.outputs.apk_sha256 }}
+        run: |
           {
-            echo "### Remote MCP ${TAG} Built & Released"
+            echo "### Remote MCP ${RELEASE_TAG} Built & Published to GitHub Releases"
+            echo "- **Release Tag:** \`${RELEASE_TAG}\`"
             echo "- **APK:** \`${APK_NAME}\`"
             echo "- **ZIP Archive:** \`${ZIP_NAME}\`"
             echo "- **Version:** \`${APP_VERSION_NAME}\` (Build \`${APP_VERSION_CODE}\`)"
             echo "- **APK SHA-256:** \`${APK_SHA256}\`"
             echo "- **Signing Cert SHA-256:** \`${SIGNING_CERT_SHA256:-unknown}\`"
             echo "- **Firebase AI Bundled:** \`${FIREBASE_CONFIG_PRESENT:-false}\`"
-            echo "- **Release:** https://github.com/${GH_REPO}/releases/tag/${TAG}"
+            echo "- **Direct APK URL:** https://github.com/${GH_REPO}/releases/download/${RELEASE_TAG}/${APK_NAME}"
+            echo "- **Release Page:** https://github.com/${GH_REPO}/releases/tag/${RELEASE_TAG}"
           } >> "$GITHUB_STEP_SUMMARY"

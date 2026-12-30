@@ -1223,4 +1223,22 @@
     <string name="claude_auto_connect_subtitle">Opens Claude custom connectors modal, deletes old entry, pastes HTTPS MCP URL &amp; grants access</string>
     <string name="claude_auto_connect_success_toast">Claude.ai connected with all permissions granted!</string>
     <string name="claude_auto_connect_starting">Starting Claude.ai automator…</string>
+
+    <!-- HyperOS Port 3080 Foreground Service + PARTIAL_WAKE_LOCK + /health Watchdog -->
+    <string name="watchdog_guard_title">HyperOS Port %1$d Guard</string>
+    <string name="watchdog_guard_subtitle">Foreground Service + PARTIAL_WAKE_LOCK + 15s /health Self-Watchdog</string>
+    <string name="watchdog_guard_fgs_active">FGS Active</string>
+    <string name="watchdog_guard_fgs_idle">FGS Standby</string>
+    <string name="watchdog_guard_wakelock_held">PARTIAL_WAKE_LOCK Held</string>
+    <string name="watchdog_guard_wakelock_idle">WakeLock Off</string>
+    <string name="watchdog_guard_wifi_held">Wi-Fi Lock</string>
+    <string name="watchdog_guard_health_ok">/health :%1$d OK</string>
+    <string name="watchdog_guard_health_failing">/health :%1$d Healing</string>
+    <string name="watchdog_guard_health_standby">/health :%1$d Standby</string>
+    <string name="watchdog_guard_metrics_line">Checks: %1$d • Self-heals: %2$d • Latency: %3$s</string>
+    <string name="watchdog_guard_check_btn">Check /health Now</string>
+    <string name="watchdog_guard_check_toast">Running /health self-watchdog check on port %1$d…</string>
+    <string name="watchdog_guard_copy_report_btn">Copy Guard Report</string>
+    <string name="watchdog_guard_copied_toast">Copied guard status &amp; error report</string>
+    <string name="watchdog_guard_error_hint">Long-press or tap to copy error</string>
 </resources>

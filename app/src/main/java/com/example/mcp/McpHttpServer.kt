@@ -936,6 +936,8 @@ class McpHttpServer(
 
                 path == "/health" && method == "GET" -> {
                     val config = AppStateRegistry.config.value
+                    val stats = AppStateRegistry.runtimeStats.value
+                    val watchdog = stats.watchdog
                     val activeWf = AutonomousWorkflowEngine.listWorkflows().count {
                         it.status == WorkflowRunStatus.QUEUED || it.status == WorkflowRunStatus.RUNNING
                     }
@@ -949,6 +951,19 @@ class McpHttpServer(
                         put("status", "ok")
                         put("server", McpJsonRpcHandler.SERVER_NAME)
                         put("version", McpJsonRpcHandler.SERVER_VERSION)
+                        put("port", boundPort.takeIf { it in 1..65535 } ?: config.port)
+                        put("foreground_service_active", watchdog.foregroundActive)
+                        put("partial_wake_lock_held", watchdog.wakeLockHeld)
+                        put("wifi_lock_held", watchdog.wifiLockHeld)
+                        put("self_watchdog", JSONObject().apply {
+                            put("healthy", watchdog.healthy || boundPort in 1..65535)
+                            put("watched_port", watchdog.watchedPort)
+                            put("total_checks", watchdog.totalChecks)
+                            put("heal_restarts", watchdog.healRestartCount)
+                            put("consecutive_failures", watchdog.consecutiveFailures)
+                            watchdog.lastLatencyMs?.let { put("last_latency_ms", it) }
+                            watchdog.lastCheckAtMs?.let { put("last_check_at_ms", it) }
+                        })
                         put("accessibility_connected", AppStateRegistry.accessibilityConnected.value)
                         put("privacy_mode", config.privacy.enabled)
                         put("auth_mode", config.authMode.name)

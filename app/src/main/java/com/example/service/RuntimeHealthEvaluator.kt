@@ -96,6 +96,7 @@ object RuntimeHealthEvaluator {
     const val ALERT_TUNNEL_ERROR = "tunnel_unhealthy"
     const val ALERT_TERMUX_OFFLINE = "termux_offline"
     const val ALERT_BATTERY_RESTRICTED = "battery_restricted"
+    const val ALERT_WATCHDOG_UNHEALTHY = "watchdog_unhealthy"
 
     const val LOW_RAM_WARNING_THRESHOLD_MB = 1200L
     const val RECENT_EVENT_WINDOW_MS = 10 * 60_000L
@@ -222,7 +223,32 @@ object RuntimeHealthEvaluator {
             )
         }
 
-        // 5. Battery optimization still active while server/continuous mode is on
+        // 5. Foreground /health self-watchdog or PARTIAL_WAKE_LOCK anomaly once watchdog telemetry is active or an error is recorded
+        val wd = stats.watchdog
+        val watchdogActive = wd.totalChecks > 0 || wd.foregroundActive || wd.wakeLockHeld
+        val watchdogFault = !wd.lastError.isNullOrBlank() ||
+            (stats.isRunning && watchdogActive && (!wd.wakeLockHeld || !wd.foregroundActive || !wd.healthy))
+        if (watchdogFault) {
+            val detailMsg = wd.lastError?.takeIf { it.isNotBlank() } ?: when {
+                !wd.foregroundActive -> "Foreground service notification is inactive; HyperOS may freeze port ${config.port}."
+                !wd.wakeLockHeld -> "PARTIAL_WAKE_LOCK is not held; CPU sleep can suspend port ${config.port}."
+                else -> "/health self-watchdog on port ${wd.watchedPort} is healing (${wd.consecutiveFailures} failures)."
+            }
+            alerts += LiveHealthAlert(
+                id = ALERT_WATCHDOG_UNHEALTHY,
+                severity = if (!wd.lastError.isNullOrBlank()) HealthAlertSeverity.CRITICAL else HealthAlertSeverity.WARNING,
+                emoji = "🛡️",
+                title = "Port ${wd.watchedPort} HyperOS guard needs attention",
+                message = detailMsg,
+                primaryActionLabel = "Fix Guide",
+                primaryAction = HealthAlertAction.OpenSurvivalChecklist,
+                secondaryActionLabel = "Error Logs",
+                secondaryAction = HealthAlertAction.OpenErrorLogs,
+                copyableDetail = HealthWatchdogHelper.buildErrorReport(wd)
+            )
+        }
+
+        // 6. Battery optimization still active while server/continuous mode is on
         if ((stats.isRunning || config.continuousServerEnabled) && !readiness.batteryOptimizationIgnored) {
             alerts += LiveHealthAlert(
                 id = ALERT_BATTERY_RESTRICTED,
@@ -258,6 +284,7 @@ object RuntimeHealthEvaluator {
         }
         val ramOk = !memory.isLowMemory && (memory.availableRamMb == null || memory.availableRamMb > LOW_RAM_WARNING_THRESHOLD_MB)
 
+        val wd = stats.watchdog
         return listOf(
             SurvivalChecklistItem(
                 id = "battery_unrestricted",
@@ -343,16 +370,22 @@ object RuntimeHealthEvaluator {
             ),
             SurvivalChecklistItem(
                 id = "ram_and_tunnel_health",
-                status = if (ramOk && stats.tunnelStatus != TunnelStatus.ERROR) {
+                status = if (
+                    ramOk &&
+                    stats.tunnelStatus != TunnelStatus.ERROR &&
+                    (!stats.isRunning || (wd.totalChecks == 0 && !wd.foregroundActive && wd.lastError.isNullOrBlank()) || (wd.foregroundActive && wd.wakeLockHeld && wd.healthy))
+                ) {
                     SurvivalItemStatus.OK
                 } else {
                     SurvivalItemStatus.NEEDS_ACTION
                 },
-                emoji = "🧠",
-                title = "RAM & Tunnel Watchdog",
-                subtitle = "$ramText • Tunnel: ${stats.tunnelStatus.name}",
+                emoji = "🛡️",
+                title = "RAM, FGS, WakeLock & /health :${wd.watchedPort}",
+                subtitle = "$ramText • Tunnel: ${stats.tunnelStatus.name} • FGS=${if (wd.foregroundActive) "ON" else "OFF"} • PARTIAL_WAKE_LOCK=${if (wd.wakeLockHeld) "HELD" else "OFF"} • /health=${if (wd.healthy) "OK" else "STANDBY"} (${wd.totalChecks} checks)",
                 primaryLabel = "Reconnect Tunnel",
-                primaryAction = SurvivalDeepLinkAction.RECONNECT_TUNNEL
+                primaryAction = SurvivalDeepLinkAction.RECONNECT_TUNNEL,
+                secondaryLabel = "Power Settings",
+                secondaryAction = SurvivalDeepLinkAction.HYPEROS_BATTERY_SAVER
             )
         )
     }
@@ -370,6 +403,9 @@ object RuntimeHealthEvaluator {
         appendLine("HyperOS/MIUI detected: ${isXiaomiOrHyperOs()}")
         appendLine("RAM: avail=${memory.availableRamMb ?: -1} MB / total=${memory.totalRamMb ?: -1} MB (lowMemory=${memory.isLowMemory})")
         appendLine("Server: running=${stats.isRunning}, port=${config.port}, tunnel=${stats.tunnelStatus.name}, relay=${stats.activeRelayLabel}")
+        val wd = stats.watchdog
+        appendLine("HyperOS Guard: fgs=${wd.foregroundActive}, partialWakeLock=${wd.wakeLockHeld}, wifiLock=${wd.wifiLockHeld}, /health=${wd.healthy}, watchedPort=${wd.watchedPort}, checks=${wd.totalChecks}, heals=${wd.healRestartCount}, latencyMs=${wd.lastLatencyMs ?: -1}")
+        if (!wd.lastError.isNullOrBlank()) appendLine("Watchdog Error: ${wd.lastError}")
         if (!stats.tunnelError.isNullOrBlank()) appendLine("Tunnel Error: ${stats.tunnelError}")
         appendLine("Battery Unrestricted: ${readiness.batteryOptimizationIgnored}")
         appendLine("Accessibility Enabled: ${readiness.accessibilityEnabled}")

@@ -372,8 +372,24 @@ object LiveAppHotSyncEngine {
     }
 
     private fun fetchLatestReleaseSummary(slug: String, token: String): ReleaseSummary? {
+        val stable = fetchSingleReleaseSummary(
+            url = "https://api.github.com/repos/$slug/releases/latest",
+            token = token
+        )
+        val rollingDev = fetchSingleReleaseSummary(
+            url = "https://api.github.com/repos/$slug/releases/tags/${AppUpdateChecker.ROLLING_DEV_TAG}",
+            token = token
+        )
+        return listOfNotNull(stable, rollingDev).maxWithOrNull(
+            compareBy<ReleaseSummary>(
+                { it.versionCode ?: Int.MIN_VALUE },
+                { !it.tag.equals(AppUpdateChecker.ROLLING_DEV_TAG, ignoreCase = true) }
+            )
+        )
+    }
+
+    private fun fetchSingleReleaseSummary(url: String, token: String): ReleaseSummary? {
         return runCatching {
-            val url = "https://api.github.com/repos/$slug/releases/latest"
             val req = Request.Builder()
                 .url(url)
                 .header("Accept", "application/vnd.github+json")
@@ -394,9 +410,13 @@ object LiveAppHotSyncEngine {
                 val parsedCode = versionCodeRegex.find(notes)?.let { m ->
                     (m.groupValues[1].ifBlank { m.groupValues[2] }).toIntOrNull()
                 }
+                val versionNameRegex = Regex("""Version Name:\*\*\s*([^\s\r\n]+)|Version Name:\s*([^\s\r\n]+)""", RegexOption.IGNORE_CASE)
+                val parsedName = versionNameRegex.find(notes)?.let { m ->
+                    (m.groupValues[1].ifBlank { m.groupValues[2] }).trim().removePrefix("v").removePrefix("V")
+                }?.takeIf { it.isNotBlank() }
                 ReleaseSummary(
                     tag = tag,
-                    versionName = tag.removePrefix("v").removePrefix("V"),
+                    versionName = parsedName ?: tag.removePrefix("v").removePrefix("V"),
                     versionCode = parsedCode,
                     notes = notes
                 )

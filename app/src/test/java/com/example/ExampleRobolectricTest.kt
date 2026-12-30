@@ -3887,4 +3887,288 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertTrue(failedRun.isFailure)
     org.junit.Assert.assertFalse(okRun.isFailure)
   }
+
+  @Test
+  fun `verify health watchdog probe parsing failure threshold and report builder`() {
+    val okProbe = com.example.service.HealthWatchdogHelper.parseHealthResponse(
+      httpCode = 200,
+      body = """{"status":"ok","port":3080}""",
+      latencyMs = 12L
+    )
+    org.junit.Assert.assertTrue(okProbe.ok)
+    assertEquals(200, okProbe.httpCode)
+
+    val badStatusProbe = com.example.service.HealthWatchdogHelper.parseHealthResponse(
+      httpCode = 200,
+      body = """{"status":"degraded"}""",
+      latencyMs = 9L
+    )
+    org.junit.Assert.assertFalse(badStatusProbe.ok)
+
+    val httpErrProbe = com.example.service.HealthWatchdogHelper.parseHealthResponse(
+      httpCode = 503,
+      body = "",
+      latencyMs = 5L
+    )
+    org.junit.Assert.assertFalse(httpErrProbe.ok)
+
+    // Tick 1 fails -> consecutiveFailures = 1, shouldHeal = false
+    val initial = com.example.data.HealthWatchdogState(
+      foregroundActive = true,
+      wakeLockHeld = true,
+      wifiLockHeld = true,
+      watchedPort = 3080
+    )
+    val (afterFirstFail, heal1) = com.example.service.HealthWatchdogHelper.evaluateTick(
+      current = initial,
+      probe = httpErrProbe,
+      watchedPort = 3080,
+      foregroundActive = true,
+      wakeLockHeld = true,
+      wifiLockHeld = true,
+      nowMs = 1_000L,
+      failureThreshold = 2
+    )
+    org.junit.Assert.assertFalse(heal1)
+    assertEquals(1, afterFirstFail.consecutiveFailures)
+    org.junit.Assert.assertFalse(afterFirstFail.healthy)
+
+    // Tick 2 fails -> threshold reached, triggers heal and increments healRestartCount
+    val (afterSecondFail, heal2) = com.example.service.HealthWatchdogHelper.evaluateTick(
+      current = afterFirstFail,
+      probe = httpErrProbe,
+      watchedPort = 3080,
+      foregroundActive = true,
+      wakeLockHeld = true,
+      wifiLockHeld = true,
+      nowMs = 2_000L,
+      failureThreshold = 2
+    )
+    org.junit.Assert.assertTrue(heal2)
+    assertEquals(1, afterSecondFail.healRestartCount)
+    assertEquals(0, afterSecondFail.consecutiveFailures)
+
+    // Recovery tick -> healthy = true, lastError cleared
+    val (afterRecovery, heal3) = com.example.service.HealthWatchdogHelper.evaluateTick(
+      current = afterSecondFail,
+      probe = okProbe,
+      watchedPort = 3080,
+      foregroundActive = true,
+      wakeLockHeld = true,
+      wifiLockHeld = true,
+      nowMs = 3_000L,
+      failureThreshold = 2
+    )
+    org.junit.Assert.assertFalse(heal3)
+    org.junit.Assert.assertTrue(afterRecovery.healthy)
+    org.junit.Assert.assertNull(afterRecovery.lastError)
+
+    val report = com.example.service.HealthWatchdogHelper.buildErrorReport(afterSecondFail)
+    org.junit.Assert.assertTrue(report.contains("PARTIAL_WAKE_LOCK"))
+    org.junit.Assert.assertTrue(report.contains("Port 3080"))
+    org.junit.Assert.assertTrue(report.contains("503"))
+  }
+
+  @Test
+  fun `verify McpHttpServer health endpoint exposes watchdog lock telemetry and RuntimeHealthEvaluator alerts`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.data.AppStateRegistry.updateRuntimeStats {
+      it.copy(
+        isRunning = true,
+        watchdog = com.example.data.HealthWatchdogState(
+          foregroundActive = true,
+          wakeLockHeld = true,
+          wifiLockHeld = true,
+          watchedPort = 3080,
+          healthy = true,
+          totalChecks = 4,
+          healRestartCount = 1,
+          lastLatencyMs = 8L
+        )
+      )
+    }
+
+    val toolExecutor = com.example.mcp.McpToolExecutor(context)
+    val rpcHandler = com.example.mcp.McpJsonRpcHandler(toolExecutor)
+    val httpServer = com.example.mcp.McpHttpServer(rpcHandler, context)
+    val startRes = httpServer.start(port = 0, bindAllInterfaces = false, strictPort = false)
+    org.junit.Assert.assertTrue(startRes.isSuccess)
+    val boundPort = startRes.getOrThrow().port
+    try {
+      val probe = com.example.service.HealthWatchdogHelper.probeLocalHealth(boundPort, timeoutMs = 2_000)
+      org.junit.Assert.assertTrue("Expected /health probe ok, got ${probe.detail}", probe.ok)
+      assertEquals(200, probe.httpCode)
+
+      val rawJson = java.net.URL("http://127.0.0.1:$boundPort/health").readText()
+      val jsonObj = JSONObject(rawJson)
+      assertEquals("ok", jsonObj.getString("status"))
+      org.junit.Assert.assertTrue(jsonObj.getBoolean("foreground_service_active"))
+      org.junit.Assert.assertTrue(jsonObj.getBoolean("partial_wake_lock_held"))
+      org.junit.Assert.assertTrue(jsonObj.getBoolean("wifi_lock_held"))
+      val wdObj = jsonObj.getJSONObject("self_watchdog")
+      assertEquals(3080, wdObj.getInt("watched_port"))
+      assertEquals(1, wdObj.getInt("heal_restarts"))
+    } finally {
+      httpServer.stop()
+    }
+
+    // RuntimeHealthEvaluator includes FGS + WakeLock + Watchdog checklist item and alert when WakeLock drops
+    val droppedStats = com.example.data.ServerRuntimeStats(
+      isRunning = true,
+      watchdog = com.example.data.HealthWatchdogState(
+        foregroundActive = true,
+        wakeLockHeld = false,
+        watchedPort = 3080,
+        healthy = false,
+        lastError = "Port 3080 timeout"
+      )
+    )
+    val alerts = com.example.service.RuntimeHealthEvaluator.evaluateAlerts(
+      config = com.example.data.ServerConfig(port = 3080),
+      stats = droppedStats,
+      readiness = com.example.data.DeviceReadiness(batteryOptimizationIgnored = true),
+      termuxStatus = com.example.data.TermuxBridgeStatus(),
+      telemetryLogs = emptyList(),
+      memory = com.example.service.DeviceMemorySnapshot(availableRamMb = 2500L, totalRamMb = 8192L)
+    )
+    org.junit.Assert.assertTrue(
+      alerts.any { it.id == com.example.service.RuntimeHealthEvaluator.ALERT_WATCHDOG_UNHEALTHY }
+    )
+    val checklist = com.example.service.RuntimeHealthEvaluator.buildSurvivalChecklist(
+      config = com.example.data.ServerConfig(port = 3080),
+      stats = droppedStats,
+      readiness = com.example.data.DeviceReadiness(batteryOptimizationIgnored = true),
+      termuxStatus = com.example.data.TermuxBridgeStatus(),
+      memory = com.example.service.DeviceMemorySnapshot(availableRamMb = 2500L, totalRamMb = 8192L),
+      isHyperOsDevice = true
+    )
+    org.junit.Assert.assertTrue(
+      checklist.any {
+        it.id == "ram_and_tunnel_health" &&
+          it.subtitle.contains("PARTIAL_WAKE_LOCK") &&
+          it.status == com.example.service.SurvivalItemStatus.NEEDS_ACTION
+      }
+    )
+  }
+
+  @Test
+  fun `verify HyperOsWatchdogGuardCard displays FGS WakeLock health status and copyable error`() {
+    var healthCheckTriggered = false
+    val watchdogState = com.example.data.HealthWatchdogState(
+      foregroundActive = true,
+      wakeLockHeld = true,
+      wifiLockHeld = true,
+      watchedPort = 3080,
+      healthy = false,
+      totalChecks = 5,
+      healRestartCount = 1,
+      lastLatencyMs = 14L,
+      lastError = "127.0.0.1:3080/health failed: Connection refused"
+    )
+    composeTestRule.setContent {
+      com.example.ui.theme.RemoteMcpTheme {
+        androidx.compose.foundation.layout.Box(
+          modifier = Modifier.verticalScroll(rememberScrollState())
+        ) {
+          com.example.ui.components.HyperOsWatchdogGuardCard(
+            isServerRunning = true,
+            watchedPort = 3080,
+            watchdog = watchdogState,
+            serverLastError = null,
+            onRunHealthCheck = { healthCheckTriggered = true }
+          )
+        }
+      }
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("hyperos_watchdog_guard_card").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("watchdog_chip_fgs").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("watchdog_chip_wakelock").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("watchdog_chip_health").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("watchdog_guard_error_box").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("watchdog_run_health_check_btn").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
+    org.junit.Assert.assertTrue(healthCheckTriggered)
+  }
+
+  @Test
+  fun `verify rolling latest-dev release parsing selection and GitHub release workflow compliance`() {
+    val devJson = JSONObject().apply {
+      put("tag_name", "latest-dev")
+      put("name", "Remote MCP Dev (latest-dev • v2.0.99)")
+      put("prerelease", true)
+      put("published_at", "2026-12-30T06:00:00Z")
+      put("html_url", "https://github.com/owner/repo/releases/tag/latest-dev")
+      put(
+        "body",
+        """
+        - **Version Name:** 2.0.99
+        - **Version Code:** 31000099
+        - **Release Tag:** `latest-dev`
+        - **APK SHA-256:** `0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`
+        - **Signing Cert SHA-256:** `AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99`
+        """.trimIndent()
+      )
+      put(
+        "assets",
+        org.json.JSONArray().put(
+          JSONObject().apply {
+            put("name", "RemoteMCP-latest-dev.apk")
+            put(
+              "browser_download_url",
+              "https://github.com/owner/repo/releases/download/latest-dev/RemoteMCP-latest-dev.apk"
+            )
+            put("size", 28_000_000L)
+            put("download_count", 4)
+          }
+        )
+      )
+    }
+
+    val devRelease = com.example.update.AppUpdateChecker.parseReleaseJson(devJson)
+    assertEquals("latest-dev", devRelease.tagName)
+    assertEquals("2.0.99", devRelease.versionName)
+    assertEquals(31000099, devRelease.remoteVersionCode)
+    org.junit.Assert.assertTrue(devRelease.isPrerelease)
+    assertEquals(
+      "https://github.com/owner/repo/releases/download/latest-dev/RemoteMCP-latest-dev.apk",
+      devRelease.apkDownloadUrl
+    )
+
+    val olderStable = devRelease.copy(
+      tagName = "v2.0.10",
+      versionName = "2.0.10",
+      remoteVersionCode = 31000010,
+      isPrerelease = false
+    )
+    val newerStable = devRelease.copy(
+      tagName = "v2.1.0",
+      versionName = "2.1.0",
+      remoteVersionCode = 31000105,
+      isPrerelease = false
+    )
+
+    // Newer rolling latest-dev beats older stable release; newer versioned v* release beats rolling dev
+    assertEquals(
+      "latest-dev",
+      com.example.update.AppUpdateChecker.selectBestRelease(listOf(olderStable, devRelease))?.tagName
+    )
+    assertEquals(
+      "v2.1.0",
+      com.example.update.AppUpdateChecker.selectBestRelease(listOf(devRelease, newerStable))?.tagName
+    )
+
+    // Verify workflow uses softprops/action-gh-release@v2 with contents: write, rolling latest-dev, and NO upload-artifact
+    val workflowFile = listOf(
+      java.io.File(".github/workflows/build-and-release-apk.yml"),
+      java.io.File("../.github/workflows/build-and-release-apk.yml")
+    ).firstOrNull { it.isFile }
+    org.junit.Assert.assertNotNull("Expected build-and-release-apk.yml to exist", workflowFile)
+    val yaml = workflowFile!!.readText()
+    org.junit.Assert.assertFalse("actions/upload-artifact must not be used", yaml.contains("actions/upload-artifact"))
+    org.junit.Assert.assertTrue(yaml.contains("softprops/action-gh-release@v2"))
+    org.junit.Assert.assertTrue(yaml.contains("contents: write"))
+    org.junit.Assert.assertTrue(yaml.contains("latest-dev"))
+    org.junit.Assert.assertTrue(yaml.contains("prerelease:"))
+  }
 }
