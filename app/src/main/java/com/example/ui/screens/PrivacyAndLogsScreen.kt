@@ -74,6 +74,8 @@ import com.example.security.PiiPrivacyEngine
 import com.example.ui.PrivacySandboxState
 import com.example.ui.components.AnimatedContent3D
 import com.example.ui.components.Emoji3DAnimated
+import com.example.ui.components.LiquidBottomTab
+import com.example.ui.components.LiquidBottomTabs
 import com.example.ui.components.SecurityShield3DPrism
 import com.example.ui.components.card3DDepth
 import com.example.ui.components.entrance3D
@@ -326,27 +328,50 @@ fun PrivacyAndLogsScreen(
                 }
             }
 
-            SingleChoiceSegmentedButtonRow(
+            LiquidBottomTabs(
+                selectedTabIndex = { selectedSubTab },
+                onTabSelected = { selectedSubTab = it },
+                tabsCount = 2,
+                accentColor = MaterialTheme.colorScheme.primary,
+                capsuleHeight = 56.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                SegmentedButton(
+                LiquidBottomTab(
                     selected = selectedSubTab == 0,
                     onClick = { selectedSubTab = 0 },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2),
-                    modifier = Modifier.testTag("subtab_privacy")
-                ) {
-                    Text(stringResource(R.string.tab_privacy_shield))
-                }
-                SegmentedButton(
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("subtab_privacy"),
+                    icon = {
+                        Icon(imageVector = Icons.Rounded.Shield, contentDescription = null)
+                    },
+                    label = {
+                        Text(
+                            text = stringResource(R.string.tab_privacy_shield),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
+                LiquidBottomTab(
                     selected = selectedSubTab == 1,
                     onClick = { selectedSubTab = 1 },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2),
-                    modifier = Modifier.testTag("subtab_logs")
-                ) {
-                    Text("${stringResource(R.string.tab_audit_log)} (${auditLogs.size})")
-                }
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("subtab_logs"),
+                    icon = {
+                        Icon(imageVector = Icons.Rounded.History, contentDescription = null)
+                    },
+                    label = {
+                        Text(
+                            text = "${stringResource(R.string.tab_audit_log)} (${auditLogs.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
             }
 
             AnimatedContent3D(

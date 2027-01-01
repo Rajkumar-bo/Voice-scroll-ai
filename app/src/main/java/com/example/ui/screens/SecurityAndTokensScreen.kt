@@ -85,6 +85,8 @@ import com.example.data.ServerRuntimeStats
 import com.example.security.TokenVaultStatus
 import com.example.ui.components.AnimatedContent3D
 import com.example.ui.components.Emoji3DAnimated
+import com.example.ui.components.LiquidBottomTab
+import com.example.ui.components.LiquidBottomTabs
 import com.example.ui.components.Media3DAnimatedFrame
 import com.example.ui.components.OAuthTokenCountdownCard
 import com.example.ui.components.SecurityShield3DPrism
@@ -201,35 +203,67 @@ fun SecurityAndTokensScreen(
             }
 
             // Segmented Sub-Sections: Clients | Scopes & Policy | Sessions
-            SingleChoiceSegmentedButtonRow(
+            LiquidBottomTabs(
+                selectedTabIndex = { selectedSubTab },
+                onTabSelected = { onSelectSubTab(it) },
+                tabsCount = 3,
+                accentColor = MaterialTheme.colorScheme.primary,
+                capsuleHeight = 56.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                SegmentedButton(
+                LiquidBottomTab(
                     selected = selectedSubTab == 0,
                     onClick = { onSelectSubTab(0) },
-                    shape = SegmentedButtonDefaults.itemShape(0, 3),
-                    modifier = Modifier.testTag("security_tab_clients")
-                ) {
-                    Text("Clients (${registeredClients.size})", maxLines = 1, fontSize = 12.sp)
-                }
-                SegmentedButton(
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("security_tab_clients"),
+                    icon = {
+                        Icon(imageVector = Icons.Rounded.AdminPanelSettings, contentDescription = null)
+                    },
+                    label = {
+                        Text(
+                            text = "Clients (${registeredClients.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
+                LiquidBottomTab(
                     selected = selectedSubTab == 1,
                     onClick = { onSelectSubTab(1) },
-                    shape = SegmentedButtonDefaults.itemShape(1, 3),
-                    modifier = Modifier.testTag("security_tab_scopes")
-                ) {
-                    Text("Scopes", maxLines = 1, fontSize = 12.sp)
-                }
-                SegmentedButton(
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("security_tab_scopes"),
+                    icon = {
+                        Icon(imageVector = Icons.Rounded.Security, contentDescription = null)
+                    },
+                    label = {
+                        Text(
+                            text = "Scopes",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
+                LiquidBottomTab(
                     selected = selectedSubTab == 2,
                     onClick = { onSelectSubTab(2) },
-                    shape = SegmentedButtonDefaults.itemShape(2, 3),
-                    modifier = Modifier.testTag("security_tab_sessions")
-                ) {
-                    Text("Sessions (${activeSessions.size})", maxLines = 1, fontSize = 12.sp)
-                }
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("security_tab_sessions"),
+                    icon = {
+                        Icon(imageVector = Icons.Rounded.VerifiedUser, contentDescription = null)
+                    },
+                    label = {
+                        Text(
+                            text = "Sessions (${activeSessions.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
             }
 
             AnimatedContent3D(

@@ -122,6 +122,8 @@ import com.example.service.GestureVisualType
 import com.example.ui.components.AiClientConnectorsCard
 import com.example.ui.components.AnimatedContent3D
 import com.example.ui.components.Emoji3DAnimated
+import com.example.ui.components.LiquidBottomTab
+import com.example.ui.components.LiquidBottomTabs
 import com.example.ui.components.Media3DAnimatedFrame
 import com.example.data.StaticDomainHelper
 import com.example.ui.components.StaticDomainSetupCard
@@ -262,48 +264,68 @@ fun ConnectAndToolsScreen(
                 .fillMaxSize()
                 .widthIn(max = 680.dp)
         ) {
-            SingleChoiceSegmentedButtonRow(
+            LiquidBottomTabs(
+                selectedTabIndex = { selectedSubTab },
+                onTabSelected = { onSelectSubTab(it) },
+                tabsCount = 3,
+                accentColor = MaterialTheme.colorScheme.primary,
+                capsuleHeight = 56.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                SegmentedButton(
+                LiquidBottomTab(
                     selected = selectedSubTab == 0,
                     onClick = { onSelectSubTab(0) },
-                    shape = SegmentedButtonDefaults.itemShape(0, 3),
-                    modifier = Modifier.testTag("subtab_clients")
-                ) {
-                    Text(
-                        text = stringResource(R.string.tab_clients),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                SegmentedButton(
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("subtab_clients"),
+                    icon = {
+                        Icon(imageVector = Icons.Rounded.Link, contentDescription = null)
+                    },
+                    label = {
+                        Text(
+                            text = stringResource(R.string.tab_clients),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
+                LiquidBottomTab(
                     selected = selectedSubTab == 1,
                     onClick = { onSelectSubTab(1) },
-                    shape = SegmentedButtonDefaults.itemShape(1, 3),
-                    modifier = Modifier.testTag("subtab_tools")
-                ) {
-                    Text(
-                        text = "${stringResource(R.string.tab_tools)} (${McpToolRegistry.allTools.size})",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                SegmentedButton(
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("subtab_tools"),
+                    icon = {
+                        Icon(imageVector = Icons.Rounded.Terminal, contentDescription = null)
+                    },
+                    label = {
+                        Text(
+                            text = "${stringResource(R.string.tab_tools)} (${McpToolRegistry.allTools.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
+                val hasUpdate = updateState is UpdateCheckState.UpdateAvailable
+                LiquidBottomTab(
                     selected = selectedSubTab == 2,
                     onClick = { onSelectSubTab(2) },
-                    shape = SegmentedButtonDefaults.itemShape(2, 3),
-                    modifier = Modifier.testTag("subtab_updates")
-                ) {
-                    val hasUpdate = updateState is UpdateCheckState.UpdateAvailable
-                    Text(
-                        text = if (hasUpdate) "${stringResource(R.string.tab_updates)} •" else stringResource(R.string.tab_updates),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("subtab_updates"),
+                    icon = {
+                        Icon(imageVector = Icons.Rounded.Refresh, contentDescription = null)
+                    },
+                    label = {
+                        Text(
+                            text = if (hasUpdate) "${stringResource(R.string.tab_updates)} •" else stringResource(R.string.tab_updates),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
             }
 
             AnimatedContent3D(
