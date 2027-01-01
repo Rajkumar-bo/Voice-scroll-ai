@@ -184,8 +184,8 @@ jobs:
             fi
 
             if [ -f "debug.keystore" ] && ! keytool -list -keystore debug.keystore -alias androiddebugkey -storepass android >/dev/null 2>&1; then
-              echo "Decoded debug.keystore was invalid; regenerating a fresh fallback keystore."
-              rm -f debug.keystore
+              echo "::error::Restored debug.keystore failed verification! Refusing to generate a conflicting fallback keystore."
+              exit 1
             fi
 
             if [ ! -f "debug.keystore" ]; then
