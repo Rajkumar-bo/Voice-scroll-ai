@@ -1,5 +1,6 @@
 package com.example.ui.theme
 
+import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -12,6 +13,8 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -27,6 +30,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.AppThemeMode
@@ -280,8 +284,10 @@ fun RemoteMcpTheme(
     darkTheme: Boolean? = null,
     themeMode: AppThemeMode = ThemeGlassDefaults.DEFAULT_THEME_MODE,
     glassStyle: GlassmorphismStyle = ThemeGlassDefaults.DEFAULT_GLASS_STYLE,
+    dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
+    val context = LocalContext.current
     val systemDark = isSystemInDarkTheme()
     val resolvedDark = darkTheme ?: when (themeMode) {
         AppThemeMode.DARK -> true
@@ -294,7 +300,13 @@ fun RemoteMcpTheme(
         else -> themeMode
     }
 
-    val targetScheme = if (resolvedDark) DarkColorScheme else LightColorScheme
+    val useDynamic = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val targetScheme = when {
+        useDynamic && resolvedDark -> dynamicDarkColorScheme(context)
+        useDynamic && !resolvedDark -> dynamicLightColorScheme(context)
+        resolvedDark -> DarkColorScheme
+        else -> LightColorScheme
+    }
     val scheme = animatedScheme(targetScheme)
 
     val floatSpec = tween<Float>(durationMillis = 280)
