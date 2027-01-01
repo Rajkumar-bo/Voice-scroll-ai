@@ -54,8 +54,11 @@ jobs:
             if [ -n "$SDKMANAGER" ]; then
               echo "Using sdkmanager: $SDKMANAGER"
               { yes || true; } | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-              if [ ! -d "$SDK_ROOT/platforms/android-36.1" ] || [ ! -d "$SDK_ROOT/build-tools/36.0.0" ]; then
-                { yes || true; } | "$SDKMANAGER" --install "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" || echo "::warning::sdkmanager returned non-zero; Gradle will attempt to install any missing SDK components."
+              if [ ! -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -d "$SDK_ROOT/platforms/android-37" ] || [ ! -d "$SDK_ROOT/build-tools/37.0.0" ]; then
+                { yes || true; } | "$SDKMANAGER" --install "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" || \
+                  { yes || true; } | "$SDKMANAGER" --install "platform-tools" "platforms;android-37" "build-tools;37.0.0" || \
+                  { yes || true; } | "$SDKMANAGER" --install "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" --channel=1 || \
+                  echo "::warning::sdkmanager returned non-zero; Gradle will attempt to install any missing SDK components."
               fi
               { yes || true; } | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
             fi

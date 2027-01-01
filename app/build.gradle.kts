@@ -10,7 +10,7 @@ plugins {
 
 android {
   namespace = "com.example"
-  compileSdk { version = release(36) { minorApiLevel = 1 } }
+  compileSdk = 37
 
   defaultConfig {
     // Fixed monotonic baseline strictly above legacy epoch-minute (~29.96M) builds and strictly below
