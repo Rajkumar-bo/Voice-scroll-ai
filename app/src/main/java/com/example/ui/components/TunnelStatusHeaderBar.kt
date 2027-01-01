@@ -170,9 +170,9 @@ fun TunnelStatusHeaderBar(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .blenderStudioChromeBar(isTopBar = true),
-        color = glassChromeContainerColor(),
-        tonalElevation = 2.dp
+            .liquidGlassBubble(shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)),
+        color = Color.Transparent,
+        tonalElevation = 0.dp
     ) {
         Column(
             modifier = Modifier

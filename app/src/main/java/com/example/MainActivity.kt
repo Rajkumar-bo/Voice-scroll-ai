@@ -104,6 +104,9 @@ import com.example.ui.components.GestureMacroRecorderDialog
 import com.example.ui.components.GestureMacroTimelineEditorDialog
 import com.example.ui.components.GlobalSearchDialog
 import com.example.ui.components.Icon3DAnimated
+import com.example.ui.components.LiquidBottomTab
+import com.example.ui.components.LiquidBottomTabs
+import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LiveHealthAlertBanner
 import com.example.ui.components.OAuthTokenAlertBannerStack
 import com.example.ui.components.ProvideTilt3DSensor
@@ -1017,8 +1020,10 @@ private fun RemoteMcpAppShell(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
-        CyberGrid3DBackground(isServerLive = stats.isRunning)
-
+        LiquidGlassBackground(
+            modifier = Modifier.fillMaxSize(),
+            ambientMesh = { CyberGrid3DBackground(isServerLive = stats.isRunning) },
+            content = {
         Scaffold(
             containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets.safeDrawing,
@@ -1048,43 +1053,12 @@ private fun RemoteMcpAppShell(
                     onOpenGlobalSearch = { showGlobalSearch = true },
                     onOpenThemeSwitcher = { showThemeSwitcherDialog = true }
                 )
-            },
-            bottomBar = {
-                if (!useRail) {
-                    NavigationBar(
-                        modifier = Modifier.blenderStudioChromeBar(isTopBar = false),
-                        containerColor = glassChromeContainerColor()
-                    ) {
-                        NAV_ITEMS.forEach { item ->
-                            val selected = selectedDest == item.destination
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { vm.selectDestination(item.destination) },
-                                modifier = Modifier
-                                    .press3D(pressScale = 0.92f)
-                                    .testTag("nav_${item.destination.route}"),
-                                icon = {
-                                    NavIconWithBadge(
-                                        item = item,
-                                        selected = selected,
-                                        pendingCount = when (item.destination) {
-                                            AppDestination.CONTROL -> pendingApprovals.size
-                                            AppDestination.CONNECT -> if (hasAppUpdate) 1 else 0
-                                            else -> 0
-                                        }
-                                    )
-                                },
-                                label = { Text(stringResource(item.labelRes)) }
-                            )
-                        }
-                    }
-                }
             }
         ) { innerPadding ->
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
+                    .padding(top = innerPadding.calculateTopPadding())
             ) {
                 if (useRail) {
                     NavigationRail(
@@ -1256,6 +1230,62 @@ private fun RemoteMcpAppShell(
                 }
             }
         }
+            },
+            floatingOverlay = {
+                if (!useRail) {
+                    val activeNavIndex = NAV_ITEMS.indexOfFirst { it.destination == selectedDest }.coerceAtLeast(0)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        LiquidBottomTabs(
+                            selectedTabIndex = { activeNavIndex },
+                            onTabSelected = { idx ->
+                                NAV_ITEMS.getOrNull(idx)?.let { vm.selectDestination(it.destination) }
+                            },
+                            tabsCount = NAV_ITEMS.size,
+                            accentColor = MaterialTheme.colorScheme.primary,
+                            capsuleHeight = 64.dp,
+                            modifier = Modifier
+                                .widthIn(max = 560.dp)
+                                .fillMaxWidth()
+                        ) {
+                            NAV_ITEMS.forEach { item ->
+                                val selected = selectedDest == item.destination
+                                LiquidBottomTab(
+                                    selected = selected,
+                                    onClick = { vm.selectDestination(item.destination) },
+                                    accentColor = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.testTag("nav_${item.destination.route}"),
+                                    icon = {
+                                        NavIconWithBadge(
+                                            item = item,
+                                            selected = selected,
+                                            pendingCount = when (item.destination) {
+                                                AppDestination.CONTROL -> pendingApprovals.size
+                                                AppDestination.CONNECT -> if (hasAppUpdate) 1 else 0
+                                                else -> 0
+                                            }
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = stringResource(item.labelRes),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        )
     }
 }
 
