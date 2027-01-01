@@ -144,7 +144,8 @@ fun LiquidBottomTabs(
                     shadow = null,
                     effects = {
                         vibrancy()
-                        blur(3.dp.toPx())
+                        val glassBlur = GlassSettingsState.blurRadiusDp()
+                        if (glassBlur > 0.1f) blur(glassBlur.dp.toPx())
                         lens(
                             refractionHeight = 20.dp.toPx(),
                             refractionAmount = 40.dp.toPx(),
@@ -157,7 +158,7 @@ fun LiquidBottomTabs(
                         scaleX = s
                         scaleY = s
                     },
-                    onDrawSurface = { drawRect(Color(0x1F0D1614)) }
+                    onDrawSurface = { drawRect(GlassSettingsState.surfaceTint()) }
                 )
                 .then(interactiveHighlight.modifier)
                 .border(1.dp, Color.White.copy(alpha = 0.25f), pillShape)
@@ -217,8 +218,7 @@ fun LiquidBottomTabs(
                     shadow = { Shadow(alpha = activeProgress) },
                     innerShadow = { InnerShadow(radius = 8.dp * lensBoost, alpha = activeProgress) },
                     onDrawSurface = {
-                        drawRect(accentColor.copy(alpha = (0.22f * (1f - dampedDragAnimation.pressProgress * 0.35f)).coerceIn(0f, 1f)))
-                        drawRect(Color.White.copy(alpha = (0.08f * (1f - dampedDragAnimation.pressProgress)).coerceIn(0f, 1f)))
+                        drawRect(GlassSettingsState.pillTint(accentColor))
                     }
                 )
                 .border(1.dp, Color.White.copy(alpha = 0.32f), pillShape)
@@ -300,7 +300,8 @@ fun LiquidButton(
                 shadow = null,
                 effects = {
                     vibrancy()
-                    blur(3.dp.toPx())
+                    val glassBlur = GlassSettingsState.blurRadiusDp()
+                    if (glassBlur > 0.1f) blur(glassBlur.dp.toPx())
                     lens(
                         refractionHeight = 20.dp.toPx(),
                         refractionAmount = 40.dp.toPx(),
@@ -321,7 +322,7 @@ fun LiquidButton(
                     scaleX = scale + maxDragScale * abs(cos(offsetAngle) * offset.x / size.maxDimension.coerceAtLeast(1f)) * (width / heightPx).fastCoerceAtMost(1f)
                     scaleY = scale + maxDragScale * abs(sin(offsetAngle) * offset.y / size.maxDimension.coerceAtLeast(1f)) * (heightPx / width).fastCoerceAtMost(1f)
                 },
-                onDrawSurface = { drawRect(Color(0x1F0D1614)) }
+                onDrawSurface = { drawRect(GlassSettingsState.surfaceTint()) }
             )
             .then(interactiveHighlight.modifier)
             .border(1.dp, Color.White.copy(alpha = 0.25f), shape)

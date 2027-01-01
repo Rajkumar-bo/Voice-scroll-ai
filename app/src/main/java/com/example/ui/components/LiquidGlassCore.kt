@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
@@ -28,7 +29,7 @@ import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 
 val LiquidGlassCapsuleShape = RoundedCornerShape(999.dp)
-val BubbleTint = Color(0x1F0D1614) // ~12% dark emerald tint — crystal-clear readability without fog
+val BubbleTint = Color.Transparent // 100% transparent crystal-clear glass
 val BubbleRim = Color.White.copy(alpha = 0.25f)
 
 val LocalLayerBackdrop = compositionLocalOf<LayerBackdrop?> { null }
@@ -36,8 +37,8 @@ val LocalAmbientBackdrop = compositionLocalOf<LayerBackdrop?> { null }
 
 /**
  * Exact optical Liquid Glass material powered by `io.github.kyant0:backdrop:2.0.2`.
- * Ultra-low blur (3.dp) + strong edge refraction (20.dp / 40.dp, chromaticAberration = true),
- * ~12% dark emerald tint (Color(0x1F0D1614)), and full unclipped 1.dp white specular rim.
+ * Zero-blur, fully transparent optical lens refraction (20.dp / 40.dp, chromaticAberration = true),
+ * Color.Transparent surface, and full unclipped 1.dp white specular rim.
  */
 @Composable
 fun Modifier.liquidGlassBubble(
@@ -50,7 +51,8 @@ fun Modifier.liquidGlassBubble(
         shadow = null,
         effects = {
             vibrancy()
-            blur(3.dp.toPx())
+            val glassBlur = GlassSettingsState.blurRadiusDp()
+            if (glassBlur > 0.1f) blur(glassBlur.dp.toPx())
             lens(
                 refractionHeight = 20.dp.toPx(),
                 refractionAmount = 40.dp.toPx(),
@@ -58,7 +60,7 @@ fun Modifier.liquidGlassBubble(
             )
         },
         onDrawSurface = {
-            drawRect(Color(0x1F0D1614))
+            drawRect(GlassSettingsState.surfaceTint())
         }
     )
     .drawWithCache {
@@ -98,7 +100,7 @@ fun Modifier.liquidGlassBubble(
         this.liquidGlassBubble(backdrop = backdrop, shape = shape)
     } else {
         this
-            .background(BubbleTint, shape)
+            .background(GlassSettingsState.surfaceTint(), shape)
             .border(1.dp, BubbleRim, shape)
     }
 }
@@ -115,6 +117,7 @@ fun LiquidGlassBackground(
     content: @Composable () -> Unit,
     floatingOverlay: @Composable () -> Unit
 ) {
+    GlassSettingsState.ensureLoaded(LocalContext.current)
     val backdrop = rememberLayerBackdrop()
     val ambientBackdrop = rememberLayerBackdrop()
 
@@ -132,10 +135,12 @@ fun LiquidGlassBackground(
         }
         CompositionLocalProvider(
             LocalLayerBackdrop provides backdrop,
-            LocalAmbientBackdrop provides ambientBackdrop
+            LocalAmbientBackdrop provides ambientBackdrop,
+            LocalGlassOverlayMounted provides true
         ) {
             floatingOverlay()
         }
+        GlassTransparencyOverlay(backdrop = backdrop)
     }
 }
 
